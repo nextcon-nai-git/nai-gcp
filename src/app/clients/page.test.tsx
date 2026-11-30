@@ -276,6 +276,24 @@ describe("persisted client directory", () => {
     expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(a.name);
     expect(m.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Erro na Consulta" }));
   });
+  it("preserves the reviewed risk degree when registry enrichment has no NR assessment", async () => {
+    await v.render(<Page />);
+    await edit();
+    m.enrich.mockResolvedValue({
+      sucesso: true,
+      dados: { razaoSocial: a.name, grauDeRisco: null },
+    });
+    await v.click("Buscar na Receita Federal");
+    expect(document.querySelector<HTMLInputElement>('input[name="risk_degree"]')?.value).toBe("2");
+    expect(m.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: expect.stringContaining("Confira separadamente") })
+    );
+  });
+  it("does not prefill an unreviewed risk degree for a new company", async () => {
+    await v.render(<Page />);
+    await v.click("Nova Unidade");
+    expect(document.querySelector<HTMLInputElement>('input[name="risk_degree"]')?.value).toBe("");
+  });
 });
 
 const brdeRecords = () => [

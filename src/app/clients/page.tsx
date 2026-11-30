@@ -49,7 +49,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Form, FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form";
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { useUser, useFirestore, useCollection, useMemoFirebase } from "@/firebase";
@@ -82,7 +89,7 @@ const companySchema = z.object({
   segment: z.string().min(1, "Segmento obrigatório"),
   cnae: z.string().optional().or(z.literal("")),
   cnaeDescricao: z.string().optional().or(z.literal("")),
-  risk_degree: z.string().min(1, "Grau de risco obrigatório"),
+  risk_degree: z.string().regex(/^[1-4]$/, "Confira o grau de risco na NR-04 vigente"),
   city: z.string().min(2, "Cidade obrigatória"),
   state: z.string().min(2, "Estado obrigatório"),
   address: z.string().optional().or(z.literal("")),
@@ -193,7 +200,7 @@ function ClientsSession() {
       segment: "GENERAL",
       cnae: "",
       cnaeDescricao: "",
-      risk_degree: "1",
+      risk_degree: "",
       city: "",
       state: "",
       address: "",
@@ -214,7 +221,7 @@ function ClientsSession() {
         segment: editingCompany.segment || editingCompany.cnaeDescricao || "GENERAL",
         cnae: editingCompany.cnae || "",
         cnaeDescricao: editingCompany.cnaeDescricao || "",
-        risk_degree: String(editingCompany.risk_degree || editingCompany.grauDeRisco || "1"),
+        risk_degree: String(editingCompany.risk_degree || editingCompany.grauDeRisco || ""),
         city: editingCompany.city || editingCompany.municipio || "",
         state: editingCompany.state || editingCompany.uf || "",
         address:
@@ -235,7 +242,7 @@ function ClientsSession() {
         segment: "GENERAL",
         cnae: "",
         cnaeDescricao: "",
-        risk_degree: "1",
+        risk_degree: "",
         city: "",
         state: "",
         address: "",
@@ -270,7 +277,6 @@ function ClientsSession() {
         form.setValue("segment", d?.cnaeDescricao || "INDUSTRIA");
         form.setValue("cnae", d?.cnae || "");
         form.setValue("cnaeDescricao", d?.cnaeDescricao || "");
-        form.setValue("risk_degree", String(d?.grauDeRisco || 1));
         form.setValue("city", d?.municipio || "");
         form.setValue("state", d?.uf || "");
         form.setValue("address", d?.enderecoFormatado || "");
@@ -280,7 +286,7 @@ function ClientsSession() {
 
         toast({
           title: "Dados Receita Federal Capturados",
-          description: `Empresa ${d?.razaoSocial || "Consultada"} carregada com Grau de Risco ${d?.grauDeRisco || 1} (NR-04).`,
+          description: `Empresa ${d?.razaoSocial || "Consultada"} carregada. Confira separadamente o grau de risco na NR-04 vigente.`,
         });
       } else {
         toast({ variant: "destructive", title: "Erro na Consulta", description: res.mensagem });
@@ -814,9 +820,11 @@ function ClientsSession() {
                             type="number"
                             min="1"
                             max="4"
+                            placeholder="Conferir NR-04"
                             className="h-12 bg-slate-50 border-none rounded-xl font-bold shadow-inner text-center text-red-600"
                           />
                         </FormControl>
+                        <FormMessage />
                       </FormItem>
                     )}
                   />
@@ -1232,7 +1240,9 @@ function SwipeableCompanyRow({
               variant="outline"
               className="text-[9px] font-black uppercase border-red-100 text-red-700 bg-red-50 px-2.5 h-6"
             >
-              GRAU {company.risk_degree || company.grauDeRisco || 1}
+              {company.risk_degree || company.grauDeRisco
+                ? `GRAU ${company.risk_degree || company.grauDeRisco}`
+                : "GRAU PENDENTE"}
             </Badge>
             <Badge
               variant="outline"

@@ -311,6 +311,54 @@ describe("recebimento individual e conferência do vínculo", () => {
     expect(records.size).toBe(1);
     expect(m.save).not.toHaveBeenCalled();
   });
+  it("recusa também o ID canônico quando o PDF já tem um índice histórico", async () => {
+    records.set("9".repeat(64), { ...formFields, kind: "aso", fileHash: hash, uploaded: true });
+    const { onlySignedAso, ...fields } = formFields;
+    expect(onlySignedAso).toBe(true);
+    const entry = {
+      ...fields,
+      kind: "aso",
+      id: hash,
+      sourceHash: hash,
+      fileHash: hash,
+      fileName: "aso.pdf",
+      city: "",
+      uf: "",
+    };
+    const response = await POST(
+      new NextRequest(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ records: [entry] }),
+      })
+    );
+    expect(response.status).toBe(409);
+    expect(records.size).toBe(1);
+    expect(records.has(hash)).toBe(false);
+  });
+  it("recusa dois índices históricos para o mesmo PDF no próprio lote", async () => {
+    const { onlySignedAso, ...fields } = formFields;
+    expect(onlySignedAso).toBe(true);
+    const entry = {
+      ...fields,
+      kind: "aso",
+      id: "a".repeat(64),
+      sourceHash: hash,
+      fileHash: hash,
+      fileName: "aso.pdf",
+      city: "",
+      uf: "",
+    };
+    const response = await POST(
+      new NextRequest(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ records: [entry, { ...entry, id: "b".repeat(64) }] }),
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(records.size).toBe(0);
+  });
   it("protege também a importação em lote após recebimento individual", async () => {
     await receive();
     const entry = {

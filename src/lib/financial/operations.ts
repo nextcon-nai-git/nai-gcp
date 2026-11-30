@@ -138,6 +138,7 @@ const Budget = z.object({ id, month, center: text, amountCents: cents });
 const Period = z.object({
   month,
   closed: z.boolean(),
+  accountIds: z.array(id).max(100).optional(),
   evidence: note,
   updatedBy: text,
   updatedAt: z.string(),
@@ -574,7 +575,10 @@ export function closingIssues(book: FinanceBook, period: string): string[] {
     issues.push("Existem baixas sem conciliação bancária.");
   if (rows.some((b) => !reconciled.bank.has(b.id)))
     issues.push("Existem movimentos de extrato sem conciliação.");
-  const activeAccounts = new Set(book.accounts.map((a) => a.id));
+  // A new bank account must not change the scope of a prior, reviewed closure.
+  // Legacy closures retain their existing behavior until explicitly reopened.
+  const closed = book.periods.find((p) => p.month === period && p.closed);
+  const activeAccounts = new Set(closed?.accountIds ?? book.accounts.map((a) => a.id));
   if (!activeAccounts.size)
     issues.push("Importe extratos e confira os saldos antes de fechar o período.");
   for (const accountId of activeAccounts) {
@@ -1116,6 +1120,7 @@ export function applyFinanceCommand(
       const p = {
         month: command.month,
         closed: command.close,
+        accountIds: command.close ? book.accounts.map((a) => a.id) : undefined,
         evidence: command.evidence,
         updatedBy: actor,
         updatedAt: now,

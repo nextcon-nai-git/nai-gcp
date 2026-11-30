@@ -267,6 +267,8 @@ describe("provider operator writes", () => {
     await file("#prov-council", new File(["pdf"], "council.pdf", { type: "application/pdf" }));
     await v.submit();
     expect(m.upload).toHaveBeenCalledTimes(3);
+    for (const [path] of m.upload.mock.calls)
+      expect(path).toMatch(/^internos_nextcon\/fornecedores\/[^/]+\/(contract_|photo_|council_)/);
     expect(m.reserve.mock.calls[0][0].providerData).toMatchObject({
       contractUrl: "https://example.test/private",
       photoUrl: "https://example.test/private",

@@ -11,6 +11,7 @@ const storage = vi.hoisted(() => ({
     options: { preconditionOpts?: { ifGenerationMatch?: number | string }; metadata?: unknown };
   }[],
   beforeWrite: null as (() => void) | null,
+  afterWrite: null as (() => void) | null,
   failRead: false,
 }));
 const access = vi.hoisted(() => ({
@@ -68,6 +69,9 @@ vi.mock("firebase-admin/storage", () => ({
             bytes: Buffer.from(data),
             generation: String(++storage.sequence),
           });
+          const after = storage.afterWrite;
+          storage.afterWrite = null;
+          after?.();
         },
       });
       return {
@@ -91,7 +95,7 @@ vi.mock("./omie-financial", () => ({
     call: remote.call,
   }),
 }));
-import { SupplierBook } from "@/lib/suppliers/qualification";
+import { SupplierBook, SupplierCommand, applySupplierCommand } from "@/lib/suppliers/qualification";
 import { ExportReference, OmieExport, matchesOmieExport } from "@/lib/financial/omie-export";
 import {
   emptyFinanceBook,
@@ -285,6 +289,7 @@ beforeEach(() => {
   storage.sequence = 0;
   storage.writes = [];
   storage.beforeWrite = null;
+  storage.afterWrite = null;
   storage.failRead = false;
   remote.scope = "same-app";
   remote.call.mockReset();
@@ -708,6 +713,46 @@ describe("Omie controlled exports", () => {
     const stored = JSON.parse(storage.files.get(sp)!.bytes.toString());
     expect(stored.omieExports).toHaveLength(1);
     expect(stored.omieExports[0].status).toBe("reserved");
+  });
+  it("does not export a supplier suspended after reservation and before the first POST", async () => {
+    const a = seedSupplier(),
+      selection = supplierSelection(a.id);
+    const preview = await previewConnectorExport(admin, selection);
+    storage.afterWrite = () => {
+      const current = SupplierBook.parse(JSON.parse(storage.files.get(sp)!.bytes.toString()));
+      const command = SupplierCommand.parse({
+        requestId: randomUUID(),
+        expectedVersion: current.applications[0].version,
+        action: "decide",
+        id: a.id,
+        status: "suspended",
+        validUntil: null,
+        reason: "Homologação suspensa antes do envio",
+      });
+      put(sp, applySupplierCommand(current, command, admin, "2026-11-30T05:00:00Z", "suspension"));
+    };
+    await expect(
+      executeConnectorExport(admin, { selection, hash: preview.hash })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(remote.call).not.toHaveBeenCalled();
+    const stored = SupplierBook.parse(JSON.parse(storage.files.get(sp)!.bytes.toString()));
+    expect(stored.applications[0].status).toBe("suspended");
+    expect(stored.omieExports[0].status).toBe("reserved");
+  });
+  it("preserves the reservation and does not POST if qualification cannot be reread", async () => {
+    const a = seedSupplier(),
+      selection = supplierSelection(a.id);
+    const preview = await previewConnectorExport(admin, selection);
+    storage.afterWrite = () => {
+      storage.failRead = true;
+    };
+    await expect(executeConnectorExport(admin, { selection, hash: preview.hash })).rejects.toThrow(
+      "storage outage"
+    );
+    expect(remote.call).not.toHaveBeenCalled();
+    expect(
+      SupplierBook.parse(JSON.parse(storage.files.get(sp)!.bytes.toString())).omieExports
+    ).toHaveLength(1);
   });
   it("does not reserve or dispatch if the operator is suspended during preparation", async () => {
     const selection = seedTitle();

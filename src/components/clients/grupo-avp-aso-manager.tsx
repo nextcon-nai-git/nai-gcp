@@ -513,6 +513,12 @@ export function GrupoAvpAsoManager({
             revise a edição antes de salvar novamente.
           </span>
         )}
+        {syncState.orphanedOverrides > 0 && (
+          <span className="text-amber-800 basis-full">
+            {syncState.orphanedOverrides} edição(ões) manual(is) sem pedido correspondente na fonte
+            atual. O histórico foi preservado; confira os vínculos antes de continuar.
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <Button

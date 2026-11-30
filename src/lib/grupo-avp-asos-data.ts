@@ -54,6 +54,17 @@ export function avpRequestIdentity(row: Partial<GrupoAvpAso>) {
     .join("|");
 }
 
+/** Compare display formats without discarding an explicitly supplied request time. */
+export function avpCanonicalRequestIdentity(row: Partial<GrupoAvpAso>) {
+  const raw = row.dataPedido?.trim() || row.dataPedidoIso || "";
+  const day = avpCalendarDay(raw);
+  const time = /(?: |T)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(raw.trim());
+  const stamp = day
+    ? day + (time ? `T${time[1].padStart(2, "0")}:${time[2]}:${time[3] || "00"}` : "")
+    : raw;
+  return avpRequestIdentity({ ...row, dataPedido: stamp });
+}
+
 export function avpPixStatus(value: string) {
   switch (normalizeAvpText(value)) {
     case "SIM":
@@ -146,6 +157,7 @@ export interface GrupoAvpAso {
   statusRaw?: string;
   manualStatusRaw?: string;
   sourceRow?: number;
+  sourceIdentityAmbiguous?: boolean;
   status: AsoStatus;
   responsavel: string;
   dataAgendada: string;

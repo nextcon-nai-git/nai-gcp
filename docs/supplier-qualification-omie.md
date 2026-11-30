@@ -21,6 +21,8 @@ Credenciais permanecem no armazenamento privado existente, nunca na resposta do 
 
 O envio reserva a origem na mesma geração do acervo antes de chamar o Omie. Código de integração estável, hash da prévia, empresa/aplicativo, autor, horário e payload ficam preservados. Uma resposta perdida, timeout, falha de leitura ou erro do Omie deixa a reserva pendente. Não existe repetição automática de inclusão nem remoção de reserva pelo cliente. `Consultar resultado` apenas consulta a chave de integração e compara os campos materiais; só então vincula o código Omie. Mudança de aplicativo bloqueia reconciliação até restabelecer a conexão original.
 
+A homologação e sua versão são relidas depois da reserva e antes do primeiro POST. Suspensão, vencimento ou alteração observada nesse intervalo impede o envio; a reserva permanece para conferência e recuperação técnica, sem repetir automaticamente a inclusão.
+
 Se uma reserva não corresponder a registro no Omie, a equipe técnica precisa conferir o histórico do aplicativo e o acervo antes de qualquer recuperação manual. Não apagar reservas ou trocar códigos para contornar resposta incerta. Uma recusa de inclusão, inclusive CPF/CNPJ já existente, também preserva a reserva. Vinculação a cadastro preexistente por CPF/CNPJ não está automatizada.
 
 Títulos reservados ou confirmados ficam bloqueados para edição, cancelamento, troca de referência e baixa local. Alterações e baixas posteriores são geridas e conferidas no Omie; não há sincronização bidirecional automática, webhook ou agendamento implantado. O histórico confirma a inclusão, não o saldo atual. Suspender a homologação depois do envio não inativa automaticamente o fornecedor no Omie.

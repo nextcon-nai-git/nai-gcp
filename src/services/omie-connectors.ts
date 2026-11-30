@@ -357,6 +357,22 @@ export async function executeConnectorExport(u: AuthContext, input: unknown) {
   );
   // A suspension during reservation must stop the first POST. Preserve the reservation on failure.
   await requireCurrentFinancialAccess(u);
+  if (p.selection.kind === "supplier") {
+    const latest = await readPrivate(supplierPath, SupplierBook, () =>
+      SupplierBook.parse({ version: 0, applications: [], audit: [] })
+    );
+    const current = latest.value.applications.find((a) => a.id === p.selection.sourceId);
+    const prepared = p.s.suppliers.value.applications.find((a) => a.id === p.selection.sourceId);
+    if (
+      !current ||
+      !qualificationCurrent(current, brazilToday()) ||
+      current.version !== prepared?.version
+    )
+      conflict(
+        "A homologação mudou após a reserva. Nenhum envio foi iniciado; confira a origem e a reserva no histórico antes da recuperação."
+      );
+    await requireCurrentFinancialAccess(u);
+  }
   if (p.clinicBatch) {
     try {
       await verifyClinicPayment(u, p.s.finance.value, p.clinicBatch);

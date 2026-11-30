@@ -152,6 +152,23 @@ describe("verified registry lookups", () => {
     );
     expect((await enriquecerDadosEmpresa("11222333000181")).dados?.website).toBe("");
   });
+  it.each(["", "6209100", "4120400", "9999999"])(
+    "does not fabricate NR obligations from registry CNAE %s",
+    async (cnae) => {
+      fetchMock.mockResolvedValueOnce(
+        response({ razao_social: "Empresa sintética", cnae_fiscal: cnae })
+      );
+      expect(await enriquecerDadosEmpresa("11222333000181", 1000)).toMatchObject({
+        sucesso: true,
+        dados: {
+          grauDeRisco: null,
+          exigeSesmt: null,
+          exigeCipa: null,
+          isIsentoDir: null,
+        },
+      });
+    }
+  );
 });
 describe("economic index provenance", () => {
   it.each(["offline", "empty", "invalid"])(

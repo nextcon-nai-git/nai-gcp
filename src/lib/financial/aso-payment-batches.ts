@@ -2,7 +2,7 @@ import { MAX_FINANCE_CENTS, MAX_CLINIC_BATCH_ITEMS, type FinanceBook } from "./o
 import {
   avpCalendarDay,
   avpPixStatus,
-  avpRequestIdentity,
+  avpCanonicalRequestIdentity,
   completedAvpStatus,
   normalizeAvpText,
   type GrupoAvpAso,
@@ -124,7 +124,7 @@ export function buildClinicPaymentPreview(
   for (const row of asos) {
     const key = reference(row);
     if (key) numberCounts.set(key, (numberCounts.get(key) ?? 0) + 1);
-    const identity = avpRequestIdentity(row);
+    const identity = avpCanonicalRequestIdentity(row);
     identityCounts.set(identity, (identityCounts.get(identity) || 0) + 1);
   }
   const alreadyBatched = activeBatchedAsoIds(book);
@@ -174,7 +174,8 @@ export function buildClinicPaymentPreview(
       continue;
     }
     if (
-      (identityCounts.get(avpRequestIdentity(aso)) || 0) > 1 ||
+      aso.sourceIdentityAmbiguous === true ||
+      (identityCounts.get(avpCanonicalRequestIdentity(aso)) || 0) > 1 ||
       (numberCounts.get(reference(aso) || "") ?? 0) > 1
     ) {
       blockedRows.push(

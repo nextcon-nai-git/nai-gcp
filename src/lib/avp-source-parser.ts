@@ -3,6 +3,7 @@ import { mapRowToAso } from "./avp-sheet-importer";
 import {
   avpCalendarDay,
   avpRequestIdentity,
+  avpCanonicalRequestIdentity,
   normalizeAvpText,
   type GrupoAvpAso,
 } from "./grupo-avp-asos-data";
@@ -14,6 +15,38 @@ export const avpSourceRowId = (identity: string, occurrence: number) =>
     .update(identity + "|" + occurrence)
     .digest("hex")
     .slice(0, 32);
+
+/** Retain reviewed links only for an unambiguous, unchanged business identity. */
+export function preserveAvpSourceIds(rows: GrupoAvpAso[], previous: GrupoAvpAso[]) {
+  const group = (items: GrupoAvpAso[]) => {
+    const grouped = new Map<string, GrupoAvpAso[]>();
+    for (const row of items) {
+      const key = avpCanonicalRequestIdentity(row);
+      const members = grouped.get(key) || [];
+      members.push(row);
+      grouped.set(key, members);
+    }
+    return grouped;
+  };
+  const oldGroups = group(previous),
+    newGroups = group(rows);
+  const result = rows.map((row) => {
+    const key = avpCanonicalRequestIdentity(row),
+      matches = oldGroups.get(key);
+    const sourceIdentityAmbiguous =
+      newGroups.get(key)!.length > 1 ||
+      (matches?.length || 0) > 1 ||
+      matches?.some((previous) => previous.sourceIdentityAmbiguous === true) === true;
+    return {
+      ...row,
+      sourceIdentityAmbiguous,
+      id: matches?.length === 1 && !sourceIdentityAmbiguous ? matches[0].id : row.id,
+    };
+  });
+  if (new Set(result.map((row) => row.id)).size !== result.length)
+    throw new Error("Os vínculos da fila exigem conferência antes da atualização.");
+  return result;
+}
 
 export function parseAvpSourceValues(values: unknown[][]) {
   if (!Array.isArray(values) || values.length < 2 || values.length > 10001)

@@ -86,6 +86,7 @@ export function useAvpQueue(userId: string | null) {
     checkedAt: null as string | null,
     error: null as string | null,
     conflicts: 0,
+    orphanedOverrides: 0,
     saving: false,
   });
   const [clock, setClock] = useState(() => new Date());
@@ -100,7 +101,14 @@ export function useAvpQueue(userId: string | null) {
     revision.current = "";
     pendingWrites.current = 0;
     writeChain.current = Promise.resolve();
-    setSyncState({ status: "IDLE", checkedAt: null, error: null, conflicts: 0, saving: false });
+    setSyncState({
+      status: "IDLE",
+      checkedAt: null,
+      error: null,
+      conflicts: 0,
+      orphanedOverrides: 0,
+      saving: false,
+    });
     setQueue({ owner: userId, items: readQueue(userId) });
   }, [userId]);
 
@@ -152,6 +160,7 @@ export function useAvpQueue(userId: string | null) {
           checkedAt: result.checkedAt,
           error: result.error || null,
           conflicts: result.conflicts?.length || 0,
+          orphanedOverrides: result.orphanedOverrides || 0,
           saving: false,
         });
         if (result.revision && Array.isArray(result.items)) {

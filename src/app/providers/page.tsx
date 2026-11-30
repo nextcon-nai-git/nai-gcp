@@ -1,5 +1,6 @@
 "use client";
 import { getActionIdToken } from "@/lib/auth/action-token";
+import { STORAGE_PATHS } from "@/lib/storage-paths";
 
 import * as React from "react";
 import { UserAccessSettings } from "@/components/access/user-access-settings";
@@ -766,7 +767,7 @@ function ProvidersManagementSession() {
 
       if (tempContract) {
         const snap = await uploadBytes(
-          ref(storage, `providers/contracts/${providerId}_${Date.now()}.pdf`),
+          ref(storage, STORAGE_PATHS.INTERNAL_PROVIDER(providerId, `contract_${Date.now()}.pdf`)),
           tempContract
         );
         if (!activeSession.current) return;
@@ -775,7 +776,7 @@ function ProvidersManagementSession() {
       }
       if (tempPhoto) {
         const snap = await uploadBytes(
-          ref(storage, `providers/photos/${providerId}_${Date.now()}`),
+          ref(storage, STORAGE_PATHS.INTERNAL_PROVIDER(providerId, `photo_${Date.now()}`)),
           tempPhoto
         );
         if (!activeSession.current) return;
@@ -784,7 +785,7 @@ function ProvidersManagementSession() {
       }
       if (tempCouncilCard) {
         const snap = await uploadBytes(
-          ref(storage, `providers/council/${providerId}_${Date.now()}`),
+          ref(storage, STORAGE_PATHS.INTERNAL_PROVIDER(providerId, `council_${Date.now()}`)),
           tempCouncilCard
         );
         if (!activeSession.current) return;

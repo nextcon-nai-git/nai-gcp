@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
     status: "CONNECTED",
     saving: false,
     conflicts: 0,
+    orphanedOverrides: 0,
     error: "",
     checkedAt: "2026-10-18T00:00:00Z",
   },
@@ -88,6 +89,7 @@ beforeEach(() => {
     status: "CONNECTED",
     saving: false,
     conflicts: 0,
+    orphanedOverrides: 0,
     error: "",
     checkedAt: "2026-10-18T00:00:00Z",
   };
@@ -302,5 +304,11 @@ describe("AVP queue action review", () => {
     expect(v.container.textContent).toContain("2 campo(s) mudaram");
     await v.click("Atualizar agora");
     expect(m.refresh).toHaveBeenCalledWith(true);
+  });
+  it("shows preserved manual edits that no longer have a matching source request", async () => {
+    m.sync.orphanedOverrides = 2;
+    await render();
+    expect(v.container.textContent).toContain("2 edição(ões) manual(is) sem pedido correspondente");
+    expect(v.container.textContent).toContain("O histórico foi preservado");
   });
 });

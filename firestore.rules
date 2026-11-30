@@ -143,7 +143,7 @@ service cloud.firestore {
       return isSignedIn() && profile != null && (
         profile.role == 'SUPER_ADMIN' ||
         (profile.role == 'ADMIN' && isInternalStaff(profile)) ||
-        (profile.role in ['ADMIN', 'DOCTOR', 'NURSE', 'HEALTH_PROFESSIONAL', 'PROVIDER'] &&
+        (profile.role in ['ADMIN', 'DOCTOR', 'NURSE', 'HEALTH_PROFESSIONAL'] &&
           (ownCompany || ('servedCompanies' in profile && profile.servedCompanies is list && companyId in profile.servedCompanies)))
       );
     }
@@ -183,7 +183,7 @@ service cloud.firestore {
       let tenantId = profileTenantId(profile);
       return isSignedIn() && profile != null && (
         profile.role == 'SUPER_ADMIN' ||
-        (profile.role == 'ADMIN' && tenantId == '') ||
+        (profile.role == 'ADMIN' && isInternalStaff(profile)) ||
         (profile.role in ['ADMIN', 'DOCTOR', 'NURSE', 'HEALTH_PROFESSIONAL'] &&
           (tenantId == companyId || ('servedCompanies' in profile && profile.servedCompanies is list && companyId in profile.servedCompanies)))
       );
@@ -367,7 +367,16 @@ service cloud.firestore {
     match /companies/{companyId}/employees/{employeeId} {
       allow read: if belongsToCompany(companyId) || isNextconOfficial() ||
         hasClinicalAccess(companyId);
-      allow write: if isCompanyAdmin(companyId) || isNextconOfficial();
+      // Access-control decisions consume these fields. Browser-side employee
+      // administration cannot attest fitness or training, including on creation.
+      // Verified evidence must be materialized by an authorized server workflow.
+      allow create: if (isCompanyAdmin(companyId) || isNextconOfficial()) &&
+        !request.resource.data.keys().hasAny(['fitnessStatus', 'nextAsoDate', 'requiredNrs', 'completedNrs', 'trainings']);
+      allow update: if (isCompanyAdmin(companyId) || isNextconOfficial()) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['fitnessStatus', 'nextAsoDate', 'requiredNrs', 'completedNrs', 'trainings']) &&
+        (!resource.data.keys().hasAny(['fitnessStatus', 'nextAsoDate', 'requiredNrs', 'completedNrs', 'trainings']) ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['cpf', 'badgeCode', 'companyId']));
+      allow delete: if isCompanyAdmin(companyId) || isNextconOfficial();
 
       match /exams/{examId} {
         allow read: if hasClinicalImportAccess(companyId);
