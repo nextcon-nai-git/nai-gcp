@@ -3,11 +3,16 @@ import { auth as googleAuth, sheets as googleSheets } from "googleapis/build/src
 import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/lib/firebase-admin";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
-import { avpSourceRowId, parseAvpSourceValues } from "@/lib/avp-source-parser";
+import {
+  avpSourceRowId,
+  parseAvpSourceValues,
+  preserveAvpSourceIds,
+} from "@/lib/avp-source-parser";
 import type { GrupoAvpAso } from "@/lib/grupo-avp-asos-data";
 import { normalizeCnpj } from "@/lib/cnpj";
 import {
   avpRequestIdentity,
+  avpCanonicalRequestIdentity,
   normalizeAvpText,
   avpCalendarDay,
   AVP_STATUSES,
@@ -37,7 +42,7 @@ export function applyAvpOverrides(rows: GrupoAvpAso[], overrides: Map<string, Ov
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
   for (const row of rows) {
-    const identity = avpRequestIdentity(row);
+    const identity = avpCanonicalRequestIdentity(row);
     if (seen.has(identity)) ambiguous.add(identity);
     seen.add(identity);
   }
@@ -50,12 +55,13 @@ export function applyAvpOverrides(rows: GrupoAvpAso[], overrides: Map<string, Ov
       dataPedidoIso: avpCalendarDay(row.dataPedido || row.dataPedidoIso || ""),
     };
     if (!override) return result;
-    for (const [field, value] of Object.entries(override.fields)) {
+    for (const [field, value] of Object.entries(override.fields || {})) {
       if (!editable.has(field)) continue;
       const current = String(row[field as keyof GrupoAvpAso] ?? "");
       const clinic = override.clinicsByField?.[field];
       if (
-        ambiguous.has(avpRequestIdentity(row)) ||
+        row.sourceIdentityAmbiguous === true ||
+        ambiguous.has(avpCanonicalRequestIdentity(row)) ||
         (clinic !== undefined && clinic !== sourceClinic(row)) ||
         (current !== override.baseFields[field] && current !== value)
       ) {
@@ -67,7 +73,11 @@ export function applyAvpOverrides(rows: GrupoAvpAso[], overrides: Map<string, Ov
     }
     return result;
   });
-  return { items, conflicts };
+  const ids = new Set(rows.map((row) => row.id));
+  const orphanedOverrides = [...overrides].filter(
+    ([id, change]) => !ids.has(id) && Object.keys(change.fields || {}).length > 0
+  ).length;
+  return { items, conflicts, orphanedOverrides };
 }
 
 /** ADC utiliza a identidade do App Hosting; a planilha continua privada. */
@@ -123,9 +133,15 @@ export async function syncAvpSource(
   });
   if (!acquired) return { started: false };
   try {
-    const { rows, warnings } = await readPrivateAvpSheet();
-    const digest = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    const { rows: parsedRows, warnings } = await readPrivateAvpSheet();
     const previous = (await ref.get()).data() || {};
+    const previousRows = previous.sourceVersion
+      ? (
+          await ref.collection("versions").doc(previous.sourceVersion).collection("rows").get()
+        ).docs.map((doc) => doc.data() as GrupoAvpAso)
+      : [];
+    const rows = preserveAvpSourceIds(parsedRows, previousRows);
+    const digest = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
     const version = ref.collection("versions").doc(digest);
     const storedCount =
       previous.sourceVersion === digest
@@ -200,6 +216,7 @@ export async function getAvpSnapshot() {
         return {
           items: [] as GrupoAvpAso[],
           conflicts: [],
+          orphanedOverrides: 0,
           revision: "",
           refreshInProgress,
           source: AVP_SOURCE,
@@ -285,6 +302,7 @@ export async function patchAvpQueue(
     const peerIds = new Set<string>();
     for (const snap of snapshots.slice(0, changes.length)) {
       if (!snap.exists) throw new Error("Solicitação não encontrada na versão atual.");
+      if (snap.data()?.sourceIdentityAmbiguous === true) throw new Error("AMBIGUOUS_IDENTITY");
       peerIds.add(avpSourceRowId(avpRequestIdentity(snap.data() as GrupoAvpAso), 1));
     }
     const peers = await tx.getAll(...[...peerIds].map((id) => rowsCollection.doc(id)));

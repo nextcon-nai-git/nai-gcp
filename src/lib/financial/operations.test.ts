@@ -61,6 +61,45 @@ function settle(b: FinanceBook, principalCents = 4000) {
   });
 }
 describe("financial controls", () => {
+  it("preserves the reviewed account scope when a new account is registered after closing", () => {
+    let book = run(emptyFinanceBook(), { action: "account", name: "Conta histórica" });
+    const oldAccount = book.accounts[0].id;
+    book = run(book, {
+      action: "statement",
+      data: {
+        accountId: oldAccount,
+        month: "2026-10",
+        openingCents: 0,
+        closingCents: 0,
+        evidence: "Extrato conferido",
+      },
+    });
+    book = run(book, {
+      action: "period",
+      month: "2026-10",
+      close: true,
+      evidence: "Fechamento conferido",
+    });
+    expect(book.periods[0].accountIds).toEqual([oldAccount]);
+    book = run(book, { action: "account", name: "Conta aberta depois do fechamento" });
+    expect(closingIssues(book, "2026-10")).toEqual([]);
+    expect(closingIssues(book, "2026-11").join(" ")).toContain("Conta aberta depois do fechamento");
+    book = run(book, {
+      action: "period",
+      month: "2026-10",
+      close: false,
+      evidence: "Revisão explícita do escopo",
+    });
+    expect(closingIssues(book, "2026-10").join(" ")).toContain("Conta aberta depois do fechamento");
+    expect(() =>
+      run(book, {
+        action: "period",
+        month: "2026-10",
+        close: true,
+        evidence: "Conferência ainda pendente",
+      })
+    ).toThrow("Faltam saldos");
+  });
   it("preserves exact cents and rejects ambiguous monetary input", () => {
     expect(parseBrl("1234,56")).toBe(123456);
     expect(parseBrl("-0,01")).toBe(-1);

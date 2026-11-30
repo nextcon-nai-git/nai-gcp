@@ -54,6 +54,38 @@ const fields = {
   siteCnes: "1234567",
   issued: "2026-11-13",
 };
+it.each([2.675, 1.005, 0.001, NaN, Infinity, -1])(
+  "recusa valor unitário não monetário ou com precisão excedente: %s",
+  async (unitValue) => {
+    const totalValue = Math.round(unitValue * 100) / 100;
+    await expect(
+      generateCassiXml(
+        {
+          ...g,
+          guideType: "SP_SADT",
+          totalGuideValue: totalValue,
+          procedures: [{ ...g.procedures[0], unitValue, totalValue }],
+        },
+        fields
+      )
+    ).rejects.toThrow();
+  }
+);
+it("conserva centavos no XML e tolera apenas o ruído binário de uma soma", async () => {
+  const xml = (
+    await generateCassiXml(
+      {
+        ...g,
+        guideType: "SP_SADT",
+        totalGuideValue: 0.1 + 0.2,
+        procedures: [{ ...g.procedures[0], quantity: 3, unitValue: 0.1, totalValue: 0.1 + 0.2 }],
+      },
+      fields
+    )
+  ).toString("latin1");
+  expect(xml).toContain("<ans:valorUnitario>0.10</ans:valorUnitario>");
+  expect(xml).toContain("<ans:valorTotal>0.30</ans:valorTotal>");
+});
 it.each([
   ["SP_SADT", "guiaSP-SADT"],
   ["INTERNACAO", "guiaResumoInternacao"],

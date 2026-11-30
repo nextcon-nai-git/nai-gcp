@@ -15,6 +15,7 @@ Rota `/financial/operacoes`, acessível pela central `/financial`. Esta entrega 
 - Conciliação manual assistida: uma ou várias baixas da mesma conta/data somadas exatamente ao movimento. Transferências internas ligam movimentos opostos sem inventar receita/despesa.
 - Saldos mensais e orçamento por centro; contribuição por contrato com custos aprovados, custo operacional separado e fluxo por vencimento sobre residual.
 - Fechamento gerencial com pendências explícitas e bloqueio de mutações por competência/data de caixa. Reabertura com justificativa. Exportação de títulos CSV protegida contra fórmulas e acervo JSON com histórico.
+- Novos fechamentos preservam a lista de contas conferidas. Cadastrar outra conta depois não cria pendências retroativas; a reabertura exige conferir todas as contas atuais. Fechamentos antigos sem essa lista mantêm o comportamento anterior até a reabertura explícita.
 
 ## Persistência e limites
 

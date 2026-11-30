@@ -6,6 +6,8 @@ As versões completas são gravadas no Firestore antes de trocar a versão publi
 
 ## Ativação no projeto existente
 
+Na sincronização, mudanças apenas de apresentação da data do pedido preservam o ID anterior quando a correspondência é única. Horários explícitos continuam distinguindo pedidos. Identidades ambíguas não recebem associação automática; a edição e a proposta financeira ficam pendentes de conferência. Edições manuais que já perderam correspondência com a fonte são sinalizadas, sem apagar ou transferir o histórico para outra pessoa.
+
 1. Confirme a identidade de execução do backend `nai` no Cloud Run. O valor esperado em `apphosting.yaml` é `firebase-app-hosting-compute@studio-8439299034-125c7.iam.gserviceaccount.com`.
 2. Publique as regras Firestore/Storage e os índices testados antes da primeira cópia da fonte. A publicação do site segue o autorelease do App Hosting conectado à branch `main`.
 3. Conceda **somente leitura** da planilha original à identidade conferida. Não torne a planilha pública e não crie chaves JSON.

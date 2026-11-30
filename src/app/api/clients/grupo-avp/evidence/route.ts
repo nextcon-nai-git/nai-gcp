@@ -231,6 +231,9 @@ export async function POST(req: NextRequest) {
     }
     if (new Set(records.map((r) => r.id)).size !== records.length)
       throw badRequest("IDs repetidos no lote.");
+    const asoHashes = records.filter((r) => r.kind === "aso").map((r) => r.fileHash);
+    if (new Set(asoHashes).size !== asoHashes.length)
+      throw badRequest("O mesmo PDF de ASO aparece mais de uma vez no lote.");
     const result = await adminDb.runTransaction(async (tx) => {
       const ids = new Set(records.map((r) => r.id));
       const asoIdsInBatch = new Set(
@@ -240,6 +243,19 @@ export async function POST(req: NextRequest) {
       const keys = [...ids];
       const snapshots = await tx.getAll(...keys.map((id) => collection().doc(id)));
       const previous = new Map(keys.map((id, index) => [id, snapshots[index]]));
+      // Canonical and historical IDs share the same PDF identity. Read all
+      // uniqueness dependencies before staging writes, so concurrent imports retry.
+      for (const record of records) {
+        if (record.kind !== "aso" || previous.get(record.id)?.exists) continue;
+        const matches = await tx.get(
+          collection().where("fileHash", "==", record.fileHash).limit(1)
+        );
+        if (!matches.empty)
+          throw new AuthError(
+            "Este PDF já tem cadastro em ASOs recebidos. Confira as vias antes de importar.",
+            409
+          );
+      }
       let added = 0,
         unchanged = 0;
       records.forEach((record) => {

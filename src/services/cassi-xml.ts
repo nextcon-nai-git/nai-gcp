@@ -66,6 +66,19 @@ const uf: Record<string, string> = {
   DF: "53",
 };
 const council: Record<string, string> = { CRM: "06", CREFITO: "05", COREN: "02", CRP: "09" };
+function moneyCents(value: number): number {
+  const cents = Math.round(value * 100);
+  // Accept ordinary binary arithmetic (for example 0.1 + 0.2), but never
+  // validate one rounded value and serialize a different one with toFixed.
+  if (
+    !Number.isFinite(value) ||
+    value < 0 ||
+    !Number.isSafeInteger(cents) ||
+    Math.abs(value - cents / 100) > Number.EPSILON * Math.max(1, Math.abs(value)) * 4
+  )
+    throw badRequest("Informe valores monetários válidos com até duas casas decimais.");
+  return cents;
+}
 export async function generateCassiXml(
   g: CassiGuideData,
   extra: Record<string, string>,
@@ -135,13 +148,16 @@ export async function generateCassiXml(
         (p.reductionFactor != null && p.reductionFactor !== 1) ||
         !Number.isInteger(p.quantity) ||
         p.quantity < 1 ||
-        !Number.isFinite(p.unitValue) ||
-        p.unitValue < 0 ||
-        !Number.isFinite(p.totalValue) ||
-        Math.round(p.totalValue * 100) !== Math.round(p.unitValue * 100) * p.quantity
+        typeof p.unitValue !== "number" ||
+        typeof p.totalValue !== "number"
       )
         throw badRequest("Confira as quantidades e valores dos procedimentos.");
-      cents += Math.round(p.totalValue * 100);
+      const unitCents = moneyCents(p.unitValue),
+        totalCents = moneyCents(p.totalValue);
+      if (totalCents !== unitCents * p.quantity)
+        throw badRequest("Confira as quantidades e valores dos procedimentos.");
+      cents += totalCents;
+      if (!Number.isSafeInteger(cents)) throw badRequest("Total da guia fora do limite permitido.");
       let fields =
         tag("sequencialItem", i + 1) +
         tag("dataExecucao", p.date) +
@@ -153,8 +169,8 @@ export async function generateCassiXml(
         ) +
         tag("quantidadeExecutada", p.quantity) +
         tag("reducaoAcrescimo", (p.reductionFactor ?? 1).toFixed(2)) +
-        tag("valorUnitario", p.unitValue.toFixed(2)) +
-        tag("valorTotal", p.totalValue.toFixed(2));
+        tag("valorUnitario", (unitCents / 100).toFixed(2)) +
+        tag("valorTotal", (totalCents / 100).toFixed(2));
       if (g.guideType === "HONORARIOS")
         fields += wrap(
           "profissionais",
@@ -168,7 +184,8 @@ export async function generateCassiXml(
       );
     })
     .join("");
-  if (Math.round(g.totalGuideValue * 100) !== cents) throw badRequest("Total da guia divergente.");
+  if (typeof g.totalGuideValue !== "number" || moneyCents(g.totalGuideValue) !== cents)
+    throw badRequest("Total da guia divergente.");
   const total = (cents / 100).toFixed(2),
     totals = wrap("valorTotal", tag("valorProcedimentos", total) + tag("valorTotalGeral", total));
   let guide: string;

@@ -1,7 +1,7 @@
 "use server";
 
 /**
- * @fileOverview NAI Enrichment Engine - Processamento de CNPJ e enquadramento de NRs (Receita Federal API).
+ * @fileOverview Consulta cadastral de CNPJ. Enquadramento de NRs exige conferência separada.
  * Consulta MinhaReceita, BrasilAPI e ReceitaWS; informa falha quando nenhuma fonte responde.
  */
 
@@ -13,10 +13,10 @@ export interface CompanyEnrichmentData {
   nomeFantasia: string;
   cnae: string;
   cnaeDescricao: string;
-  grauDeRisco: number;
-  exigeSesmt: boolean;
-  exigeCipa: boolean;
-  isIsentoDir: boolean;
+  grauDeRisco: number | null;
+  exigeSesmt: boolean | null;
+  exigeCipa: boolean | null;
+  isIsentoDir: boolean | null;
   // Contato e Web
   email: string;
   telefone: string;
@@ -39,6 +39,8 @@ export async function enriquecerDadosEmpresa(
   cnpj: string,
   totalVidas: number = 10
 ): Promise<ActionResult<CompanyEnrichmentData>> {
+  // Headcount and CNAE prefixes alone do not establish regulatory obligations.
+  void totalVidas;
   try {
     const cleanCnpj = normalizeCnpj(cnpj);
     if (!/^[A-Z0-9]{12}[0-9]{2}$/.test(cleanCnpj)) {
@@ -146,24 +148,12 @@ export async function enriquecerDadosEmpresa(
 
     const cnaePrincipal = String(rawData.cnae_fiscal || "");
 
-    // Lógica de Grau de Risco (Tabela NR-04 Quadro I)
-    let grauDeRisco = 3;
-    if (
-      ["412", "421", "432", "439", "01", "02", "05", "06", "07", "08", "09"].some((p) =>
-        cnaePrincipal.startsWith(p)
-      )
-    )
-      grauDeRisco = 4; // Indústria Pesada / Construção
-    if (["46", "47", "55", "56"].some((p) => cnaePrincipal.startsWith(p))) grauDeRisco = 2; // Comércio / Serviços
-    if (["62", "63", "64", "65", "66", "69", "70"].some((p) => cnaePrincipal.startsWith(p)))
-      grauDeRisco = 1; // TI / Escritórios / Financeiro
-
-    // Lógica SESMT (NR-04) & CIPA (NR-05)
-    const exigeCipa =
-      (grauDeRisco >= 3 && totalVidas >= 20) || (grauDeRisco < 3 && totalVidas >= 51);
-    const exigeSesmt =
-      (grauDeRisco === 4 && totalVidas >= 50) || (grauDeRisco === 3 && totalVidas >= 100);
-    const isIsentoDir = grauDeRisco <= 2 && totalVidas <= 50;
+    // These sources return registry data, not a versioned NR-04/NR-05 assessment.
+    // Keep unknown distinct from an explicit obligation or exemption.
+    const grauDeRisco = null,
+      exigeCipa = null,
+      exigeSesmt = null,
+      isIsentoDir = null;
 
     const email = rawData.email || "";
     let telefone = rawData.ddd_telefone_1 || "";

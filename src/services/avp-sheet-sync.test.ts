@@ -261,6 +261,41 @@ describe("leitura privada e publicação da fila AVP", () => {
     expect(mock.docs.get(meta)?.sourceVersion).toBe(firstVersion);
     expect([...mock.docs.keys()].filter((key) => key.includes("/audit/"))).toHaveLength(2);
   });
+  it("preserva a edição e o ID após mudança apenas de formato da data na planilha", async () => {
+    const source = values();
+    const dateColumn = AVP_SOURCE_HEADERS.indexOf("DATA DO PEDIDO");
+    source[1][dateColumn] = "20/11/2026";
+    mock.values.mockResolvedValue({ data: { values: source } });
+    await syncAvpSource(true);
+    const first = await getAvpSnapshot(),
+      id = first.items[0].id;
+    await patchAvpQueue(first.revision, [{ id, fields: { status: "AGENDADO" } }], "operador");
+    source[1][dateColumn] = "2026-11-20";
+    vi.advanceTimersByTime(31000);
+    await syncAvpSource(true);
+    const current = await getAvpSnapshot();
+    expect(current.items[0]).toMatchObject({ id, status: "AGENDADO", dataPedido: "2026-11-20" });
+    expect(current.conflicts).toEqual([]);
+    expect(current.orphanedOverrides).toBe(0);
+  });
+  it("reports old manual edits with no current source match without reassigning them", async () => {
+    const item = seed();
+    mock.docs.set(`${meta}/overrides/missing-id`, {
+      fields: { status: "AGENDADO" },
+      baseFields: { status: "NÃO INICIADO" },
+    });
+    const snapshot = await getAvpSnapshot();
+    expect(snapshot.orphanedOverrides).toBe(1);
+    expect(snapshot.items[0]).toMatchObject({ id: item.id, status: "NÃO INICIADO" });
+  });
+  it("does not fail the queue because an old, unmatched edit document is empty", async () => {
+    const item = seed();
+    mock.docs.set(`${meta}/overrides/empty-legacy-document`, {});
+    mock.docs.set(`${meta}/overrides/${item.id}`, {});
+    const snapshot = await getAvpSnapshot();
+    expect(snapshot.orphanedOverrides).toBe(0);
+    expect(snapshot.items[0]).toMatchObject({ id: item.id, status: "NÃO INICIADO" });
+  });
 
   it.each([403, 404, 500])("preserva a última fila na falha Google %i", async (code) => {
     seed();
