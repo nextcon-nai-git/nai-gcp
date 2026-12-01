@@ -1,9 +1,11 @@
 import React, { act } from "react";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { ui } from "../../../tests/ui/harness";
-const m = vi.hoisted(() => ({ push: vi.fn(), setClient: vi.fn(), close: vi.fn() }));
+const m = vi.hoisted(() => ({ push: vi.fn(), setClient: vi.fn(), close: vi.fn(), global: false }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: m.push }) }));
-vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => ({ setActiveClientId: m.setClient }) }));
+vi.mock("@/contexts/sgi-context", () => ({
+  useSgi: () => ({ setActiveClientId: m.setClient, isGlobalStaff: m.global }),
+}));
 import { GlobalCommandPalette } from "./global-command-palette";
 let v: ReturnType<typeof ui>;
 beforeEach(() => {
@@ -11,6 +13,7 @@ beforeEach(() => {
   m.push.mockReset();
   m.close.mockReset();
   m.setClient.mockReset();
+  m.global = false;
 });
 afterEach(async () => {
   await v.cleanup();
@@ -18,6 +21,32 @@ afterEach(async () => {
 const key = async (k: string) =>
   act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
 describe("global command navigation", () => {
+  it.each([
+    ["GRUPO_AVP", false, "/clients/grupo-avp"],
+    ["grupo_avp", false, "/clients/grupo-avp"],
+    ["CASSI_MATRIZ", false, "/clients/cassi"],
+    ["cassi_matriz", false, "/clients/cassi"],
+    ["BRITANIA_JOINVILLE", true, "/clients/grupo-britania"],
+    ["BRITANIA_JOINVILLE", false, "/clients/BRITANIA_JOINVILLE"],
+    ["unit / test", false, "/clients/unit%20%2F%20test"],
+  ] as const)(
+    "routes directory company %s with global=%s consistently with the header",
+    async (id, global, path) => {
+      m.global = global;
+      await v.render(
+        <GlobalCommandPalette
+          open
+          onOpenChange={m.close}
+          companies={[{ id, name: "Unidade sintética exclusiva" }]}
+        />
+      );
+      await v.input('input[placeholder^="O que"]', "Unidade sintética exclusiva");
+      await key("Enter");
+      expect(m.setClient).toHaveBeenCalledOnce();
+      expect(m.setClient).toHaveBeenCalledWith(id);
+      expect(m.push).toHaveBeenCalledWith(path);
+    }
+  );
   it("finds authenticated directory companies beyond the first fifteen and opens the client", async () => {
     const companies = Array.from({ length: 18 }, (_, i) => ({
       id: `unit-${i}`,

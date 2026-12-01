@@ -611,6 +611,23 @@ describe("production workspace", () => {
 });
 
 describe("PDF preservation in the central", () => {
+  it("cancels a new record without saving and reopens with a clean draft", async () => {
+    await render();
+    await click("Novo registro");
+    const name = host.querySelector<HTMLInputElement>('input[name="name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        name,
+        "Rascunho sintético"
+      );
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Cancelar novo registro");
+    expect(host.querySelector('input[name="name"]')).toBeNull();
+    expect(state.fetch.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+    await click("Novo registro");
+    expect(host.querySelector<HTMLInputElement>('input[name="name"]')!.value).toBe("");
+  });
   it("does not upload a file after the source form is dismissed during hashing", async () => {
     let finish!: (hash: string) => void;
     state.hash.mockImplementationOnce(
@@ -628,7 +645,7 @@ describe("PDF preservation in the central", () => {
     await act(async () => {
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await click("Novo registro");
+    await click("Cancelar novo registro");
     await act(async () => {
       finish("a".repeat(64));
     });

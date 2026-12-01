@@ -8,7 +8,7 @@ export interface IncidentRecord {
   photoUrl?: string | null;
   location?: string;
   reporterId: string;
-  status: "ABERTO" | "EM_ANALISE" | "CONCLUIDO" | "CANCELADO";
+  status: "ABERTO" | "PROTOCOLADO" | "EM_ANALISE" | "CONCLUIDO" | "CANCELADO";
   createdAt: string;
   severity?: "LEVE" | "GRAVE" | "FATAL";
   hasLeave?: boolean;

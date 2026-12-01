@@ -287,4 +287,49 @@ describe("PPE recorded evidence", () => {
     );
     expect(v.button("Extrair dados da ficha").disabled).toBe(false);
   });
+  it("does not send OCR after the scanner closes while credentials are pending", async () => {
+    await scanner();
+    const token = deferred<string>();
+    m.token.mockReturnValue(token.promise);
+    await v.click("Extrair dados da ficha");
+    await v.click("Close");
+    await act(async () => token.resolve("old-token"));
+    expect(m.extract).not.toHaveBeenCalled();
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("ignores an extraction when the input changes and allows a fresh request", async () => {
+    await scanner();
+    const old = deferred<any>();
+    m.extract.mockReturnValueOnce(old.promise);
+    await v.click("Extrair dados da ficha");
+    await v.input("textarea", "Nova ficha sintética para revisão");
+    await act(async () => old.resolve(extracted));
+    expect(document.body.textContent).not.toContain("Pessoa sintética");
+    expect(m.toast).not.toHaveBeenCalled();
+    await v.click("Extrair dados da ficha");
+    expect(m.extract).toHaveBeenLastCalledWith("Nova ficha sintética para revisão", "token");
+  });
+  it("does not reopen an old extraction after closing and reopening the scanner", async () => {
+    await scanner();
+    const old = deferred<any>();
+    m.extract.mockReturnValueOnce(old.promise);
+    await v.click("Extrair dados da ficha");
+    await v.click("Close");
+    await v.click("Scanner Neural OCR");
+    await act(async () => old.resolve(extracted));
+    expect(document.body.textContent).not.toContain("Pessoa sintética");
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("keeps the reviewed extraction stable while its write is pending", async () => {
+    await scanner();
+    await v.click("Extrair dados da ficha");
+    const write = deferred<void>();
+    m.commit.mockReturnValue(write.promise);
+    await v.click("Salvar itens para conferência");
+    expect(v.button("Refazer Análise").disabled).toBe(true);
+    await v.click("Close");
+    expect(document.body.textContent).toContain("Pessoa sintética");
+    await act(async () => write.resolve());
+    expect(m.commit).toHaveBeenCalledOnce();
+  });
 });

@@ -9,7 +9,15 @@ const mocks = vi.hoisted(() => ({
   imported: [] as GrupoAvpAso[],
   toast: vi.fn(),
 }));
-vi.mock("@/firebase", () => ({ useUser: () => ({ user: { uid: mocks.uid } }) }));
+vi.mock("@/firebase", () => ({
+  useUser: () => ({
+    user: { uid: mocks.uid },
+    role: "ADMIN",
+    companyId: null,
+    tenantId: null,
+    servedCompanies: [],
+  }),
+}));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("./grupo-avp-queue-map", () => ({ GrupoAvpQueueMap: () => null }));
 vi.mock("./grupo-avp-redundancy-modal", () => ({ GrupoAvpRedundancyModal: () => null }));
@@ -47,6 +55,11 @@ const importRows = async (rows: GrupoAvpAso[]) => {
   );
 };
 const row = (name: string): GrupoAvpAso => ({ ...AVP_TEST_ASOS[0], id: name, colaborador: name });
+const cache = (uid: string, name: string) =>
+  JSON.stringify({
+    scope: JSON.stringify([uid, "ADMIN", null, null, [], false, false]),
+    items: [row(name)],
+  });
 
 describe("Fila visível após atualizações", () => {
   it("consolida a fila inteira antes da paginação e reconhece grafias da planilha", async () => {
@@ -81,11 +94,11 @@ describe("Fila visível após atualizações", () => {
   it("troca o cache junto com a conta e ignora cache malformado", async () => {
     localStorage.setItem(
       "nai_grupo_avp_asos_cache:account-a",
-      JSON.stringify([row("Pessoa fictícia A")])
+      cache("account-a", "Pessoa fictícia A")
     );
     localStorage.setItem(
       "nai_grupo_avp_asos_cache:account-b",
-      JSON.stringify([row("Pessoa fictícia B")])
+      cache("account-b", "Pessoa fictícia B")
     );
     await render();
     expect(container.querySelector("table")!.textContent).toContain("Pessoa fictícia A");

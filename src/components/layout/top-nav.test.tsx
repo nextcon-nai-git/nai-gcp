@@ -1,6 +1,6 @@
 import React, { act } from "react";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { ui } from "../../../tests/ui/harness";
+import { ui, deferred } from "../../../tests/ui/harness";
 const m = vi.hoisted(() => ({
   user: { uid: "a", displayName: "Pessoa teste" },
   scope: "a",
@@ -190,6 +190,19 @@ describe("navigation tenant boundaries", () => {
     expect(m.toast).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: "Não foi possível encerrar a sessão" })
     );
+  });
+  it("does not repeat sign out while the first request is pending", async () => {
+    const pending = deferred<void>();
+    m.signOut.mockReturnValueOnce(pending.promise);
+    await v.render(<TopNav />);
+    const button = v.button("Encerrar Sessão");
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(m.signOut).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve());
+    expect(m.replace).toHaveBeenCalledOnce();
   });
   it("preserves successful logout when cache removal is unavailable", async () => {
     vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {

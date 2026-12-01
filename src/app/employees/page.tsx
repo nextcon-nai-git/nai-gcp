@@ -142,6 +142,17 @@ function EmployeesList() {
   const { activeClientId, isGlobalStaff, isAuthorizedProvider, canBrowseAllCompanies } = useSgi();
   const searchParams = useSearchParams();
   const queryFromUrl = searchParams.get("q") || "";
+  const active = React.useRef(true);
+  const extractionGeneration = React.useRef(0);
+  const extractionPending = React.useRef(false);
+  const examMutationPending = React.useRef(false);
+  React.useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      extractionGeneration.current++;
+    };
+  }, []);
 
   const [searchTerm, setSearchTerm] = React.useState(queryFromUrl);
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
@@ -156,10 +167,11 @@ function EmployeesList() {
   const [optimisticDeletedIds, setOptimisticDeletedIds] = React.useState<string[]>([]);
 
   const [isAddExamOpen, setIsAddExamOpen] = React.useState(false);
+  const [isSavingExam, setIsSavingExam] = React.useState(false);
   const [newExam, setNewExam] = React.useState({
     code: "GLI",
     value: "",
-    date: new Date().toISOString().split("T")[0],
+    date: saoPauloDay(),
   });
 
   const companiesQuery = useMemoFirebase(() => {
@@ -236,7 +248,7 @@ function EmployeesList() {
   const canAccessExams =
     !!examCompany &&
     (role === "SUPER_ADMIN" ||
-      (role === "ADMIN" && !profileCompany) ||
+      (role === "ADMIN" && isGlobalStaff) ||
       (["ADMIN", "DOCTOR", "NURSE", "HEALTH_PROFESSIONAL"].includes(role || "") &&
         (examCompany === profileCompany || servedCompanies.includes(examCompany))));
 
@@ -258,12 +270,23 @@ function EmployeesList() {
   const { data: employeeExams, isLoading: loadingExams } = useCollection(examsQuery);
 
   const handleAddExam = async () => {
-    if (!db || !user || !canAccessExams || !selectedEmployee || !newExam.value.trim()) return;
+    if (
+      !db ||
+      !user ||
+      !canAccessExams ||
+      !selectedEmployee ||
+      !newExam.value.trim() ||
+      examMutationPending.current
+    )
+      return;
 
+    examMutationPending.current = true;
+    setIsSavingExam(true);
     try {
       const ref = EXAM_REFERENCES[newExam.code];
       const val = Number(newExam.value);
-      if (!Number.isFinite(val)) throw new Error("Resultado inválido.");
+      if (!ref || !Number.isFinite(val) || !dateOnly(newExam.date))
+        throw new Error("Informe um resultado numérico e uma data de coleta válida.");
       const isAbnormal = val < ref.min || val > ref.max;
 
       const examsRef = collection(
@@ -287,11 +310,75 @@ function EmployeesList() {
         createdAt: serverTimestamp(),
       });
 
+      if (!active.current) return;
       toast({ title: "Exame Registrado", description: `${ref.name} salvo no histórico.` });
       setIsAddExamOpen(false);
       setNewExam((prev) => ({ ...prev, value: "" }));
     } catch (e) {
-      toast({ variant: "destructive", title: "Erro ao salvar" });
+      if (active.current)
+        toast({
+          variant: "destructive",
+          title: "Erro ao salvar",
+          description: e instanceof Error ? e.message : "Confira os dados e tente novamente.",
+        });
+    } finally {
+      examMutationPending.current = false;
+      if (active.current) setIsSavingExam(false);
+    }
+  };
+
+  const invalidateExtraction = () => {
+    extractionGeneration.current++;
+    extractionPending.current = false;
+    setIsSubmitting(false);
+  };
+  const handleExtractEmployee = async () => {
+    if (!aiRawText.trim() || !db || !isGlobalStaff || extractionPending.current) return;
+    const generation = ++extractionGeneration.current;
+    const isCurrent = () => active.current && generation === extractionGeneration.current;
+    extractionPending.current = true;
+    setIsSubmitting(true);
+    try {
+      const token = await getActionIdToken();
+      if (!isCurrent()) return;
+      const result = await extractDocumentAutofillData(aiRawText, "CNH", token);
+      if (!isCurrent()) return;
+      if (result.nomeCompleto) {
+        setEmployeeDraft({
+          name: result.nomeCompleto,
+          cpf: result.cpfCnpj,
+          jobTitle: result.cargoOuServico,
+          birthDate: result.dataNascimentoOuEmissao,
+          cnhCategory: result.categoriaCnh,
+          cnhExpiration: result.dataValidade,
+        });
+        setIsCreateOpen(true);
+        toast({
+          title: "Dados extraídos para revisão",
+          description: "Confira os campos e selecione a unidade antes de salvar o colaborador.",
+        });
+        setIsAiImportOpen(false);
+        setAiRawText("");
+      } else {
+        toast({
+          variant: "destructive",
+          title: "Falha na Extração",
+          description: "Não foram encontrados dados de colaborador no texto.",
+        });
+      }
+    } catch (error) {
+      if (isCurrent())
+        toast({
+          variant: "destructive",
+          title: "Erro no Pré-cadastro",
+          description:
+            error instanceof Error ? error.message : "Não foi possível extrair os dados.",
+        });
+    } finally {
+      if (isCurrent()) {
+        extractionPending.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -806,7 +893,12 @@ function EmployeesList() {
       </Card>
 
       {/* DIALOG DE LANÇAMENTO DE EXAME */}
-      <Dialog open={isAddExamOpen} onOpenChange={setIsAddExamOpen}>
+      <Dialog
+        open={isAddExamOpen}
+        onOpenChange={(open) => {
+          if (!examMutationPending.current) setIsAddExamOpen(open);
+        }}
+      >
         <DialogContent className="sm:max-w-[450px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white">
           <DialogHeader className="p-8 bg-primary text-white">
             <DialogTitle className="text-xl font-headline font-black uppercase">
@@ -816,7 +908,7 @@ function EmployeesList() {
               Insira os valores técnicos do laudo recebido.
             </DialogDescription>
           </DialogHeader>
-          <div className="p-8 space-y-6 text-left">
+          <fieldset disabled={isSavingExam} className="p-8 space-y-6 text-left">
             <div className="space-y-2">
               <label className="text-[10px] font-black uppercase text-slate-400 ml-1">
                 Tipo de Exame
@@ -870,17 +962,29 @@ function EmployeesList() {
 
             <Button
               onClick={handleAddExam}
-              disabled={!newExam.value}
+              disabled={!newExam.value || isSavingExam}
+              aria-busy={isSavingExam}
               className="w-full h-14 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3"
             >
-              <Save className="size-4 text-accent" /> Salvar no Histórico Analítico
+              {isSavingExam ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Save className="size-4 text-accent" />
+              )}{" "}
+              Salvar no Histórico Analítico
             </Button>
-          </div>
+          </fieldset>
         </DialogContent>
       </Dialog>
 
       {/* DIALOG CAPTURA NAI CNH / RG / DOCUMENTOS */}
-      <Dialog open={isAiImportOpen} onOpenChange={setIsAiImportOpen}>
+      <Dialog
+        open={isAiImportOpen}
+        onOpenChange={(open) => {
+          if (!open) invalidateExtraction();
+          setIsAiImportOpen(open);
+        }}
+      >
         <DialogContent className="sm:max-w-[650px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left">
           <DialogHeader className="p-8 bg-primary text-white relative">
             <div className="flex items-center gap-3">
@@ -907,55 +1011,16 @@ function EmployeesList() {
                 placeholder="Cole o texto da CNH, RG ou Ficha de Registro aqui (Nome, CPF, CNH, Cargo, Validade...)..."
                 className="min-h-[160px] bg-slate-50 border-none rounded-2xl p-4 font-mono text-xs shadow-inner"
                 value={aiRawText}
-                onChange={(e) => setAiRawText(e.target.value)}
+                onChange={(e) => {
+                  invalidateExtraction();
+                  setAiRawText(e.target.value);
+                }}
               />
             </div>
 
             <Button
               disabled={isSubmitting || !aiRawText.trim()}
-              onClick={async () => {
-                if (!aiRawText.trim() || !db) return;
-                setIsSubmitting(true);
-                try {
-                  const result = await extractDocumentAutofillData(
-                    aiRawText,
-                    "CNH",
-                    await getActionIdToken()
-                  );
-                  if (result.nomeCompleto) {
-                    setEmployeeDraft({
-                      name: result.nomeCompleto,
-                      cpf: result.cpfCnpj,
-                      jobTitle: result.cargoOuServico,
-                      birthDate: result.dataNascimentoOuEmissao,
-                      cnhCategory: result.categoriaCnh,
-                      cnhExpiration: result.dataValidade,
-                    });
-                    setIsCreateOpen(true);
-                    toast({
-                      title: "Dados extraídos para revisão",
-                      description:
-                        "Confira os campos e selecione a unidade antes de salvar o colaborador.",
-                    });
-                    setIsAiImportOpen(false);
-                    setAiRawText("");
-                  } else {
-                    toast({
-                      variant: "destructive",
-                      title: "Falha na Extração",
-                      description: "Não foram encontrados dados de colaborador no texto.",
-                    });
-                  }
-                } catch (e: any) {
-                  toast({
-                    variant: "destructive",
-                    title: "Erro no Pré-cadastro",
-                    description: e.message,
-                  });
-                } finally {
-                  setIsSubmitting(false);
-                }
-              }}
+              onClick={() => void handleExtractEmployee()}
               className="w-full h-16 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3"
             >
               {isSubmitting ? (

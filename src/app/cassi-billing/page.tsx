@@ -1,7 +1,8 @@
 "use client";
 
 import { getActionIdToken } from "@/lib/auth/action-token";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useUser } from "@/firebase";
 import {
   FileText,
   Sparkles,
@@ -60,9 +61,41 @@ function procedureTotal(quantity: number, unitValue: number) {
 }
 const displayMoney = (value: number) => (Number.isFinite(value) ? value.toFixed(2) : "—");
 
+async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let cancel = () => {};
+  const cancellation = new Promise<never>((_resolve, reject) => {
+    cancel = () => reject(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([task, cancellation]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export default function CassiBillingPage() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso ao faturamento CASSI…</p>;
+  if (userError) return <p role="alert">Não foi possível verificar o acesso. Atualize a página.</p>;
+  if (!user) return <p>Entre no NAI para preparar a guia CASSI.</p>;
+  return <CassiBillingSession key={JSON.stringify([user.uid, role, companyId, tenantId])} />;
+}
+
+function CassiBillingSession() {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("preenchimento");
+  const active = useRef(true);
+  const pendingXml = useRef<AbortController | null>(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      pendingXml.current?.abort();
+      pendingXml.current = null;
+    };
+  }, []);
 
   // Formulário da Guia CASSI
   const [guideType, setGuideType] = useState<"SP_SADT" | "INTERNACAO" | "HONORARIOS">("SP_SADT");
@@ -221,6 +254,17 @@ export default function CassiBillingPage() {
     createdAt: new Date().toISOString(),
     totalGuideValue: totalValue,
   };
+  // The generated id and timestamp are not form edits. All actual guide fields are.
+  const xmlSnapshot = JSON.stringify({
+    guide: { ...guidePayload, id: undefined, createdAt: undefined },
+    fields: xmlFields,
+  });
+  useEffect(() => {
+    const previous = pendingXml.current;
+    pendingXml.current = null;
+    previous?.abort();
+    setExporting(false);
+  }, [xmlSnapshot]);
 
   const guideReady =
     [
@@ -254,9 +298,10 @@ export default function CassiBillingPage() {
     try {
       await navigator.clipboard.writeText(rpaScript);
     } catch {
-      toast({ variant: "destructive", title: "Não foi possível copiar." });
+      if (active.current) toast({ variant: "destructive", title: "Não foi possível copiar." });
       return;
     }
+    if (!active.current) return;
     toast({
       title: "Script RPA Copiado! 🚀",
       description:
@@ -270,9 +315,10 @@ export default function CassiBillingPage() {
     try {
       await navigator.clipboard.writeText(bookmarkletCode);
     } catch {
-      toast({ variant: "destructive", title: "Não foi possível copiar." });
+      if (active.current) toast({ variant: "destructive", title: "Não foi possível copiar." });
       return;
     }
+    if (!active.current) return;
     toast({
       title: "Bookmarklet Copiado! 🔖",
       description:
@@ -281,19 +327,42 @@ export default function CassiBillingPage() {
   };
 
   const downloadXml = async () => {
-    if (!guideReady || exporting) return;
+    if (!guideReady || pendingXml.current || !active.current) return;
+    const controller = new AbortController();
+    pendingXml.current = controller;
+    const timer = setTimeout(
+      () => controller.abort(new Error("Tempo limite para gerar o XML excedido. Tente novamente.")),
+      45000
+    );
+    const { signal } = controller;
     setExporting(true);
     try {
-      const res = await fetch("/api/financial/cassi-xml", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + (await getActionIdToken()),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ guide: guidePayload, fields: xmlFields }),
-      });
-      if (!res.ok) throw Error((await res.json()).error || "Falha na validação do XML.");
-      const url = URL.createObjectURL(await res.blob());
+      const token = await abortable(getActionIdToken(), signal);
+      signal.throwIfAborted();
+      const res = await abortable(
+        fetch("/api/financial/cassi-xml", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ guide: guidePayload, fields: xmlFields }),
+          signal,
+          cache: "no-store",
+        }),
+        signal
+      );
+      if (!res.ok) {
+        const error = await abortable(
+          res.json().catch(() => ({})),
+          signal
+        );
+        throw Error(error.error || "Falha na validação do XML.");
+      }
+      const blob = await abortable(res.blob(), signal);
+      signal.throwIfAborted();
+      if (!active.current || pendingXml.current !== controller) return;
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = `TISS_CASSI_${providerGuideNumber}.xml`;
@@ -301,13 +370,18 @@ export default function CassiBillingPage() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast({ title: "XML TISS validado e pronto para download" });
     } catch (e) {
-      toast({
-        variant: "destructive",
-        title: "XML não exportado",
-        description: e instanceof Error ? e.message : "Falha de validação.",
-      });
+      if (active.current && pendingXml.current === controller)
+        toast({
+          variant: "destructive",
+          title: "XML não exportado",
+          description: e instanceof Error ? e.message : "Falha de validação.",
+        });
     } finally {
-      setExporting(false);
+      clearTimeout(timer);
+      if (active.current && pendingXml.current === controller) {
+        pendingXml.current = null;
+        setExporting(false);
+      }
     }
   };
   const commonXml =

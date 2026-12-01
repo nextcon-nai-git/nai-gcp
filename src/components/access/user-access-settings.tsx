@@ -44,9 +44,18 @@ export function UserAccessSettings({
 }) {
   const { user, role } = useUser();
   const [open, setOpen] = React.useState(false);
+  const writePending = React.useRef(false);
+  const onWritePendingChange = React.useCallback((pending: boolean) => {
+    writePending.current = pending;
+  }, []);
   if (role !== "SUPER_ADMIN") return null;
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!writePending.current) setOpen(nextOpen);
+      }}
+    >
       <Button
         type="button"
         variant="ghost"
@@ -65,12 +74,27 @@ export function UserAccessSettings({
             Administração de acesso de {name}. Nenhum e-mail será enviado automaticamente.
           </DialogDescription>
         </DialogHeader>
-        {open && <AccessForm key={`${user?.uid}:${kind}:${id}`} kind={kind} id={id} />}
+        {open && (
+          <AccessForm
+            key={`${user?.uid}:${kind}:${id}`}
+            kind={kind}
+            id={id}
+            onWritePendingChange={onWritePendingChange}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
-function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
+function AccessForm({
+  kind,
+  id,
+  onWritePendingChange,
+}: {
+  kind: AccessSubjectKind;
+  id: string;
+  onWritePendingChange: (pending: boolean) => void;
+}) {
   const [preview, setPreview] = React.useState<Preview | null>(null);
   const [role, setRole] = React.useState(kind === "provider" ? "SCOPED_PROVIDER" : "");
   const [companies, setCompanies] = React.useState<string[]>([]);
@@ -79,22 +103,40 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
   const [message, setMessage] = React.useState("");
   const [resetLink, setResetLink] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
   const [confirmed, setConfirmed] = React.useState(false);
   const mounted = React.useRef(true),
     lock = React.useRef(false);
+  const loadId = React.useRef(0);
+  const loadPending = React.useRef(false);
   async function load(signal?: AbortSignal) {
-    const token = await getActionIdToken();
-    const response = await fetch(
-      `/api/admin/user-access?kind=${kind}&id=${encodeURIComponent(id)}`,
-      { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal }
-    );
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Falha ao consultar o acesso.");
-    if (!mounted.current || signal?.aborted) return;
-    setPreview(data);
-    setRole(data.account?.role || (kind === "provider" ? "SCOPED_PROVIDER" : ""));
-    setCompanies(data.account?.companyIds || []);
-    setConfirmed(false);
+    const requestId = ++loadId.current;
+    const currentRequest = () =>
+      mounted.current && !signal?.aborted && loadId.current === requestId;
+    loadPending.current = true;
+    setLoading(true);
+    try {
+      const token = await getActionIdToken();
+      if (!currentRequest()) return;
+      const response = await fetch(
+        `/api/admin/user-access?kind=${kind}&id=${encodeURIComponent(id)}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal }
+      );
+      const data = await response.json();
+      if (!currentRequest()) return;
+      if (!response.ok) throw new Error(data.error || "Falha ao consultar o acesso.");
+      setPreview(data);
+      setRole(data.account?.role || (kind === "provider" ? "SCOPED_PROVIDER" : ""));
+      setCompanies(data.account?.companyIds || []);
+      setConfirmed(false);
+    } catch (e) {
+      if (currentRequest()) throw e;
+    } finally {
+      if (currentRequest()) {
+        loadPending.current = false;
+        setLoading(false);
+      }
+    }
   }
   React.useEffect(() => {
     mounted.current = true;
@@ -103,19 +145,20 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
       try {
         await load(controller.signal);
       } catch (e) {
-        if (!controller.signal.aborted)
+        if (mounted.current && !controller.signal.aborted)
           setError(e instanceof Error ? e.message : "Falha na consulta.");
       }
     })();
     return () => {
       mounted.current = false;
       controller.abort();
+      onWritePendingChange(false);
     };
     // Identity changes remount this component, discarding credentials and previous results.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   async function submit(action: string) {
-    if (!preview || lock.current || !confirmed) return;
+    if (!preview || lock.current || loadPending.current || !confirmed) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -123,6 +166,8 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
     setResetLink("");
     try {
       const token = await getActionIdToken();
+      if (!mounted.current) return;
+      onWritePendingChange(true);
       const response = await fetch("/api/admin/user-access", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -151,7 +196,10 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
       }
     } finally {
       lock.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        onWritePendingChange(false);
+        setBusy(false);
+      }
     }
   }
   return (
@@ -185,7 +233,7 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
             <p className="text-amber-600">Cadastro inativo. Só é possível suspender o acesso.</p>
           )}
           {preview.warning && <p role="alert">{preview.warning}</p>}
-          <fieldset disabled={busy || preview.busy} className="space-y-4">
+          <fieldset disabled={busy || loading || preview.busy} className="space-y-4">
             {kind === "provider" ? (
               <p>
                 Consulta de CNPJs e cards das empresas selecionadas. Sem contratos, faturamento,
@@ -312,19 +360,23 @@ function AccessForm({ kind, id }: { kind: AccessSubjectKind; id: string }) {
             </div>
           </fieldset>
           {busy && <p role="status">Atualizando acesso…</p>}
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => {
-              setResetLink("");
-              setError("");
-              void load().catch((e) => setError(e.message));
-            }}
-          >
-            Atualizar consulta
-          </Button>
         </>
       )}
+      <Button
+        variant="outline"
+        disabled={busy || loading}
+        onClick={() => {
+          if (lock.current || loadPending.current) return;
+          setResetLink("");
+          setError("");
+          setMessage("");
+          void load().catch((e) => {
+            if (mounted.current) setError(e instanceof Error ? e.message : "Falha na consulta.");
+          });
+        }}
+      >
+        {loading ? "Consultando…" : "Atualizar consulta"}
+      </Button>
       {resetLink && (
         <label className="block text-sm">
           Link privado para redefinir senha — copie e entregue somente ao titular

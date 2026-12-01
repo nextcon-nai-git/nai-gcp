@@ -64,6 +64,7 @@ import { useAuth, useUser, useDoc, useMemoFirebase, useFirestore } from "@/fireb
 import { signOut } from "firebase/auth";
 import { doc } from "firebase/firestore";
 import { cn } from "@/lib/utils";
+import { useToast } from "@/hooks/use-toast";
 
 const BRASAO_URL =
   "https://firebasestorage.googleapis.com/v0/b/studio-8439299034-125c7.firebasestorage.app/o/logo%2FBrasa%CC%83o%20Logo%20NXC%20Branco.png?alt=media&token=c47decf6-fa71-4f99-b4fe-0200d3159de7";
@@ -413,6 +414,9 @@ export function AppSidebar() {
   const db = useFirestore();
   const { user } = useUser();
   const router = useRouter();
+  const { toast } = useToast();
+  const signingOut = React.useRef(false);
+  const [isSigningOut, setIsSigningOut] = React.useState(false);
   const { setOpenMobile, isMobile } = useSidebar();
   const [filterText, setFilterText] = React.useState("");
 
@@ -431,17 +435,32 @@ export function AppSidebar() {
   const { data: profile } = useDoc(profileRef);
 
   const handleLogout = async () => {
-    if (isMobile) setOpenMobile(false);
-    await signOut(auth);
-    if (user?.uid) {
-      try {
-        localStorage.removeItem("nai_grupo_avp_asos_cache:" + user.uid);
-      } catch {
-        /* Sessão encerrada. */
+    if (!auth || signingOut.current) return;
+    signingOut.current = true;
+    setIsSigningOut(true);
+    try {
+      const uid = user?.uid;
+      await signOut(auth);
+      if (uid) {
+        try {
+          localStorage.removeItem("nai_grupo_avp_asos_cache:" + uid);
+        } catch {
+          /* Sessão encerrada. */
+        }
       }
+      if (isMobile) setOpenMobile(false);
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      toast({
+        variant: "destructive",
+        title: "Não foi possível encerrar a sessão",
+        description: "Tente novamente.",
+      });
+    } finally {
+      signingOut.current = false;
+      setIsSigningOut(false);
     }
-    router.replace("/login");
-    router.refresh();
   };
 
   const role = (profile?.role || "USER").toUpperCase();
@@ -637,6 +656,8 @@ export function AppSidebar() {
           </div>
           <button
             onClick={handleLogout}
+            disabled={isSigningOut}
+            aria-label="Encerrar Sessão"
             className="p-2 hover:bg-red-500/20 hover:text-red-400 text-slate-400 rounded-xl transition-all shadow-xs"
             title="Encerrar Sessão"
           >

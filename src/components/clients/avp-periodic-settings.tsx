@@ -6,10 +6,19 @@ import { Input } from "@/components/ui/input";
 
 export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
   const { user, role, tenantId } = useUser();
-  const identity = useRef(user?.uid);
+  const scope = JSON.stringify([user?.uid, role, tenantId]);
+  const identity = useRef<string | null>(scope);
+  const generation = useRef(0);
+  const saving = useRef(false);
   useLayoutEffect(() => {
-    identity.current = user?.uid;
-  }, [user?.uid]);
+    identity.current = scope;
+    generation.current++;
+    saving.current = false;
+    return () => {
+      identity.current = null;
+      generation.current++;
+    };
+  }, [scope]);
   const allowed = role === "SUPER_ADMIN" || (role === "ADMIN" && !tenantId);
   const [open, setOpen] = useState(false);
   const [owner, setOwner] = useState("");
@@ -17,6 +26,7 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
   const [accreditationUrl, setAccreditation] = useState("");
   const [revision, setRevision] = useState("");
   const [busy, setBusy] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [readerEmail, setReaderEmail] = useState<string | null>(null);
   const [scheduler, setScheduler] = useState<string | null>(null);
@@ -28,9 +38,10 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
     setRevision("");
     setMessage("");
     setBusy(false);
+    setIsSaving(false);
     setScheduler(null);
     setReaderEmail(null);
-  }, [user?.uid]);
+  }, [scope]);
   useEffect(() => {
     if (!open || !allowed || !user) return;
     let active = true;
@@ -40,21 +51,21 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
     void (async () => {
       try {
         const token = await user.getIdToken();
-        if (!active) return;
+        if (!active || identity.current !== scope) return;
         const response = await fetch("/api/clients/grupo-avp/periodic-settings", {
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
           signal: controller.signal,
         });
         const data = await response.json();
-        if (!active) return;
+        if (!active || identity.current !== scope) return;
         if (!response.ok) throw new Error(data.error || "Não foi possível consultar as fontes.");
         setCampaign(data.campaignUrl);
         setAccreditation(data.accreditationUrl);
         setRevision(data.revision);
         setScheduler(data.schedulerSeenAt);
         setReaderEmail(data.readerEmail);
-        setOwner(user.uid);
+        setOwner(scope);
       } catch (error) {
         if (active) setMessage(error instanceof Error ? error.message : "Falha na consulta.");
       } finally {
@@ -65,22 +76,26 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
       active = false;
       controller.abort();
     };
-  }, [open, allowed, user]);
+  }, [open, allowed, user, scope]);
   if (!allowed || !user) return null;
   const save = async () => {
-    if (busy || owner !== user.uid) return;
+    if (busy || saving.current || owner !== scope || identity.current !== scope) return;
+    const epoch = generation.current;
+    const isCurrent = () => identity.current === scope && generation.current === epoch;
+    saving.current = true;
+    setIsSaving(true);
     setBusy(true);
     setMessage("");
     try {
       const token = await user.getIdToken();
-      if (identity.current !== user.uid) return;
+      if (!isCurrent()) return;
       const response = await fetch("/api/clients/grupo-avp/periodic-settings", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ campaignUrl, accreditationUrl, revision }),
       });
       const data = await response.json();
-      if (identity.current !== user.uid) return;
+      if (!isCurrent()) return;
       if (!response.ok) throw new Error(data.error || "Não foi possível salvar as fontes.");
       setRevision(data.revision);
       setMessage(
@@ -88,15 +103,26 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
       );
       onSaved();
     } catch (error) {
-      if (identity.current === user.uid)
+      if (isCurrent())
         setMessage(error instanceof Error ? error.message : "Falha na configuração.");
     } finally {
-      if (identity.current === user.uid) setBusy(false);
+      if (isCurrent()) {
+        saving.current = false;
+        setIsSaving(false);
+        setBusy(false);
+      }
     }
   };
   return (
     <div className="rounded-lg border p-3">
-      <Button variant="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <Button
+        variant="ghost"
+        onClick={() => {
+          if (!saving.current) setOpen(!open);
+        }}
+        aria-expanded={open}
+        disabled={isSaving}
+      >
         Fontes e atualização
       </Button>
       {open && (
@@ -105,7 +131,7 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
             Planilha da campanha
             <Input
               aria-label="Planilha da campanha"
-              value={owner === user.uid ? campaignUrl : ""}
+              value={owner === scope ? campaignUrl : ""}
               onChange={(e) => setCampaign(e.target.value)}
               disabled={busy}
               type="url"
@@ -115,7 +141,7 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
             Planilha de credenciamento
             <Input
               aria-label="Planilha de credenciamento"
-              value={owner === user.uid ? accreditationUrl : ""}
+              value={owner === scope ? accreditationUrl : ""}
               onChange={(e) => setAccreditation(e.target.value)}
               disabled={busy}
               type="url"
@@ -136,7 +162,7 @@ export function AvpPeriodicSettings({ onSaved }: { onSaved: () => void }) {
               ? `Última chamada do agendador: ${new Date(scheduler).toLocaleString("pt-BR")}`
               : "Ainda sem chamada do agendador registrada para esta integração."}
           </p>
-          <Button onClick={() => void save()} disabled={busy || owner !== user.uid}>
+          <Button onClick={() => void save()} disabled={busy || owner !== scope}>
             {busy ? "Validando fontes..." : "Validar e conectar fontes"}
           </Button>
           {message && (

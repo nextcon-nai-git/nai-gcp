@@ -8,9 +8,12 @@ import { Input } from "@/components/ui/input";
 import type { OmieConnection, OmiePage } from "@/lib/financial/omie";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 export default function OmieFinancialPage() {
-  const { user } = useUser();
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso ao Omie…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
   if (!user) return <p>Entre no NAI para consultar.</p>;
-  return <Session key={user.uid} />;
+  return <Session key={JSON.stringify([user.uid, role, companyId, tenantId])} />;
 }
 function Session() {
   const { user } = useUser();

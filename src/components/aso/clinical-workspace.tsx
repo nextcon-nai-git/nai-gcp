@@ -52,6 +52,7 @@ import {
   clinicalQueueToday,
 } from "@/services/clinical-queue";
 import { ClinicalAsoRequestScope } from "@/services/clinical-aso-request-scope";
+import { useCompanyDirectory } from "@/hooks/use-company-directory";
 
 type ImportedAso = {
   id: string;
@@ -235,21 +236,14 @@ function ClinicalWorkspaceSession() {
     time: "08:00",
   });
 
-  const companiesQuery = useMemoFirebase(() => {
-    if (!db || activeClientId === "unauthorized") return null;
-    if (isGlobalStaff) {
-      return query(collection(db, "companies"), orderBy("name", "asc"));
-    }
-    if (authorizedCompanies && authorizedCompanies.length > 0) {
-      return query(collection(db, "companies"), where("__name__", "in", authorizedCompanies));
-    }
-    if (userCompanyId) {
-      return query(collection(db, "companies"), where("__name__", "==", userCompanyId));
-    }
-    return null;
-  }, [db, isGlobalStaff, authorizedCompanies, userCompanyId, activeClientId]);
-
-  const { data: companies } = useCollection(companiesQuery);
+  const companyDirectory = useCompanyDirectory(
+    db,
+    user?.uid,
+    isGlobalStaff,
+    authorizedCompanies?.length ? authorizedCompanies : userCompanyId ? [userCompanyId] : [],
+    !isUserLoading && activeClientId !== "unauthorized"
+  );
+  const companies = companyDirectory.data;
 
   const scheduledQuery = useMemoFirebase(() => {
     if (!db || !role) return null;
@@ -620,7 +614,12 @@ function ClinicalWorkspaceSession() {
             </Link>
           </Button>
 
-          <Dialog open={isScheduleOpen} onOpenChange={setIsScheduleOpen}>
+          <Dialog
+            open={isScheduleOpen}
+            onOpenChange={(open) => {
+              if (!schedulingPending.current) setIsScheduleOpen(open);
+            }}
+          >
             <DialogTrigger asChild>
               <Button className="gradient-nextcon text-white h-11 px-6 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-lg gap-2">
                 <Plus className="size-4" /> Agendar Exame
@@ -640,7 +639,7 @@ function ClinicalWorkspaceSession() {
                   Reserva de data e hora para atendimento ocupacional.
                 </DialogDescription>
               </DialogHeader>
-              <div className="p-8 space-y-5">
+              <fieldset disabled={isScheduling} className="p-8 space-y-5">
                 <div className="space-y-2">
                   <label className="text-[10px] font-black uppercase text-slate-400 ml-1">
                     Unidade / Empresa
@@ -648,6 +647,7 @@ function ClinicalWorkspaceSession() {
                   <Select
                     value={newAppt.companyId}
                     onValueChange={(v) => setNewAppt({ ...newAppt, companyId: v, employeeId: "" })}
+                    disabled={companyDirectory.isLoading || !!companyDirectory.error}
                   >
                     <SelectTrigger className="h-12 bg-slate-50 border-none rounded-xl font-bold">
                       <SelectValue placeholder="Selecione a empresa..." />
@@ -660,6 +660,12 @@ function ClinicalWorkspaceSession() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {companyDirectory.error && (
+                    <p role="alert" className="text-sm text-destructive">
+                      Não foi possível consultar as unidades autorizadas. Atualize a página antes de
+                      agendar.
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2">
@@ -736,7 +742,7 @@ function ClinicalWorkspaceSession() {
 
                 <Button
                   onClick={handleScheduleSave}
-                  disabled={isScheduling}
+                  disabled={isScheduling || companyDirectory.isLoading || !!companyDirectory.error}
                   className="w-full h-14 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3"
                 >
                   {isScheduling ? (
@@ -746,7 +752,7 @@ function ClinicalWorkspaceSession() {
                   )}
                   Confirmar Agendamento
                 </Button>
-              </div>
+              </fieldset>
             </DialogContent>
           </Dialog>
         </div>

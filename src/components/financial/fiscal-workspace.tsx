@@ -20,6 +20,13 @@ async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
   }
 }
 export function FiscalWorkspace() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso às notas fiscais…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
+  return <FiscalSession key={JSON.stringify([user?.uid, role, companyId, tenantId])} />;
+}
+function FiscalSession() {
   const { user } = useUser();
   const [result, setResult] = useState<FiscalPage | null>(null);
   const [query, setQuery] = useState<InvoiceQuery | null>(null);

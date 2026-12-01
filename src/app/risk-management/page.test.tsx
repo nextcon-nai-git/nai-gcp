@@ -15,7 +15,7 @@ const m = vi.hoisted(() => ({
 }));
 const db = {};
 vi.mock("@/firebase", () => ({
-  useUser: () => ({ user: { uid: "user" } }),
+  useUser: () => ({ user: { uid: "user" }, role: m.profile.role, companyId: m.profile.companyId }),
   useFirestore: () => db,
   useMemoFirebase: (f: () => unknown) => f(),
   useDoc: () => ({ data: m.profile, isLoading: false }),
@@ -162,10 +162,12 @@ describe("risk inventory workflows", () => {
     await v.render(<Page />);
     m.remove.mockRejectedValueOnce(Error("denied"));
     await v.click("Excluir Perigo menor");
+    expect(m.remove).not.toHaveBeenCalled();
+    await v.click("Confirmar exclusão");
     expect(m.toast).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Não foi possível remover" })
     );
-    await v.click("Excluir Perigo menor");
+    await v.click("Confirmar exclusão");
     expect(m.remove).toHaveBeenCalledWith("companies/a/risks/low");
     expect(m.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Risco removido" }));
   });
@@ -173,5 +175,68 @@ describe("risk inventory workflows", () => {
     m.profile.role = "AUDITOR";
     await v.render(<Page />);
     expect(v.button("Excluir Perigo menor").disabled).toBe(true);
+  });
+  it("does not offer legacy deletion from the consolidated PGR view", async () => {
+    m.params = "source=pgr&company=a";
+    m.imported.data = [
+      { id: "manual", hazard: "Risco consolidado", category: "fisico", status: "identified" },
+    ];
+    await v.render(<Page />);
+    expect(v.button("Excluir Risco consolidado").disabled).toBe(true);
+  });
+  it("rejects an empty risk score even when HTML validation is bypassed", async () => {
+    await v.render(<Page />);
+    await fill();
+    await v.input('input[type="number"][max="5"]', "");
+    await v.submit();
+    expect(m.add).not.toHaveBeenCalled();
+    expect(m.toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Confira a avaliação do risco" })
+    );
+  });
+  it("does not duplicate a pending save and freezes the submitted draft", async () => {
+    await v.render(<Page />);
+    await fill();
+    const pending = deferred<unknown>();
+    m.add.mockReturnValue(pending.promise);
+    await v.submit();
+    await v.submit();
+    expect(m.add).toHaveBeenCalledOnce();
+    expect(document.querySelector("fieldset")?.disabled).toBe(true);
+    await v.click("Close");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => pending.resolve({ id: "ok" }));
+  });
+  it("discards the form and late receipt when the company changes", async () => {
+    await v.render(<Page />);
+    await fill();
+    const pending = deferred<unknown>();
+    m.add.mockReturnValue(pending.promise);
+    await v.submit();
+    m.scope = "b";
+    await v.render(<Page />);
+    await act(async () => pending.resolve({ id: "ok" }));
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+  it("cancels a delete without sending a write", async () => {
+    await v.render(<Page />);
+    await v.click("Excluir Perigo menor");
+    expect(m.remove).not.toHaveBeenCalled();
+    await v.click("Cancelar exclusão");
+    expect(m.remove).not.toHaveBeenCalled();
+  });
+  it("prevents duplicate deletes and ignores receipts in another scope", async () => {
+    await v.render(<Page />);
+    const pending = deferred<void>();
+    m.remove.mockReturnValue(pending.promise);
+    await v.click("Excluir Perigo menor");
+    await v.click("Confirmar exclusão");
+    await v.click("Confirmar exclusão");
+    expect(m.remove).toHaveBeenCalledOnce();
+    m.scope = "b";
+    await v.render(<Page />);
+    await act(async () => pending.resolve());
+    expect(m.toast).not.toHaveBeenCalled();
   });
 });

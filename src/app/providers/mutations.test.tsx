@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   enrich: vi.fn(),
   parse: vi.fn(),
   fetch: vi.fn(),
+  copy: vi.fn(),
 }));
 vi.mock("@/firebase", () => ({
   useUser: () => ({
@@ -117,6 +118,11 @@ beforeEach(() => {
     )
   );
   vi.stubGlobal("fetch", m.fetch);
+  m.copy.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: m.copy },
+  });
   vi.stubGlobal(
     "FileReader",
     class {
@@ -134,6 +140,7 @@ afterEach(async () => {
   await v.cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 async function form(name = "Profissional sintético") {
   await v.render(<Page />);
@@ -155,6 +162,79 @@ const provider = () => ({
   servedCompanies: ["a"],
 });
 describe("provider operator writes", () => {
+  it.each(["pix", "boleto"])(
+    "waits for %s copying and reports a clipboard failure without success",
+    async (kind) => {
+      m.providers = [
+        {
+          ...provider(),
+          nfseData: {
+            numeroNfse: "synthetic",
+            servico: { valorServicos: 10, valorLiquido: 10 },
+            pagamento: { chavePix: "pix@example.test" },
+          },
+          boletoData: { valorDocumento: 0, linhaDigitavel: "synthetic-barcode" },
+        },
+      ];
+      const pending = deferred<void>();
+      m.copy.mockReturnValueOnce(pending.promise);
+      await v.render(<Page />);
+      await v.click(kind === "pix" ? "NFS-e nº synthetic" : "Boleto Sicredi");
+      const copy = v.button(kind === "pix" ? "Copiar Pix" : "Copiar Código");
+      await act(async () => {
+        copy.click();
+        copy.click();
+      });
+      expect(m.copy).toHaveBeenCalledOnce();
+      expect(m.toast).not.toHaveBeenCalled();
+      expect(document.body.textContent).not.toContain("Copiado!");
+      await act(async () => pending.reject(Error("clipboard blocked")));
+      expect(m.toast).toHaveBeenLastCalledWith(
+        expect.objectContaining({ variant: "destructive", title: "Não foi possível copiar" })
+      );
+      await v.click(kind === "pix" ? "Copiar Pix" : "Copiar Código");
+      expect(m.copy).toHaveBeenLastCalledWith(
+        kind === "pix" ? "pix@example.test" : "synthetic-barcode"
+      );
+      expect(document.body.textContent).toContain("Copiado!");
+    }
+  );
+  it.each([undefined, null, "", 0, "0", 12.34])(
+    "shows the documented boleto value %s without an invented fallback",
+    async (value) => {
+      m.providers = [
+        {
+          ...provider(),
+          boletoData: { valorDocumento: value, linhaDigitavel: "synthetic-barcode" },
+        },
+      ];
+      await v.render(<Page />);
+      const expected =
+        value === undefined || value === null || value === ""
+          ? "Valor não informado"
+          : Number(value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+      expect(v.button("Boleto Sicredi").textContent).toContain(expected);
+      await v.click("Boleto Sicredi");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(expected);
+      expect(document.body.textContent).not.toContain("690");
+    }
+  );
+  it("discards a completed copy after its boleto dialog closes", async () => {
+    m.providers = [
+      { ...provider(), boletoData: { valorDocumento: 0, linhaDigitavel: "synthetic-barcode" } },
+    ];
+    const pending = deferred<void>();
+    m.copy.mockReturnValueOnce(pending.promise);
+    await v.render(<Page />);
+    await v.click("Boleto Sicredi");
+    await v.click("Copiar Código");
+    await v.click("Close");
+    await act(async () => pending.resolve());
+    expect(m.toast).not.toHaveBeenCalled();
+    await v.click("Boleto Sicredi");
+    expect(v.button("Copiar Código").disabled).toBe(false);
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Copiado!");
+  });
   it("creates an inactive draft without claiming identity verification or access provisioning", async () => {
     await form();
     await v.submit();
@@ -454,5 +534,125 @@ describe("provider operator writes", () => {
     expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
       "Profissional sintético"
     );
+  });
+  it("does not fill a reopened provider form with a canceled CNPJ lookup", async () => {
+    await form();
+    await v.input('input[name="cnpj"]', "11222333000181");
+    const pending = deferred<any>();
+    m.enrich.mockReturnValueOnce(pending.promise);
+    await v.click("Buscar CNPJ");
+    await v.click("Close");
+    await v.click("Novo Credenciamento");
+    await v.input('input[name="cnpj"]', "11222333000181");
+    await v.input('input[name="name"]', "Novo rascunho");
+    await act(async () =>
+      pending.resolve({ sucesso: true, dados: { razaoSocial: "Resposta antiga" } })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Novo rascunho"
+    );
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(v.button("Buscar CNPJ").disabled).toBe(false);
+  });
+  it("discards a canceled CEP failure after the provider form is reopened", async () => {
+    await form();
+    await v.input('input[name="cep"]', "29000000");
+    const pending = deferred<Response>();
+    m.fetch.mockReturnValueOnce(pending.promise);
+    await v.click("Buscar CEP");
+    await v.click("Close");
+    await v.click("Novo Credenciamento");
+    await act(async () => pending.reject(Error("old network failure")));
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(v.button("Buscar CEP").disabled).toBe(false);
+  });
+  it("allows looking up a corrected CNPJ while the previous request is still pending", async () => {
+    await form();
+    await v.input('input[name="cnpj"]', "11222333000181");
+    const old = deferred<any>();
+    const current = deferred<any>();
+    m.enrich.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    await v.click("Buscar CNPJ");
+    await v.input('input[name="cnpj"]', "92816560000137");
+    await v.click("Buscar CNPJ");
+    expect(m.enrich).toHaveBeenCalledTimes(2);
+    await act(async () => old.resolve({ sucesso: true, dados: { razaoSocial: "Antiga" } }));
+    expect(v.button("Buscar CNPJ").disabled).toBe(true);
+    await act(async () => current.resolve({ sucesso: true, dados: { razaoSocial: "Atual" } }));
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe("ATUAL");
+  });
+  it("does not save a provider while a lookup is filling its form", async () => {
+    await form();
+    await v.input('input[name="cep"]', "29000000");
+    const pending = deferred<Response>();
+    m.fetch.mockReturnValueOnce(pending.promise);
+    await v.click("Buscar CEP");
+    await v.submit();
+    expect(m.reserve).not.toHaveBeenCalled();
+    await act(async () =>
+      pending.resolve(new Response(JSON.stringify({ city: "Cidade atual", state: "ES" })))
+    );
+    await v.submit();
+    expect(m.reserve).toHaveBeenCalledOnce();
+  });
+  it("cancels contract analysis before sending the file if the form closes during token refresh", async () => {
+    const token = deferred<string>();
+    m.token.mockReturnValueOnce(token.promise);
+    await v.render(<Page />);
+    await file("#ai-onboarding", new File(["pdf"], "contract.pdf", { type: "application/pdf" }));
+    await v.click("Close");
+    await act(async () => token.resolve("late-token"));
+    expect(m.analyze).not.toHaveBeenCalled();
+  });
+  it("discards contract analysis results from a closed form", async () => {
+    const analysis = deferred<any>();
+    m.analyze.mockReturnValueOnce(analysis.promise);
+    await v.render(<Page />);
+    await file("#ai-onboarding", new File(["pdf"], "contract.pdf", { type: "application/pdf" }));
+    await v.click("Close");
+    await v.click("Novo Credenciamento");
+    await v.input('input[name="name"]', "Novo rascunho");
+    await act(async () =>
+      analysis.resolve({
+        name: "Contrato antigo",
+        cnpj: "11222333000181",
+        city: "Antiga",
+        state: "ES",
+        address: "Antigo",
+      })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Novo rascunho"
+    );
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("preserves manual edits made while contract analysis is pending", async () => {
+    const analysis = deferred<any>();
+    m.analyze.mockReturnValueOnce(analysis.promise);
+    await v.render(<Page />);
+    await file("#ai-onboarding", new File(["pdf"], "contract.pdf", { type: "application/pdf" }));
+    await v.input('input[name="name"]', "Nome corrigido");
+    await v.input('input[name="city"]', "Cidade corrigida");
+    await v.input('input[name="cnpj"]', "92816560000137");
+    await act(async () =>
+      analysis.resolve({
+        name: "Contrato antigo",
+        cnpj: "11222333000181",
+        city: "Antiga",
+        state: "ES",
+        address: "Antigo",
+      })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Nome corrigido"
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="city"]')?.value).toBe(
+      "Cidade corrigida"
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="cnpj"]')?.value).toBe(
+      "92816560000137"
+    );
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(v.button("Salvar cadastro profissional").disabled).toBe(false);
   });
 });

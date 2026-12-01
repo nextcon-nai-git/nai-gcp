@@ -145,6 +145,13 @@ function ClientsSession() {
   const [isFetchingReceita, setIsFetchingReceita] = React.useState(false);
   const mounted = React.useRef(true);
   const mutating = React.useRef(false);
+  const receitaRequest = React.useRef(0);
+  const receitaPending = React.useRef(false);
+  const cancelReceitaLookup = React.useCallback(() => {
+    receitaRequest.current += 1;
+    receitaPending.current = false;
+    setIsFetchingReceita(false);
+  }, []);
   React.useEffect(() => {
     mounted.current = true;
     return () => {
@@ -216,6 +223,8 @@ function ClientsSession() {
 
   // Efeito para sincronizar os dados da empresa selecionada no formulário de edição
   React.useEffect(() => {
+    cancelReceitaLookup();
+    if (!isCreateOpen) return;
     if (editingCompany) {
       form.reset({
         name: editingCompany.name || editingCompany.razaoSocial || "",
@@ -255,10 +264,11 @@ function ClientsSession() {
         esocial_enabled: false,
       });
     }
-  }, [editingCompany, form]);
+  }, [editingCompany, form, isCreateOpen, cancelReceitaLookup]);
 
   // Consulta automática Receita Federal e Website via CNPJ
   async function handleFetchReceita() {
+    if (!canManage || mutating.current || receitaPending.current || !isCreateOpen) return;
     const rawCnpj = form.getValues("cnpj");
     if (!rawCnpj || !isValidCnpj(rawCnpj)) {
       toast({
@@ -269,10 +279,16 @@ function ClientsSession() {
       return;
     }
 
+    const requestId = ++receitaRequest.current;
+    receitaPending.current = true;
     setIsFetchingReceita(true);
+    const currentRequest = () =>
+      mounted.current &&
+      requestId === receitaRequest.current &&
+      normalizeCnpj(form.getValues("cnpj")) === normalizeCnpj(rawCnpj);
     try {
       const res = await enriquecerDadosEmpresa(rawCnpj);
-      if (!mounted.current) return;
+      if (!currentRequest()) return;
       if (res.sucesso && res.dados) {
         const d = res.dados;
         form.setValue("name", d?.razaoSocial || d?.nomeFantasia || "");
@@ -294,15 +310,23 @@ function ClientsSession() {
         toast({ variant: "destructive", title: "Erro na Consulta", description: res.mensagem });
       }
     } catch (e: any) {
-      if (!mounted.current) return;
+      if (!currentRequest()) return;
       toast({ variant: "destructive", title: "Erro na Consulta", description: e.message });
     } finally {
-      if (mounted.current) setIsFetchingReceita(false);
+      if (mounted.current && requestId === receitaRequest.current) {
+        receitaPending.current = false;
+        setIsFetchingReceita(false);
+      }
     }
   }
 
   async function handleSave(values: CompanyFormValues) {
-    if (!canManage || mutating.current || (!isGlobalStaff && editingCompany?.id !== userCompanyId))
+    if (
+      !canManage ||
+      mutating.current ||
+      receitaPending.current ||
+      (!isGlobalStaff && editingCompany?.id !== userCompanyId)
+    )
       return;
     mutating.current = true;
     setIsSubmitting(true);
@@ -711,7 +735,8 @@ function ClientsSession() {
       <Dialog
         open={isCreateOpen}
         onOpenChange={(open) => {
-          if (isSubmitting || isFetchingReceita) return;
+          if (mutating.current) return;
+          if (!open) cancelReceitaLookup();
           setIsCreateOpen(open);
           if (!open) setEditingCompany(null);
         }}
@@ -756,6 +781,10 @@ function ClientsSession() {
                           <FormControl>
                             <Input
                               {...field}
+                              onChange={(event) => {
+                                cancelReceitaLookup();
+                                field.onChange(event);
+                              }}
                               placeholder="Ex: 00.000.000/0001-00"
                               className="h-12 bg-white border-none rounded-xl font-mono font-bold shadow-inner"
                             />
@@ -767,7 +796,7 @@ function ClientsSession() {
                   <Button
                     type="button"
                     onClick={handleFetchReceita}
-                    disabled={isFetchingReceita}
+                    disabled={isFetchingReceita || isSubmitting}
                     className="h-12 px-6 bg-primary text-accent font-black uppercase text-[10px] tracking-widest rounded-xl shadow-lg gap-2 shrink-0"
                   >
                     {isFetchingReceita ? (
@@ -986,7 +1015,7 @@ function ClientsSession() {
 
                 <Button
                   type="submit"
-                  disabled={isSubmitting || !canManage}
+                  disabled={isSubmitting || isFetchingReceita || !canManage}
                   className="w-full h-16 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-2xl transition-all hover:scale-[1.01] active:scale-95"
                 >
                   {isSubmitting ? (

@@ -13,8 +13,26 @@ export function AsoIngestForm({
   onApply: (d: AsoDraft) => void;
   disabled?: boolean;
 }) {
-  const { user } = useUser(),
-    inputId = useId(),
+  const {
+    user,
+    role,
+    companyId: profileCompanyId,
+    tenantId,
+    servedCompanies,
+    isUserLoading,
+    userError,
+  } = useUser();
+  const context = JSON.stringify([
+    companyId,
+    user?.uid,
+    role,
+    profileCompanyId,
+    tenantId,
+    [...(servedCompanies || [])].sort(),
+    isUserLoading,
+    Boolean(userError),
+  ]);
+  const inputId = useId(),
     version = useRef(0);
   const [draft, setDraft] = useState<AsoDraft | null>(null),
     [message, setMessage] = useState(""),
@@ -27,9 +45,9 @@ export function AsoIngestForm({
     return () => {
       version.current++;
     };
-  }, [companyId, user?.uid]);
+  }, [context, disabled]);
   async function read(file?: File) {
-    if (!file || !user || disabled) return;
+    if (!file || !user || disabled || isUserLoading || userError) return;
     const id = ++version.current;
     setDraft(null);
     setBusy(false);
@@ -46,7 +64,9 @@ export function AsoIngestForm({
     try {
       const form = new FormData();
       form.set("asoFile", file);
-      const r = await processAsoPdfAction(await user.getIdToken(), companyId, form);
+      const token = await user.getIdToken();
+      if (id !== version.current) return;
+      const r = await processAsoPdfAction(token, companyId, form);
       if (id !== version.current) return;
       if (r.success) {
         if (r.data.documento !== "ASO_INDIVIDUAL") {
@@ -65,7 +85,7 @@ export function AsoIngestForm({
   return (
     <fieldset
       className="space-y-3 rounded-xl border p-4"
-      disabled={disabled}
+      disabled={disabled || !user || isUserLoading || Boolean(userError)}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
