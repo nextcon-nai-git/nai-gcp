@@ -16,7 +16,7 @@ const m = vi.hoisted(() => ({
     conflicts: 0,
     orphanedOverrides: 0,
     error: "",
-    checkedAt: "2026-10-18T00:00:00Z",
+    checkedAt: "2026-10-18T00:00:00Z" as string | null,
   },
 }));
 vi.mock("@/firebase", () => ({ useUser: () => ({ user: { uid: "synthetic" } }) }));
@@ -124,6 +124,22 @@ async function title(text: string) {
 }
 const table = () => v.container.querySelector("tbody")!.textContent;
 describe("AVP queue action review", () => {
+  it("labels a locally restored queue until the source is validated in this session", async () => {
+    m.sync.status = "IDLE";
+    m.sync.checkedAt = null;
+    await render();
+    expect(v.container.textContent).toContain("Fila armazenada nesta conta");
+    expect(v.container.textContent).toContain("aguardando validação da fonte");
+    expect(m.summary.mock.lastCall?.[0]).toMatchObject({ available: false });
+    m.sync.status = "CONNECTED";
+    m.sync.checkedAt = "2026-10-18T00:00:00Z";
+    await render();
+    expect(v.container.textContent).not.toContain("Fila armazenada nesta conta");
+    expect(m.summary.mock.lastCall?.[0]).toMatchObject({ available: true });
+    m.sync.status = "ERROR";
+    await render();
+    expect(v.container.textContent).toContain("Exibindo a última leitura confirmada");
+  });
   it("keeps closed requests in the urgency history and removes them from active follow-up", async () => {
     for (const item of m.rows) item.urgencia = "URGENTE";
     m.rows.push(

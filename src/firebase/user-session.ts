@@ -50,18 +50,43 @@ export function subscribeToUserSession(
   let disposed = false;
   let generation = 0;
   let unsubscribeProfile: (() => void) | undefined;
+  let loadingDeadline: ReturnType<typeof setTimeout> | undefined;
+
+  function clearLoadingDeadline() {
+    if (loadingDeadline !== undefined) clearTimeout(loadingDeadline);
+    loadingDeadline = undefined;
+  }
+
+  function startLoadingDeadline(user: User | null, current: number) {
+    clearLoadingDeadline();
+    loadingDeadline = setTimeout(() => {
+      if (disposed || current !== generation) return;
+      loadingDeadline = undefined;
+      // Keep access closed, but offer recovery instead of an endless splash.
+      // A later verified callback may still complete this same session.
+      publish({
+        ...signedOut,
+        user,
+        userError: new Error(
+          "A verificação do acesso demorou demais. Confira sua conexão e tente novamente."
+        ),
+      });
+    }, 20_000);
+  }
 
   function clearProfile() {
     unsubscribeProfile?.();
     unsubscribeProfile = undefined;
   }
 
+  startLoadingDeadline(null, generation);
   const unsubscribeAuth = onAuthStateChanged(
     auth,
     async (user) => {
       if (disposed) return;
       const current = ++generation;
       clearProfile();
+      clearLoadingDeadline();
       const isCurrent = () => !disposed && current === generation;
       if (!user) {
         if (isCurrent()) publish({ ...signedOut });
@@ -69,6 +94,7 @@ export function subscribeToUserSession(
       }
 
       publish({ ...signedOut, user, isUserLoading: true });
+      startLoadingDeadline(user, current);
       try {
         await ensureUserProfile(db, user);
         if (!isCurrent()) return;
@@ -76,6 +102,7 @@ export function subscribeToUserSession(
           doc(db, "users", user.uid),
           (snapshot) => {
             if (!isCurrent()) return;
+            clearLoadingDeadline();
             const profile = snapshot.exists() ? snapshot.data() : null;
             if (profile?.accessEnabled === false || profile?.isDeleted === true) {
               publish({
@@ -102,26 +129,31 @@ export function subscribeToUserSession(
             void user.getIdTokenResult(true).catch(() => undefined);
           },
           () => {
-            if (isCurrent())
+            if (isCurrent()) {
+              clearLoadingDeadline();
               publish({
                 ...signedOut,
                 user,
                 userError: new Error("Não foi possível carregar seu perfil. Tente novamente."),
               });
+            }
           }
         );
       } catch {
-        if (isCurrent())
+        if (isCurrent()) {
+          clearLoadingDeadline();
           publish({
             ...signedOut,
             user,
             userError: new Error("Não foi possível preparar seu perfil. Tente novamente."),
           });
+        }
       }
     },
     () => {
       ++generation;
       clearProfile();
+      clearLoadingDeadline();
       if (!disposed)
         publish({ ...signedOut, userError: new Error("Não foi possível verificar sua sessão.") });
     }
@@ -131,6 +163,7 @@ export function subscribeToUserSession(
     disposed = true;
     ++generation;
     clearProfile();
+    clearLoadingDeadline();
     unsubscribeAuth();
   };
 }

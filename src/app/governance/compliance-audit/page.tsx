@@ -1,6 +1,8 @@
 "use client";
 import { SstAnalysisLink } from "@/components/sst/analysis-link";
 import { getActionIdToken } from "@/lib/auth/action-token";
+import { useUser } from "@/firebase";
+import { useSgi } from "@/contexts/sgi-context";
 
 import * as React from "react";
 import {
@@ -11,11 +13,8 @@ import {
   FileSearch,
   CheckCircle2,
   Zap,
-  ArrowRight,
   ClipboardList,
   Gavel,
-  History,
-  Terminal,
   Database,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -24,7 +23,6 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { runComplianceAudit, type ComplianceOutput } from "@/ai/flows/compliance-auditor-flow";
 import { cn } from "@/lib/utils";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Table,
   TableBody,
@@ -40,14 +38,36 @@ import {
  */
 
 export default function ComplianceAuditPage() {
+  const { user, role, tenantId, companyId } = useUser();
+  const { activeClientId } = useSgi();
+  if (!user) return <p>Entre no NAI para consultar a auditoria.</p>;
+  return (
+    <ComplianceAuditSession
+      key={JSON.stringify([user.uid, role, tenantId, companyId, activeClientId])}
+    />
+  );
+}
+
+function ComplianceAuditSession() {
   const { toast } = useToast();
   const [isAuditing, setIsAuditing] = React.useState(false);
   const [result, setResult] = React.useState<ComplianceOutput | null>(null);
   const [inputPayload, setInputPayload] = React.useState("");
+  const pending = React.useRef(false);
+  const revision = React.useRef(0);
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const handleRunAudit = async () => {
-    if (!inputPayload.trim()) return;
+    if (!inputPayload.trim() || pending.current || !mounted.current) return;
 
+    pending.current = true;
+    const currentRevision = revision.current;
     setIsAuditing(true);
     setResult(null);
 
@@ -55,26 +75,39 @@ export default function ComplianceAuditPage() {
       let parsed;
       try {
         parsed = JSON.parse(inputPayload);
-      } catch (e) {
+      } catch {
         throw new Error("Informe um JSON válido com os achados da inspeção.");
       }
 
+      const token = await getActionIdToken();
+      if (!mounted.current || revision.current !== currentRevision) return;
       const audit = await runComplianceAudit(
         {
           analysisPayload: parsed,
           context: "Auditoria de Campo / Quase-Acidente",
         },
-        await getActionIdToken()
+        token
       );
+      if (!mounted.current || revision.current !== currentRevision) return;
       setResult(audit);
       toast({
-        title: "Auditoria Finalizada",
-        description: "O parecer legal foi gerado com base nas NRs.",
+        title: "Análise gerada para revisão",
+        description: "Confira os achados e as referências com o responsável técnico.",
       });
-    } catch (error: any) {
-      toast({ variant: "destructive", title: "Erro na Auditoria", description: error.message });
+    } catch (error: unknown) {
+      if (mounted.current && revision.current === currentRevision) {
+        toast({
+          variant: "destructive",
+          title: "Erro na Auditoria",
+          description:
+            error instanceof Error
+              ? error.message
+              : "Não foi possível gerar a análise. Tente novamente.",
+        });
+      }
     } finally {
-      setIsAuditing(false);
+      pending.current = false;
+      if (mounted.current) setIsAuditing(false);
     }
   };
 
@@ -94,7 +127,7 @@ export default function ComplianceAuditPage() {
           </p>
         </div>
         <Badge className="h-12 bg-emerald-600 text-white font-black uppercase text-[10px] gap-3 px-6 flex items-center shadow-2xl rounded-2xl">
-          <ShieldCheck className="size-5 text-accent" /> FILTRO ZERO ERROS
+          <ShieldCheck className="size-5 text-accent" /> REVISÃO TÉCNICA NECESSÁRIA
         </Badge>
       </header>
 
@@ -113,13 +146,18 @@ export default function ComplianceAuditPage() {
             <CardContent className="p-8 space-y-6">
               <textarea
                 value={inputPayload}
-                onChange={(e) => setInputPayload(e.target.value)}
+                onChange={(e) => {
+                  revision.current += 1;
+                  setResult(null);
+                  setInputPayload(e.target.value);
+                }}
+                aria-label="Achados da inspeção em JSON"
                 placeholder='{ "findings": [...] }'
                 className="w-full h-80 bg-slate-950 text-emerald-400 font-mono text-[10px] p-6 rounded-4xl border-none shadow-inner resize-none focus:ring-2 ring-accent/20"
               />
               <Button
                 onClick={handleRunAudit}
-                disabled={isAuditing || !inputPayload}
+                disabled={isAuditing || !inputPayload.trim()}
                 className="w-full h-16 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3 btn-hover-effect"
               >
                 {isAuditing ? (
@@ -295,14 +333,29 @@ export default function ComplianceAuditPage() {
                 <div className="flex gap-4">
                   <Button
                     variant="outline"
+                    onClick={() => {
+                      setResult(null);
+                      toast({
+                        title: "Parecer descartado desta sessão",
+                        description: "Revise os achados antes de gerar uma nova análise.",
+                      });
+                    }}
                     className="flex-1 h-14 rounded-2xl font-black uppercase text-[10px] border-primary text-primary"
                   >
                     Rejeitar Parecer
                   </Button>
-                  <Button className="flex-1 h-14 bg-primary text-white font-black uppercase text-[10px] rounded-2xl shadow-xl gap-2">
+                  <Button
+                    disabled
+                    aria-describedby="audit-protocol-unavailable"
+                    className="flex-1 h-14 bg-primary text-white font-black uppercase text-[10px] rounded-2xl shadow-xl gap-2"
+                  >
                     <Database className="size-4 text-accent" /> Protocolar Auditoria no SGI
                   </Button>
                 </div>
+                <p id="audit-protocol-unavailable" className="text-sm text-muted-foreground">
+                  A protocolação deste parecer ainda não está conectada ao SGI. A análise exibida
+                  permanece um rascunho para revisão técnica.
+                </p>
               </div>
             )
           )}

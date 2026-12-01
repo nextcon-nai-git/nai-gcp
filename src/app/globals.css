@@ -238,4 +238,31 @@ body {
     background: white;
     color: black;
   }
+  /* Let the page paginate instead of printing only the shell's scroll viewport. */
+  [data-print-root],
+  [data-print-shell],
+  [data-print-content],
+  #main-content {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  [data-print-root] > a,
+  [data-print-shell] > :not([data-print-content]),
+  [data-print-content] > :not(#main-content) {
+    display: none !important;
+  }
+  #main-content {
+    margin: 0 !important;
+    padding: 0 !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  #main-content > div {
+    max-width: none !important;
+    animation: none !important;
+  }
 }

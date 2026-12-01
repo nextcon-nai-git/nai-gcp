@@ -8,32 +8,21 @@ import {
   ShieldCheck,
   TrendingDown,
   Clock,
-  FileText,
   CheckCircle2,
   DollarSign,
   Zap,
   Building2,
   HeartPulse,
   Scale,
-  ArrowRight,
   Info,
-  Loader2,
   Sparkles,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useToast } from "@/hooks/use-toast";
-import { useUser, useFirestore } from "@/firebase";
-import { collection } from "firebase/firestore";
-import { addDocumentNonBlocking } from "@/firebase/non-blocking-updates";
+import { TemplateProposalActions } from "@/components/commercial/template-proposal-actions";
 import { cn } from "@/lib/utils";
 
 export default function MultidisciplinaryProposalPage() {
-  const { toast } = useToast();
-  const db = useFirestore();
-  const [isSaving, setIsSaving] = React.useState(false);
-
   const MONTHLY_INVESTMENT = 12000.0;
 
   const specialists = [
@@ -75,34 +64,6 @@ export default function MultidisciplinaryProposalPage() {
     },
   ];
 
-  const handleCreateCard = async () => {
-    if (!db) return;
-    setIsSaving(true);
-    try {
-      const colRef = collection(db, "companies", "leads", "tasks");
-      await addDocumentNonBlocking(colRef, {
-        title: "Proposta: Gestão Multidisciplinar In Company",
-        companyName: "Prospect Operação Estratégica",
-        type: "comercial",
-        status: "to_review",
-        priority: "high",
-        totalValue: MONTHLY_INVESTMENT,
-        createdAt: new Date().toISOString(),
-        metadata: {
-          scope: "1 período semanal (4h)",
-          specialists: "Médico, Fisio, Psico",
-          city: "Unidade Operacional",
-        },
-      });
-      toast({
-        title: "Proposta Protocolada",
-        description: "Card comercial gerado no Funil de Vendas.",
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
   return (
     <div className="space-y-10 animate-in fade-in duration-700 pb-20">
       <header className="flex flex-col md:flex-row md:items-end justify-between gap-6">
@@ -121,26 +82,17 @@ export default function MultidisciplinaryProposalPage() {
             </div>
           </div>
         </div>
-        <div className="flex gap-3">
-          <Button
-            variant="outline"
-            className="border-primary text-primary font-black uppercase text-[10px] h-12 px-6 rounded-xl"
-          >
-            <FileText className="size-4 mr-2" /> PDF Executivo
-          </Button>
-          <Button
-            onClick={handleCreateCard}
-            disabled={isSaving}
-            className="gradient-nextcon text-white font-black uppercase text-[10px] h-12 px-8 rounded-xl shadow-2xl gap-2"
-          >
-            {isSaving ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <ArrowRight className="size-4 text-accent" />
-            )}
-            Gerar Proposta
-          </Button>
-        </div>
+        <TemplateProposalActions
+          proposal={{
+            title: "Proposta: Gestão Multidisciplinar In Company",
+            priority: "high",
+            totalValue: MONTHLY_INVESTMENT,
+            metadata: {
+              scope: "1 período semanal (4h)",
+              specialists: "Médico, Fisio, Psico",
+            },
+          }}
+        />
       </header>
 
       {/* 1. O Desafio Atual */}

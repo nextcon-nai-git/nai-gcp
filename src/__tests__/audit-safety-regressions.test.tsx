@@ -7,6 +7,7 @@ import GlobalError from "@/app/global-error";
 import RouteError from "@/app/error";
 import Accounting from "@/app/accounting/page";
 import LegacyImport from "@/app/data-import/page";
+import CommandCenter from "@/app/agency/command-center/page";
 describe("audit safety regressions", () => {
   it("never prints raw authentication/provider details in error pages", () => {
     const error = new Error(
@@ -18,9 +19,14 @@ describe("audit safety regressions", () => {
       expect(html).not.toContain("private@example.test");
     }
   });
-  it("routes legacy accounting and mass seeding to supported workflows", () => {
+  it("routes legacy accounting, mass seeding and demo command center to supported workflows", () => {
     Accounting();
     LegacyImport();
-    expect(mocks.redirect.mock.calls).toEqual([["/financial"], ["/nai-importa"]]);
+    renderToStaticMarkup(<CommandCenter />);
+    expect(mocks.redirect.mock.calls).toEqual([
+      ["/financial"],
+      ["/nai-importa"],
+      ["/action-plans"],
+    ]);
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   HardHat,
   Clock,
@@ -85,18 +86,26 @@ export default function SafetyOperationalScale() {
             Gerenciador Equipes Operacionais
           </h1>
           <p className="text-muted-foreground font-medium uppercase text-[10px] tracking-widest mt-2 flex items-center gap-2">
-            <Building2 className="size-3" /> Unidade Selecionada | Segurança Ativa de Campo
+            <Building2 className="size-3" /> Modelo de escala para planejamento da equipe
           </p>
         </div>
         <div className="flex gap-2">
           <Button
+            asChild
             variant="outline"
             className="h-11 px-6 border-primary text-primary font-black uppercase text-[10px] gap-2"
           >
-            <FileCheck className="size-4" /> Relatório de Vistoria
+            <Link href="/field-inspection">
+              <FileCheck className="size-4" /> Relatório de Vistoria
+            </Link>
           </Button>
-          <Button className="gradient-nextcon text-white h-11 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-lg">
-            <Plus className="size-4" /> Abrir PET/APR
+          <Button
+            asChild
+            className="gradient-nextcon text-white h-11 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-lg"
+          >
+            <Link href="/risk-management/pt-apr">
+              <Plus className="size-4" /> Abrir PET/APR
+            </Link>
           </Button>
         </div>
       </header>
@@ -119,7 +128,7 @@ export default function SafetyOperationalScale() {
             variant="outline"
             className="mt-4 border-emerald-100 text-emerald-700 bg-emerald-50 text-[8px] font-black uppercase w-fit px-2"
           >
-            Escala Homologada
+            Escala de referência
           </Badge>
         </Card>
 
@@ -138,7 +147,7 @@ export default function SafetyOperationalScale() {
             variant="outline"
             className="mt-4 border-blue-100 text-blue-700 bg-blue-50 text-[8px] font-black uppercase w-fit px-2"
           >
-            NR-18 Full
+            Escopo de referência
           </Badge>
         </Card>
 
@@ -168,11 +177,11 @@ export default function SafetyOperationalScale() {
                 Escala Quinzenal de Times
               </CardTitle>
               <CardDescription className="text-[10px] font-bold uppercase tracking-widest">
-                Alternância para monitoramento ininterrupto da unidade.
+                Exemplo de alternância para revisão e adequação à unidade.
               </CardDescription>
             </div>
             <Badge className="bg-primary text-white font-black uppercase text-[10px] h-8 px-4">
-              Equipe Técnica Alocada
+              Equipe de referência
             </Badge>
           </div>
         </CardHeader>
