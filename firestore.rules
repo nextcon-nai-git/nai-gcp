@@ -353,7 +353,7 @@ service cloud.firestore {
 
     match /companies/{companyId} {
       allow read: if isSignedIn() && (belongsToCompany(companyId) || isNextconOfficial() ||
-        hasClinicalAccess(companyId));
+        hasClinicalAccess(companyId) || isOperationalProvider(companyId, 'tasks'));
       allow create: if isCompanyAdmin(companyId) &&
         !request.resource.data.keys().hasAny(['portfolioClientId','portfolioClientName']);
       allow update: if isCompanyAdmin(companyId) &&

@@ -1,12 +1,23 @@
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertFails,
   assertSucceeds,
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  documentId,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from "firebase/firestore";
 import { getBytes, ref, uploadBytes, deleteObject } from "firebase/storage";
 
 let env: RulesTestEnvironment;
@@ -32,6 +43,7 @@ beforeEach(async () => {
   await env.clearStorage();
   await env.withSecurityRulesDisabled(async (ctx) => {
     for (const companyId of companies) {
+      await setDoc(doc(ctx.firestore(), `companies/${companyId}`), { name: companyId });
       await setDoc(doc(ctx.firestore(), importedRecord(companyId)), { synthetic: true });
       for (const collection of ["tasks", "agendamentos", "employees"]) {
         await setDoc(doc(ctx.firestore(), `companies/${companyId}/${collection}/synthetic`), {
@@ -157,10 +169,74 @@ describe("A precedência do tenant acompanha a autorização da API", () => {
     await assertSucceeds(getDoc(doc(ctx.firestore(), "companies/tenant-b/tasks/synthetic")));
   });
 
+  it("prestador consulta o diretório próprio e concedido sem listar empresas alheias", async () => {
+    await env.withSecurityRulesDisabled(async (admin) => {
+      await setDoc(doc(admin.firestore(), "companies/tenant-foreign"), {
+        name: "Empresa sem concessão",
+      });
+    });
+    const ctx = await profile({ role: "PROVIDER", servedCompanies: ["tenant-b"] });
+    const db = ctx.firestore();
+    for (const companyId of companies) {
+      const company = await assertSucceeds(getDoc(doc(db, `companies/${companyId}`)));
+      expect(company.exists()).toBe(true);
+      await assertFails(updateDoc(doc(db, `companies/${companyId}`), { name: "Alterado" }));
+    }
+    const directory = await assertSucceeds(
+      getDocs(query(collection(db, "companies"), where(documentId(), "in", companies)))
+    );
+    expect(directory.docs.map((company) => company.id).sort()).toEqual([...companies].sort());
+    await assertFails(getDoc(doc(db, "companies/tenant-foreign")));
+    await assertFails(
+      getDocs(
+        query(
+          collection(db, "companies"),
+          where(documentId(), "in", ["tenant-a", "tenant-foreign"])
+        )
+      )
+    );
+    await assertFails(getDocs(collection(db, "companies")));
+  });
+
+  it.each([false, true])(
+    "o diretório do prestador respeita tenant explícito e concessão legada (%s)",
+    async (serveLegacy) => {
+      const ctx = await profile({
+        role: "PROVIDER",
+        tenantId: "tenant-b",
+        servedCompanies: serveLegacy ? ["tenant-a"] : [],
+      });
+      const db = ctx.firestore();
+      const ownCompany = await assertSucceeds(getDoc(doc(db, "companies/tenant-b")));
+      expect(ownCompany.exists()).toBe(true);
+      const directory = await assertSucceeds(
+        getDocs(query(collection(db, "companies"), where(documentId(), "in", ["tenant-b"])))
+      );
+      expect(directory.docs.map((company) => company.id)).toEqual(["tenant-b"]);
+      if (serveLegacy) {
+        const grantedCompany = await assertSucceeds(getDoc(doc(db, "companies/tenant-a")));
+        expect(grantedCompany.exists()).toBe(true);
+        const grantedDirectory = await assertSucceeds(
+          getDocs(query(collection(db, "companies"), where(documentId(), "in", companies)))
+        );
+        expect(grantedDirectory.docs.map((company) => company.id).sort()).toEqual(
+          [...companies].sort()
+        );
+      } else {
+        await assertFails(getDoc(doc(db, "companies/tenant-a")));
+        await assertFails(
+          getDocs(query(collection(db, "companies"), where(documentId(), "in", companies)))
+        );
+      }
+    }
+  );
+
   it("prestador genérico mantém cards operacionais sem acesso clínico próprio ou concedido", async () => {
     const ctx = await profile({ role: "PROVIDER", servedCompanies: ["tenant-b"] });
     for (const companyId of companies) {
       await assertSucceeds(getDoc(doc(ctx.firestore(), `companies/${companyId}/tasks/synthetic`)));
+      await assertFails(getDoc(doc(ctx.firestore(), `companies/${companyId}/employees/synthetic`)));
+      await assertFails(getDocs(collection(ctx.firestore(), `companies/${companyId}/employees`)));
       for (const name of [
         "medical_records",
         "clinical_records",
