@@ -92,21 +92,96 @@ afterEach(async () => {
   await v.cleanup();
   vi.restoreAllMocks();
 });
+function field(labelText: string) {
+  const label = [...document.querySelectorAll("label")].find((item) =>
+    item.textContent?.trim().startsWith(labelText)
+  );
+  expect(label?.control, `Controle associado a ${labelText}`).toBeTruthy();
+  return label!.control!;
+}
+async function fillField(labelText: string, value: string) {
+  await v.input(`#${field(labelText).id}`, value);
+}
+const settleFocus = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+async function key(value: string) {
+  await act(async () =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })
+    )
+  );
+  await settleFocus();
+}
 async function scanner() {
   await v.render(<Page />);
   await v.click("Scanner Neural OCR");
-  await v.input("textarea", "Ficha sintética para extração");
+  await fillField("Texto da Ficha de EPI", "Ficha sintética para extração");
 }
 async function delivery() {
   await v.render(<Page />);
   await v.click("Nova Entrega Digital");
-  await v.input('input[placeholder="Ex: Carlos Eduardo Silva"]', "Pessoa sintética");
-  await v.input('input[placeholder="000.000.000-00"]', "TEST-001");
+  await fillField("Nome do Colaborador", "Pessoa sintética");
+  await fillField("CPF ou Matrícula", "TEST-001");
   await act(async () =>
     document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
   );
 }
 describe("PPE recorded evidence", () => {
+  it("navigates to the catalog by keyboard and identifies the equipment before recording delivery", async () => {
+    await v.render(<Page />);
+    const deliveryTab = document.querySelector<HTMLElement>('[role="tab"][data-state="active"]')!;
+    await act(async () => deliveryTab.focus());
+    await key("ArrowRight");
+    await v.click("Cadastrar EPI");
+    await fillField("Descrição do Equipamento", "Máscara sintética");
+    await fillField("Nº do C.A.", "98765");
+    await fillField("Validade do C.A.", "2099-12-31");
+    await fillField("Fabricante", "Fabricante sintético");
+    await fillField("Categoria", "RESPIRATORIO");
+    await fillField("Funções Compatíveis", "Pintor");
+    await v.click("Salvar no Catálogo");
+    await settleFocus();
+    await v.input('input[aria-label="Filtrar catálogo por função"]', "Pintor");
+    const row = [...v.container.querySelectorAll("tbody tr")].find((item) =>
+      item.textContent?.includes("Máscara sintética")
+    )!;
+    const trigger = row.querySelector<HTMLButtonElement>("button")!;
+    expect(trigger.getAttribute("aria-label")).toContain("Máscara sintética");
+    await act(async () => trigger.click());
+    expect(
+      (field("Selecione o EPI") as HTMLSelectElement).selectedOptions[0].textContent
+    ).toContain("Máscara sintética");
+    await fillField("Nome do Colaborador", "Pessoa sintética");
+    await fillField("CPF ou Matrícula", "TEST-002");
+    await fillField("Função / Cargo", "Pintor");
+    await fillField("Data da Entrega", "2026-12-01");
+    await fillField("Quantidade", "2");
+    await fillField("Motivo do Fornecimento", "PERIODICA");
+    await act(async () => (field("Termo de Responsabilidade") as HTMLInputElement).click());
+    await v.submit();
+    expect(m.add).toHaveBeenCalledWith(
+      "companies/a/ppe_deliveries",
+      expect.objectContaining({
+        employeeName: "Pessoa sintética",
+        epiNome: "Máscara sintética",
+        quantity: 2,
+        reason: "PERIODICA",
+      })
+    );
+  });
+
+  it("closes the scanner with Escape, returns focus and does not dispatch a late extraction", async () => {
+    await scanner();
+    const trigger = v.button("Scanner Neural OCR");
+    const pending = deferred<string>();
+    m.token.mockReturnValue(pending.promise);
+    await v.click("Extrair dados da ficha");
+    await act(async () => field("Texto da Ficha de EPI").focus());
+    await key("Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement === trigger).toBe(true);
+    await act(async () => pending.resolve("abandoned-token"));
+    expect(m.extract).not.toHaveBeenCalled();
+  });
   it("does not query deliveries without a session", async () => {
     m.user = null;
     await v.render(<Page />);
@@ -132,6 +207,46 @@ describe("PPE recorded evidence", () => {
     await v.render(<Page />);
     expect(v.container.textContent).toContain("C.A. a verificar");
   });
+  it("reports signature evidence without inferring authenticity from origin, OCR or a stored identifier", async () => {
+    m.rows = [
+      {
+        id: "unsigned",
+        employeeName: "Entrega sem assinatura",
+        signed: false,
+        createdVia: "NR06_DIGITAL_ENGINE",
+        signatureHash: "stored-reference",
+      },
+      {
+        id: "ocr",
+        employeeName: "Entrega extraída",
+        signed: false,
+        createdVia: "NAI_VISION_AI",
+        signatureDetectedByOcr: true,
+      },
+      {
+        id: "signed",
+        employeeName: "Assinatura declarada",
+        signed: true,
+        createdVia: "NR06_DIGITAL_ENGINE",
+        signatureHash: "stored-reference",
+      },
+      { id: "legacy", employeeName: "Entrega legada" },
+    ];
+    await v.render(<Page />);
+    const evidence = (employeeName: string) =>
+      [...v.container.querySelectorAll("tbody tr")]
+        .find((row) => row.textContent?.includes(employeeName))!
+        .querySelector("td:last-child")!.textContent;
+    expect(evidence("Entrega sem assinatura")).toContain("Assinatura pendente");
+    expect(evidence("Entrega extraída")).toContain("Assinatura pendente");
+    expect(evidence("Entrega extraída")).toContain("Indício apontado pelo OCR");
+    expect(evidence("Assinatura declarada")).toContain("Assinatura informada no registro");
+    expect(evidence("Assinatura declarada")).toContain("Autenticidade não verificada nesta tela");
+    expect(evidence("Entrega legada")).toContain("Assinatura não informada");
+    expect(v.container.textContent).not.toMatch(
+      /Assinatura Digital NR-06|Biometria Digital|Assinatura validada/
+    );
+  });
   it("filters employee and CA without changing source records", async () => {
     m.rows = [
       {
@@ -150,7 +265,7 @@ describe("PPE recorded evidence", () => {
       },
     ];
     await v.render(<Page />);
-    await v.input('input[placeholder="Buscar colaborador, EPI ou C.A..."]', "456");
+    await v.input('input[aria-label="Buscar colaborador, EPI ou C.A."]', "456");
     expect(v.container.textContent).toContain("Pessoa beta");
     expect(v.container.textContent).not.toContain("Pessoa alfa");
   });
