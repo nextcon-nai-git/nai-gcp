@@ -16,8 +16,8 @@ permissão para criar jobs, conceder papéis, criar chaves, criar certificados o
 
 O job eSocial só executa em `workflow_dispatch`, na `main`, com `provision_esocial=true`.
 Índices possuem workflow e conta separados. A publicação do site continua no App Hosting.
-O job legado `deploy-firestore`, para regras Firestore/Storage, continua separado e dependente do
-segredo antigo: sua migração exige outro desenho de permissões e não faz parte desta ativação.
+O job de regras usa o ambiente `production-firebase-rules` e uma identidade própria. A configuração
+está em [Publicação das regras do Firebase](CI.md#publicação-das-regras-do-firebase).
 Não usar a conta de índices ou eSocial para contornar essa separação.
 
 ## Identidades e recursos fixados

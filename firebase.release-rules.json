@@ -1,0 +1,12 @@
+{
+  "firestore": {
+    "database": "(default)",
+    "rules": "firestore.rules"
+  },
+  "storage": [
+    {
+      "bucket": "studio-8439299034-125c7.firebasestorage.app",
+      "rules": "storage.rules"
+    }
+  ]
+}
