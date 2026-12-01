@@ -8,7 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       deploy_firestore:
-        description: Deploy tested Firestore/Storage rules and indexes (requires configured credentials)
+        description: Publish changed Firestore and Storage rules only
+        required: false
+        type: boolean
+        default: false
+      verify_firebase_rules:
+        description: Compare the active rules with this commit (read only, takes precedence over publication)
         required: false
         type: boolean
         default: false
@@ -70,7 +75,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Test Firestore security rules
+      - name: Test Firebase release verification
+        run: python3 -m unittest discover -s scripts -p test_check_firebase_rules.py
+
+      - name: Test Firestore and Storage security rules
         id: rules
         run: |
           set -o pipefail
@@ -99,54 +107,67 @@ jobs:
           NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
           NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
 
-  # The website is released by the connected App Hosting backend from main.
-  # Rules/indexes are a separate, explicitly requested deployment.
+  # App Hosting and the dedicated index workflow publish their own resources.
   deploy-firestore:
-    name: Deploy tested Firestore rules and indexes
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_firestore
+    name: Compare or publish Firestore and Storage rules
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.deploy_firestore || inputs.verify_firebase_rules)
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: production
+    timeout-minutes: 15
+    environment: production-firebase-rules
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit
-
-      - name: Prepare Firebase release credentials
+      - name: Check the rules environment configuration
         env:
-          NAI_FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          WIF_PROVIDER: ${{ vars.GCP_RULES_WORKLOAD_IDENTITY_PROVIDER }}
         run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const value = process.env.NAI_FIREBASE_SERVICE_ACCOUNT_JSON;
-          try {
-            const account = JSON.parse(value || 'null');
-            if (!account?.client_email || !account?.private_key) throw new Error();
-            const credentialsPath = path.join(process.env.RUNNER_TEMP, 'nai-firebase-service-account.json');
-            fs.writeFileSync(credentialsPath, value, { mode: 0o600 });
-            fs.appendFileSync(process.env.GITHUB_ENV, `GOOGLE_APPLICATION_CREDENTIALS=${credentialsPath}\n`);
-          } catch {
-            throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON ausente ou inválido.');
-          }
-          NODE
-
-      - name: Deploy tested Firestore and Storage rules
-        run: npx --yes firebase-tools@14.22.0 deploy --only firestore:rules,firestore:indexes,storage --project studio-8439299034-125c7 --non-interactive
-
-      - name: Remove temporary release credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/nai-firebase-service-account.json"
+          if ! [[ "$WIF_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/nai-github-rules/providers/github$ ]]; then
+            echo "::error::Configure GCP_RULES_WORKLOAD_IDENTITY_PROVIDER in production-firebase-rules."
+            exit 1
+          fi
+      - name: Authenticate the dedicated rules publisher
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: studio-8439299034-125c7
+          workload_identity_provider: ${{ vars.GCP_RULES_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: nai-rules-deploy@studio-8439299034-125c7.iam.gserviceaccount.com
+          token_format: access_token
+      - name: Compare active releases with the tested commit
+        id: compare
+        env:
+          RULES_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CHECK_MODE: ${{ inputs.verify_firebase_rules && 'verify' || 'plan' }}
+        run: python3 scripts/check_firebase_rules.py "$CHECK_MODE"
+      - name: Publish only the rules that differ
+        id: deploy
+        if: inputs.deploy_firestore && !inputs.verify_firebase_rules && steps.compare.outputs.targets != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ steps.compare.outputs.targets }}
+        run: |
+          set -euo pipefail
+          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Main changed after validation. Start a new run for the current commit."
+            exit 1
+          fi
+          npx --yes firebase-tools@15.33.0 deploy --only "$TARGETS" \
+            --config firebase.release-rules.json --project studio-8439299034-125c7 --non-interactive
+      - name: Verify both active releases after a deployment attempt
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
+        env:
+          RULES_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: python3 scripts/check_firebase_rules.py after
 
   provision-esocial:
     name: Verify empty eSocial vault and configure query worker
