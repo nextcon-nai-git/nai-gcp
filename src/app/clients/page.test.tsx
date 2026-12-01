@@ -276,6 +276,56 @@ describe("persisted client directory", () => {
     expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(a.name);
     expect(m.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Erro na Consulta" }));
   });
+  it("keeps the latest CNPJ lookup when an older response finishes first", async () => {
+    await v.render(<Page />);
+    await edit();
+    const old = deferred<any>();
+    const current = deferred<any>();
+    m.enrich.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    await v.click("Buscar na Receita Federal");
+    await v.input('input[name="cnpj"]', "92816560000137");
+    await v.click("Buscar na Receita Federal");
+    expect(m.enrich).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      old.resolve({ sucesso: true, dados: { razaoSocial: "Resposta antiga" } })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(a.name);
+    expect(v.button("Buscar na Receita Federal").disabled).toBe(true);
+    await act(async () =>
+      current.resolve({ sucesso: true, dados: { razaoSocial: "Empresa atual" } })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Empresa atual"
+    );
+    expect(v.button("Buscar na Receita Federal").disabled).toBe(false);
+  });
+  it("allows closing a pending registry lookup without filling a reopened form", async () => {
+    await v.render(<Page />);
+    await edit();
+    const pending = deferred<any>();
+    m.enrich.mockReturnValueOnce(pending.promise);
+    await v.click("Buscar na Receita Federal");
+    await v.click("Close");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await edit();
+    await act(async () =>
+      pending.resolve({ sucesso: true, dados: { razaoSocial: "Consulta cancelada" } })
+    );
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(a.name);
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("does not submit a company while its registry lookup is pending", async () => {
+    await v.render(<Page />);
+    await edit();
+    const pending = deferred<any>();
+    m.enrich.mockReturnValueOnce(pending.promise);
+    await v.click("Buscar na Receita Federal");
+    await v.submit();
+    expect(m.fetch).not.toHaveBeenCalled();
+    await act(async () => pending.resolve({ sucesso: false, mensagem: "Sem resultado" }));
+    await v.submit();
+    expect(m.fetch).toHaveBeenCalledOnce();
+  });
   it("preserves the reviewed risk degree when registry enrichment has no NR assessment", async () => {
     await v.render(<Page />);
     await edit();

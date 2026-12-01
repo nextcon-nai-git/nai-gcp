@@ -18,12 +18,24 @@ import {
 
 const endpoint = "/api/clients/grupo-avp/periodic-work";
 export function AvpPeriodicWork() {
+  const { user, role, companyId, tenantId, servedCompanies } = useUser();
+  const scope = JSON.stringify([user?.uid, role, companyId, tenantId, servedCompanies]);
+  return <AvpPeriodicWorkSession key={scope} />;
+}
+
+function AvpPeriodicWorkSession() {
   const { user } = useUser();
-  const identity = useRef(user?.uid);
+  const identity = useRef<string | undefined>(user?.uid);
   const generation = useRef(0);
   const historyRequest = useRef(0);
+  const saving = useRef(false);
   useLayoutEffect(() => {
     identity.current = user?.uid;
+    return () => {
+      identity.current = undefined;
+      generation.current++;
+      historyRequest.current++;
+    };
   }, [user?.uid]);
   const [snapshot, setSnapshot] = useState<{
     owner: string;
@@ -147,9 +159,10 @@ export function AvpPeriodicWork() {
     }
   }
   async function save() {
-    if (!user || !editor || !selected || editor.owner !== user.uid) return;
+    if (!user || !editor || !selected || editor.owner !== user.uid || saving.current) return;
     const uid = user.uid;
     const epoch = generation.current;
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
@@ -187,10 +200,12 @@ export function AvpPeriodicWork() {
       if (identity.current === uid && generation.current === epoch)
         setError(e instanceof Error ? e.message : "Falha ao salvar.");
     } finally {
+      saving.current = false;
       if (identity.current === uid) setBusy(false);
     }
   }
   function closeDetails() {
+    if (saving.current) return;
     historyRequest.current += 1;
     setHistory(null);
     setEditor(null);
@@ -262,140 +277,142 @@ export function AvpPeriodicWork() {
           }}
         >
           <h4 className="font-bold">Registrar: {selected.person.name}</h4>
-          <label className="block">
-            Responsável
-            <Input
-              autoFocus
-              required
-              minLength={2}
-              maxLength={100}
-              value={editor.responsible}
-              onChange={(e) => setEditor({ ...editor, responsible: e.target.value })}
-            />
-          </label>
-          <label className="block">
-            Etapa
-            <select
-              className="bg-background border rounded p-2 block"
-              value={editor.stage}
-              onChange={(e) => {
-                const stage = e.target.value as PeriodicStage;
-                setEditor({ ...editor, stage, evidenceKind: periodicEvidenceKind(stage) });
-              }}
-            >
-              {PERIODIC_STAGES.filter((s, i) =>
-                selected.blocked
-                  ? i === 0
-                  : i === 0 ||
-                    s === selected.stage ||
-                    i === PERIODIC_STAGES.indexOf(selected.stage) + 1
-              ).map((s) => (
-                <option key={s} value={s}>
-                  {PERIODIC_STAGE_LABELS[s]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block">
-            Data da próxima ação (opcional)
-            <Input
-              type="date"
-              value={editor.nextDate}
-              onChange={(e) => setEditor({ ...editor, nextDate: e.target.value })}
-            />
-          </label>
-          <p className="text-sm">{periodicActionEvidence(editor.stage)}</p>
-          <label className="block">
-            Referência da evidência — sem dados clínicos
-            <Input
-              required
-              minLength={10}
-              maxLength={1000}
-              value={editor.evidence}
-              onChange={(e) => setEditor({ ...editor, evidence: e.target.value })}
-            />
-          </label>
-          <label className="block">
-            Data da evidência ou do evento confirmado
-            <Input
-              type="date"
-              required
-              value={editor.evidenceDate}
-              onChange={(e) => setEditor({ ...editor, evidenceDate: e.target.value })}
-            />
-          </label>
-          {editor.stage === "confirmar_realizacao" && (
-            <>
-              <label className="block">
-                Clínica confirmada
-                <Input
-                  required
-                  maxLength={240}
-                  value={editor.clinic}
-                  onChange={(e) => setEditor({ ...editor, clinic: e.target.value })}
-                />
-              </label>
-              <label className="block">
-                Horário confirmado
-                <Input
-                  required
-                  type="time"
-                  value={editor.appointmentTime}
-                  onChange={(e) => setEditor({ ...editor, appointmentTime: e.target.value })}
-                />
-              </label>
-            </>
-          )}
-          {editor.stage === "concluido" && (
-            <>
-              <label className="block">
-                Fundamento da conclusão
-                <select
-                  className="bg-background border rounded p-2 block"
-                  value={editor.evidenceKind}
-                  onChange={(e) =>
-                    setEditor({ ...editor, evidenceKind: e.target.value as PeriodicEvidenceKind })
-                  }
-                >
-                  <option value="esocial_receipt">Recibo de aceitação no eSocial</option>
-                  <option value="not_applicable">
-                    Não aplicável com justificativa documentada
+          <fieldset disabled={busy} className="space-y-3">
+            <label className="block">
+              Responsável
+              <Input
+                autoFocus
+                required
+                minLength={2}
+                maxLength={100}
+                value={editor.responsible}
+                onChange={(e) => setEditor({ ...editor, responsible: e.target.value })}
+              />
+            </label>
+            <label className="block">
+              Etapa
+              <select
+                className="bg-background border rounded p-2 block"
+                value={editor.stage}
+                onChange={(e) => {
+                  const stage = e.target.value as PeriodicStage;
+                  setEditor({ ...editor, stage, evidenceKind: periodicEvidenceKind(stage) });
+                }}
+              >
+                {PERIODIC_STAGES.filter((s, i) =>
+                  selected.blocked
+                    ? i === 0
+                    : i === 0 ||
+                      s === selected.stage ||
+                      i === PERIODIC_STAGES.indexOf(selected.stage) + 1
+                ).map((s) => (
+                  <option key={s} value={s}>
+                    {PERIODIC_STAGE_LABELS[s]}
                   </option>
-                </select>
-              </label>
-              {editor.evidenceKind === "esocial_receipt" ? (
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              Data da próxima ação (opcional)
+              <Input
+                type="date"
+                value={editor.nextDate}
+                onChange={(e) => setEditor({ ...editor, nextDate: e.target.value })}
+              />
+            </label>
+            <p className="text-sm">{periodicActionEvidence(editor.stage)}</p>
+            <label className="block">
+              Referência da evidência — sem dados clínicos
+              <Input
+                required
+                minLength={10}
+                maxLength={1000}
+                value={editor.evidence}
+                onChange={(e) => setEditor({ ...editor, evidence: e.target.value })}
+              />
+            </label>
+            <label className="block">
+              Data da evidência ou do evento confirmado
+              <Input
+                type="date"
+                required
+                value={editor.evidenceDate}
+                onChange={(e) => setEditor({ ...editor, evidenceDate: e.target.value })}
+              />
+            </label>
+            {editor.stage === "confirmar_realizacao" && (
+              <>
                 <label className="block">
-                  Número do recibo de aceitação
+                  Clínica confirmada
                   <Input
                     required
-                    minLength={5}
-                    maxLength={120}
-                    value={editor.receiptNumber}
-                    onChange={(e) => setEditor({ ...editor, receiptNumber: e.target.value })}
+                    maxLength={240}
+                    value={editor.clinic}
+                    onChange={(e) => setEditor({ ...editor, clinic: e.target.value })}
                   />
                 </label>
-              ) : (
                 <label className="block">
-                  Justificativa de não aplicabilidade
+                  Horário confirmado
                   <Input
                     required
-                    minLength={20}
-                    maxLength={1000}
-                    value={editor.nonApplicabilityReason}
+                    type="time"
+                    value={editor.appointmentTime}
+                    onChange={(e) => setEditor({ ...editor, appointmentTime: e.target.value })}
+                  />
+                </label>
+              </>
+            )}
+            {editor.stage === "concluido" && (
+              <>
+                <label className="block">
+                  Fundamento da conclusão
+                  <select
+                    className="bg-background border rounded p-2 block"
+                    value={editor.evidenceKind}
                     onChange={(e) =>
-                      setEditor({ ...editor, nonApplicabilityReason: e.target.value })
+                      setEditor({ ...editor, evidenceKind: e.target.value as PeriodicEvidenceKind })
                     }
-                  />
+                  >
+                    <option value="esocial_receipt">Recibo de aceitação no eSocial</option>
+                    <option value="not_applicable">
+                      Não aplicável com justificativa documentada
+                    </option>
+                  </select>
                 </label>
-              )}
-            </>
-          )}
-          <Button type="submit" disabled={busy}>
-            Salvar registro
-          </Button>{" "}
-          <Button type="button" variant="outline" disabled={busy} onClick={() => setEditor(null)}>
-            Cancelar
-          </Button>
+                {editor.evidenceKind === "esocial_receipt" ? (
+                  <label className="block">
+                    Número do recibo de aceitação
+                    <Input
+                      required
+                      minLength={5}
+                      maxLength={120}
+                      value={editor.receiptNumber}
+                      onChange={(e) => setEditor({ ...editor, receiptNumber: e.target.value })}
+                    />
+                  </label>
+                ) : (
+                  <label className="block">
+                    Justificativa de não aplicabilidade
+                    <Input
+                      required
+                      minLength={20}
+                      maxLength={1000}
+                      value={editor.nonApplicabilityReason}
+                      onChange={(e) =>
+                        setEditor({ ...editor, nonApplicabilityReason: e.target.value })
+                      }
+                    />
+                  </label>
+                )}
+              </>
+            )}
+            <Button type="submit" disabled={busy}>
+              Salvar registro
+            </Button>{" "}
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setEditor(null)}>
+              Cancelar
+            </Button>
+          </fieldset>
         </form>
       )}
       {snapshot && snapshot.owner === user?.uid && history && history.owner === user?.uid && (

@@ -1,9 +1,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../tests/ui/harness";
 import type { PeriodicWorkCard } from "@/lib/avp-periodic-workflow";
 
 const session = vi.hoisted(() => ({
+  role: "ADMIN",
+  tenantId: null as string | null,
   user: { uid: "a", getIdToken: async () => "test-token" } as {
     uid: string;
     getIdToken: () => Promise<string>;
@@ -161,6 +164,8 @@ const historyLabel = (item: PeriodicWorkCard) =>
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   session.user = { uid: "a", getIdToken: async () => "test-token" };
+  session.role = "ADMIN";
+  session.tenantId = null;
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -531,6 +536,83 @@ describe("periódicos por cidade", () => {
     expect(host.textContent).not.toContain(target.person.name);
     expect(mock).toHaveBeenCalledTimes(1);
     expect(patches(mock)).toHaveLength(0);
+  });
+
+  it.each(["history", "save"])(
+    "does not send %s after unmount during token lookup",
+    async (action) => {
+      const target = card();
+      const mock = fetchMock().mockImplementation(async () => response(snapshot([target])));
+      vi.stubGlobal("fetch", mock);
+      await render();
+      await openCity();
+      if (action === "save") {
+        await click(editLabel(target));
+        await fillNextAction();
+      }
+      const token = deferred<string>();
+      session.user!.getIdToken = () => token.promise;
+      await click(action === "save" ? "Salvar registro" : historyLabel(target));
+      await act(async () => root.render(null));
+      await act(async () => token.resolve("stale-token"));
+      expect(mock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("drops cached people and pending writes after the same user changes access scope", async () => {
+    const target = card();
+    const mock = fetchMock()
+      .mockResolvedValueOnce(response(snapshot([target])))
+      .mockImplementation(async () => response({ error: "Acesso revogado" }, 403));
+    vi.stubGlobal("fetch", mock);
+    await render();
+    await openCity();
+    await click(editLabel(target));
+    await fillNextAction();
+    const token = deferred<string>();
+    session.user!.getIdToken = () => token.promise;
+    await click("Salvar registro");
+    session.role = "GUEST";
+    session.tenantId = "foreign-synthetic-tenant";
+    session.user = { uid: "a", getIdToken: async () => "current-token" };
+    await render();
+    expect(host.textContent).not.toContain(target.person.name);
+    expect(host.querySelector("form")).toBeNull();
+    await act(async () => token.resolve("stale-token"));
+    expect(patches(mock)).toHaveLength(0);
+    expect(
+      mock.mock.calls.some(
+        ([, init]) =>
+          (init?.headers as Record<string, string>)?.Authorization === "Bearer stale-token"
+      )
+    ).toBe(false);
+  });
+
+  it("starts one save for repeated submissions and locks the editor until completion", async () => {
+    const target = card();
+    const pending = deferredResponse();
+    const mock = fetchMock()
+      .mockResolvedValueOnce(response(snapshot([target])))
+      .mockReturnValueOnce(pending.promise)
+      .mockImplementation(async () => response(snapshot([target])));
+    vi.stubGlobal("fetch", mock);
+    await render();
+    await openCity();
+    await click(editLabel(target));
+    await fillNextAction();
+    await act(async () => {
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(patches(mock)).toHaveLength(1);
+    expect(editorField("Responsável").matches(":disabled")).toBe(true);
+    await act(async () => pending.resolve(response({ error: "Conflito de versão" }, 409)));
+    expect(editorField("Responsável").value).toBe("Operação sintética");
+    expect(editorField("Responsável").matches(":disabled")).toBe(false);
   });
 
   it("não exibe resposta de campanha pendente da identidade anterior", async () => {

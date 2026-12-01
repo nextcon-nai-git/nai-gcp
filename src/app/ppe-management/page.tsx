@@ -61,9 +61,13 @@ import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 export default function PpeManagement() {
-  const { user } = useUser();
+  const { user, role, companyId, tenantId, isUserLoading } = useUser();
   const { activeClientId } = useSgi();
-  return <PpeManagementSession key={JSON.stringify([user?.uid, activeClientId])} />;
+  return (
+    <PpeManagementSession
+      key={JSON.stringify([user?.uid, role, companyId, tenantId, isUserLoading, activeClientId])}
+    />
+  );
 }
 function PpeManagementSession() {
   const { user } = useUser();
@@ -73,10 +77,12 @@ function PpeManagementSession() {
   const active = React.useRef(true);
   const saving = React.useRef(false);
   const analyzing = React.useRef(false);
+  const scanGeneration = React.useRef(0);
   React.useEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      scanGeneration.current++;
     };
   }, []);
 
@@ -94,6 +100,18 @@ function PpeManagementSession() {
   const [isAnalyzing, setIsAnalyzing] = React.useState(false);
   const [extractedData, setExtractedData] = React.useState<ExtractPpeSheetOutput | null>(null);
   const [isSaving, setIsSaving] = React.useState(false);
+
+  const invalidateScan = () => {
+    scanGeneration.current++;
+    analyzing.current = false;
+    setIsAnalyzing(false);
+    setExtractedData(null);
+  };
+  const changeScanOpen = (open: boolean) => {
+    if (saving.current) return;
+    if (!open) invalidateScan();
+    setIsScanOpen(open);
+  };
 
   // Catálogo de referência em memória; não representa consulta ao MTE
   const [catalog, setCatalog] = React.useState<PpeCatalogItem[]>(INITIAL_PPE_CATALOG);
@@ -341,7 +359,7 @@ function PpeManagementSession() {
 
   // Scanner OCR de Ficha
   const handleAnalyzePpeSheet = async () => {
-    if (!user || analyzing.current) return;
+    if (!user || analyzing.current || saving.current) return;
     if (!rawPpeInput.trim()) {
       toast({
         variant: "destructive",
@@ -351,27 +369,31 @@ function PpeManagementSession() {
       return;
     }
     analyzing.current = true;
+    const generation = ++scanGeneration.current;
+    const isCurrent = () => active.current && generation === scanGeneration.current;
     setIsAnalyzing(true);
     try {
       const token = await getActionIdToken();
-      if (!active.current) return;
+      if (!isCurrent()) return;
       const result = await extractPpeSheetData(rawPpeInput, token);
-      if (!active.current) return;
+      if (!isCurrent()) return;
       setExtractedData(result);
       toast({
         title: "Ficha Leitora Concluída",
         description: `A NAI identificou ${result.itens.length} EPIs para ${result.nomeColaborador}.`,
       });
     } catch (e: any) {
-      if (!active.current) return;
+      if (!isCurrent()) return;
       toast({
         variant: "destructive",
         title: "Erro na Análise de IA",
         description: e.message || "Não foi possível ler os dados da ficha.",
       });
     } finally {
-      analyzing.current = false;
-      if (active.current) setIsAnalyzing(false);
+      if (isCurrent()) {
+        analyzing.current = false;
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -746,7 +768,7 @@ function PpeManagementSession() {
           </Button>
 
           {/* Scanner de Ficha Impressa via OCR */}
-          <Dialog open={isScanOpen} onOpenChange={setIsScanOpen}>
+          <Dialog open={isScanOpen} onOpenChange={changeScanOpen}>
             <DialogTrigger asChild>
               <Button className="gradient-nextcon text-white h-11 px-6 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-lg gap-2">
                 <Sparkles className="size-4 text-accent" /> Scanner Neural OCR
@@ -771,16 +793,23 @@ function PpeManagementSession() {
               <div className="p-8 space-y-6">
                 {!extractedData ? (
                   <div className="space-y-4">
-                    <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">
+                    <label
+                      htmlFor="ppe-sheet-text"
+                      className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1"
+                    >
                       Texto da Ficha de EPI / Transcrição de C.A.:
                     </label>
                     <Textarea
+                      id="ppe-sheet-text"
                       placeholder="Ex: FICHA DE EPI - COLABORADOR: CARLOS EDUARDO SILVA (CPF 000.000.000-00)
 10/01/2026 - CAPACETE DE SEGURANÇA COM JUGULAR - CA 45678 - QTD 1
 10/01/2026 - PROTETOR AUDITIVO TIPO CONCHA - CA 12345 - QTD 1"
                       className="min-h-[160px] bg-slate-50 border-none rounded-2xl p-4 text-xs font-mono shadow-inner"
                       value={rawPpeInput}
-                      onChange={(e) => setRawPpeInput(e.target.value)}
+                      onChange={(e) => {
+                        invalidateScan();
+                        setRawPpeInput(e.target.value);
+                      }}
                     />
                     <Button
                       onClick={handleAnalyzePpeSheet}
@@ -852,7 +881,8 @@ function PpeManagementSession() {
                       <Button
                         variant="outline"
                         className="flex-1 rounded-xl font-bold uppercase text-[10px] h-12"
-                        onClick={() => setExtractedData(null)}
+                        disabled={isSaving}
+                        onClick={invalidateScan}
                       >
                         Refazer Análise
                       </Button>

@@ -1,25 +1,42 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUser, useAuth } from "@/firebase";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { Activity } from "lucide-react";
 export default function SettingsPage() {
+  const { user } = useUser();
+  return <AccountSettings key={JSON.stringify([user?.uid, user?.email])} />;
+}
+
+function AccountSettings() {
   const { user, role, companyId } = useUser();
   const auth = useAuth();
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const reset = async () => {
-    if (!user?.email || !auth) return;
+    if (!user?.email || !auth || pending.current) return;
+    pending.current = true;
     setSending(true);
+    setMessage("");
     try {
       await sendPasswordResetEmail(auth, user.email);
-      setMessage("Solicitação encaminhada. Confira o e-mail cadastrado e a pasta de spam.");
+      if (mounted.current)
+        setMessage("Solicitação encaminhada. Confira o e-mail cadastrado e a pasta de spam.");
     } catch {
-      setMessage("Não foi possível solicitar a redefinição. Tente novamente.");
+      if (mounted.current) setMessage("Não foi possível solicitar a redefinição. Tente novamente.");
     } finally {
-      setSending(false);
+      pending.current = false;
+      if (mounted.current) setSending(false);
     }
   };
   return (
@@ -37,7 +54,7 @@ export default function SettingsPage() {
           </Link>
         </Button>
       )}
-      <Button onClick={reset} disabled={!user?.email || sending}>
+      <Button onClick={reset} disabled={!auth || !user?.email || sending}>
         {sending ? "Solicitando…" : "Redefinir senha por e-mail"}
       </Button>
       <p role="status" className="text-sm">

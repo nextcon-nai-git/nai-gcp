@@ -472,8 +472,14 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">Empresa Tomadora</label>
+                  <label
+                    htmlFor="aso-company-name"
+                    className="text-xs font-semibold text-slate-400"
+                  >
+                    Empresa Tomadora
+                  </label>
                   <input
+                    id="aso-company-name"
                     type="text"
                     value={formData.companyName}
                     onChange={(e) => updateFormData({ ...formData, companyName: e.target.value })}
@@ -483,8 +489,11 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">CNPJ</label>
+                  <label htmlFor="aso-cnpj" className="text-xs font-semibold text-slate-400">
+                    CNPJ
+                  </label>
                   <input
+                    id="aso-cnpj"
                     type="text"
                     value={formData.cnpj}
                     onChange={(e) => updateFormData({ ...formData, cnpj: e.target.value })}
@@ -494,10 +503,14 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">
+                  <label
+                    htmlFor="aso-employee-name"
+                    className="text-xs font-semibold text-slate-400"
+                  >
                     Nome do Trabalhador
                   </label>
                   <input
+                    id="aso-employee-name"
                     type="text"
                     value={formData.employeeName}
                     onChange={(e) => updateFormData({ ...formData, employeeName: e.target.value })}
@@ -507,8 +520,11 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">CPF</label>
+                  <label htmlFor="aso-cpf" className="text-xs font-semibold text-slate-400">
+                    CPF
+                  </label>
                   <input
+                    id="aso-cpf"
                     type="text"
                     value={formData.cpf}
                     onChange={(e) => updateFormData({ ...formData, cpf: e.target.value })}
@@ -518,8 +534,11 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">Cargo / Função</label>
+                  <label htmlFor="aso-role" className="text-xs font-semibold text-slate-400">
+                    Cargo / Função
+                  </label>
                   <input
+                    id="aso-role"
                     type="text"
                     value={formData.roleTitle}
                     onChange={(e) => updateFormData({ ...formData, roleTitle: e.target.value })}
@@ -529,8 +548,11 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-400">Setor</label>
+                  <label htmlFor="aso-department" className="text-xs font-semibold text-slate-400">
+                    Setor
+                  </label>
                   <input
+                    id="aso-department"
                     type="text"
                     value={formData.department}
                     onChange={(e) => updateFormData({ ...formData, department: e.target.value })}
@@ -539,10 +561,11 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-semibold text-slate-400">
+                  <label htmlFor="aso-exam-type" className="text-xs font-semibold text-slate-400">
                     Tipo de ASO (NR-07)
                   </label>
                   <select
+                    id="aso-exam-type"
                     value={formData.examType}
                     onChange={(e) =>
                       updateFormData({
@@ -561,10 +584,14 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-semibold text-slate-400">
+                  <label
+                    htmlFor="aso-declared-risks"
+                    className="text-xs font-semibold text-slate-400"
+                  >
                     Riscos Ocupacionais Declarados (PGR / eSocial S-2240)
                   </label>
                   <input
+                    id="aso-declared-risks"
                     type="text"
                     value={formData.declaredRisks}
                     onChange={(e) =>
@@ -579,10 +606,14 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-semibold text-slate-400">
+                  <label
+                    htmlFor="aso-request-notes"
+                    className="text-xs font-semibold text-slate-400"
+                  >
                     Observações ou Solicitação Adicional
                   </label>
                   <textarea
+                    id="aso-request-notes"
                     value={formData.userPrompt}
                     onChange={(e) => updateFormData({ ...formData, userPrompt: e.target.value })}
                     rows={3}

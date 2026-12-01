@@ -56,6 +56,13 @@ async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
   }
 }
 export function OmieConnectorsWorkspace() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso aos conectores…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
+  return <OmieConnectorsSession key={JSON.stringify([user?.uid, role, companyId, tenantId])} />;
+}
+function OmieConnectorsSession() {
   const { user } = useUser();
   const [overview, setOverview] = useState<Overview | null>(null),
     [preview, setPreview] = useState<Preview | null>(null),

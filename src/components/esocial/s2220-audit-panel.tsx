@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
 import { executeS2220AuditAction } from "@/app/actions/audit-s2220";
@@ -10,6 +10,21 @@ import {
   type AuditActionResult,
 } from "@/lib/genkit/s2220-contract";
 import { AIProviderSchema, type AIProvider } from "@/lib/genkit/providers";
+
+async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let cancel = () => {};
+  const cancellation = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([task, cancellation]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export function S2220AuditPanel({
   companyId,
   payload,
@@ -23,22 +38,58 @@ export function S2220AuditPanel({
   payload: Record<string, unknown>;
   cleanPayload: () => Record<string, unknown>;
 }) {
-  const { user } = useUser();
+  const {
+    user,
+    role,
+    companyId: profileCompanyId,
+    tenantId,
+    servedCompanies,
+    isUserLoading,
+    userError,
+  } = useUser();
+  const context = JSON.stringify([
+    user?.uid,
+    role,
+    profileCompanyId,
+    tenantId,
+    [...(servedCompanies || [])].sort(),
+    companyId,
+    isUserLoading,
+    Boolean(userError),
+  ]);
+  const pending = useRef<AbortController | null>(null);
   const [provider, setProvider] = useState<AIProvider>("gemini");
   const [busy, setBusy] = useState(false);
   const [snapshot, setSnapshot] = useState<{
     payload: typeof payload;
     provider: AIProvider;
     agents: string;
+    context: string;
     result: AuditActionResult;
   } | null>(null);
+  useEffect(() => {
+    setSnapshot(null);
+    setBusy(false);
+    return () => {
+      const obsolete = pending.current;
+      pending.current = null;
+      obsolete?.abort();
+    };
+  }, [context, payload, provider, agents]);
   const result =
-    snapshot?.payload === payload && snapshot.provider === provider && snapshot.agents === agents
+    snapshot?.context === context &&
+    snapshot.payload === payload &&
+    snapshot.provider === provider &&
+    snapshot.agents === agents
       ? snapshot.result
       : null;
   async function run() {
-    if (busy || !user) return;
+    if (pending.current || !user || isUserLoading || userError) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 120_000);
     setBusy(true);
+    setSnapshot(null);
     try {
       const parsed = AuditFormFields.safeParse(cleanPayload());
       if (!parsed.success) {
@@ -49,24 +100,42 @@ export function S2220AuditPanel({
           agents,
           payload,
           provider,
+          context,
           result: { success: false, error: "Confira os campos do evento: " + fields.join(", ") },
         });
         return;
       }
-      const data = await executeS2220AuditAction(await user.getIdToken(), companyId, {
-        ...auditInputFromEvent(parsed.data, provider),
-        ...(agents.trim() ? { agentesNocivosRelacionados: agents.trim().split(/[\s,;]+/) } : {}),
-      });
-      setSnapshot({ agents, payload, provider, result: data });
+      const token = await abortable(user.getIdToken(), controller.signal);
+      controller.signal.throwIfAborted();
+      const data = await abortable(
+        executeS2220AuditAction(token, companyId, {
+          ...auditInputFromEvent(parsed.data, provider),
+          ...(agents.trim() ? { agentesNocivosRelacionados: agents.trim().split(/[\s,;]+/) } : {}),
+        }),
+        controller.signal
+      );
+      if (pending.current !== controller) return;
+      setSnapshot({ agents, payload, provider, context, result: data });
     } catch {
+      if (pending.current !== controller) return;
       setSnapshot({
         agents,
         payload,
         provider,
-        result: { success: false, error: "Falha na conexão com a auditoria." },
+        context,
+        result: {
+          success: false,
+          error: controller.signal.aborted
+            ? "Tempo limite para receber a auditoria excedido. Tente novamente."
+            : "Falha na conexão com a auditoria.",
+        },
       });
     } finally {
-      setBusy(false);
+      clearTimeout(timeout);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
   return (
@@ -97,7 +166,12 @@ export function S2220AuditPanel({
             <option value="claude">Claude</option>
           </select>
         </label>
-        <Button type="button" variant="outline" onClick={run} disabled={busy || !user}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={run}
+          disabled={busy || !user || isUserLoading || Boolean(userError)}
+        >
           {busy ? "Auditando…" : "Auditar evento"}
         </Button>
       </div>
