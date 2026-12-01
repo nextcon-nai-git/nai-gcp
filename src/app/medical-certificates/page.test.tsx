@@ -152,4 +152,18 @@ describe("medical certificate triage", () => {
     expect(v.container.textContent).not.toContain("Paciente sintético");
     expect(m.toast).not.toHaveBeenCalled();
   });
+  it.each(["suspicious", "forged", "inconclusive"])(
+    "offers human review without implying a payment decision for %s",
+    async (authenticity) => {
+      m.validate.mockResolvedValue({ ...analysis, authenticity });
+      await v.render(<Page />);
+      await upload();
+      expect(m.validate).toHaveBeenCalledOnce();
+      expect(v.container.textContent).toContain("Revisão humana necessária");
+      expect(v.container.textContent).toContain("Esta tela não altera pagamentos");
+      expect(v.container.textContent).not.toContain("Bloquear Pagamento");
+      await v.click("Nova Análise");
+      expect(v.container.textContent).toContain("Aguardando Documento");
+    }
+  );
 });

@@ -421,10 +421,13 @@ function DeveloperHubSession() {
                   </div>
                 </div>
                 <Button
+                  asChild
                   variant="ghost"
                   className="w-full mt-8 h-12 rounded-xl text-primary font-black uppercase text-[9px] gap-2 hover:bg-slate-50"
                 >
-                  Ver Specs <ChevronRight size={14} />
+                  <a href="/developer/docs">
+                    Ver Specs <ChevronRight size={14} />
+                  </a>
                 </Button>
               </Card>
             ))}

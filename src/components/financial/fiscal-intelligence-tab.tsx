@@ -65,8 +65,16 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HolidayBillingWidget } from "@/components/financial/holiday-billing-widget";
+import { reportCsv } from "@/lib/financial/erp-reports";
 
 export function FiscalIntelligenceTab() {
+  const { user, role } = useUser();
+  const { activeClientId } = useSgi();
+  if (!user) return <p>Entre no NAI para consultar os registros fiscais.</p>;
+  return <FiscalIntelligenceSession key={JSON.stringify([user.uid, role, activeClientId])} />;
+}
+
+function FiscalIntelligenceSession() {
   const { toast } = useToast();
   const db = useFirestore();
   const { activeClientId } = useSgi();
@@ -103,6 +111,33 @@ export function FiscalIntelligenceTab() {
   const handleSeniorToggle = async () => integrationPending("Senior");
   const handlePortalCapture = async () => integrationPending("Captura fiscal");
   const handleFiscalClosing = async () => integrationPending("REINF e DCTF Web");
+
+  const exportSelectedDocument = () => {
+    if (!selectedDoc || selectedDoc.companyId !== activeClientId) return;
+    const rows: (string | number)[][] = [
+      ["Fonte", "Registro cadastrado no NAI"],
+      ["Empresa", selectedDoc.companyName || selectedDoc.companyId],
+      ["Documento", selectedDoc.number],
+      ["Data de emissão", selectedDoc.issueDate || "Não informada"],
+      ["Tipo", selectedDoc.type],
+      ["Origem", selectedDoc.origin || "Não informada"],
+      ["Status cadastrado", selectedDoc.status],
+      ["Valor bruto (R$)", selectedDoc.value],
+      ["Regime tributário", selectedDoc.regime || "Não informado"],
+      ["Observação contábil", selectedDoc.accountingNote || "Não informada"],
+      [],
+      ["Tributo", "Valor cadastrado (R$)"],
+      ...Object.entries(selectedDoc.taxes || {}).map(([tax, value]) => [tax, Number(value)]),
+    ];
+    try {
+      const link = document.createElement("a");
+      link.href = "data:text/csv;charset=utf-8," + encodeURIComponent(reportCsv(rows));
+      link.download = `NAI_Registro_Fiscal_${selectedDoc.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)}.csv`;
+      link.click();
+    } catch {
+      toast({ variant: "destructive", title: "Não foi possível exportar o registro fiscal." });
+    }
+  };
 
   const totalAccrued = React.useMemo(() => {
     if (!documents) return 0;
@@ -300,6 +335,7 @@ export function FiscalIntelligenceTab() {
                     </TableCell>
                     <TableCell className="pr-8 text-right">
                       <Button
+                        aria-label={`Ver registro fiscal ${doc.number}`}
                         variant="ghost"
                         size="icon"
                         className="size-8 text-primary group-hover:bg-primary group-hover:text-white transition-all rounded-xl"
@@ -416,8 +452,12 @@ export function FiscalIntelligenceTab() {
                 >
                   Fechar
                 </Button>
-                <Button className="bg-primary text-white font-black uppercase text-[10px] rounded-xl px-6 gap-2">
-                  <Download className="size-3 text-accent" /> Exportar Relatório
+                <Button
+                  onClick={exportSelectedDocument}
+                  disabled={selectedDoc.companyId !== activeClientId}
+                  className="bg-primary text-white font-black uppercase text-[10px] rounded-xl px-6 gap-2"
+                >
+                  <Download className="size-3 text-accent" /> Exportar registro CSV
                 </Button>
               </div>
             </>

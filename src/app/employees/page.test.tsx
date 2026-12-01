@@ -12,13 +12,20 @@ const m = vi.hoisted(() => ({
   toast: vi.fn(),
   extract: vi.fn(),
   draft: null as unknown,
+  profile: { role: "ADMIN", companyId: null as string | null, tenantId: null as string | null },
 }));
 const db = {};
 vi.mock("@/firebase", () => ({
-  useUser: () => ({ user: m.user, role: "ADMIN", companyId: null, servedCompanies: [] }),
+  useUser: () => ({ user: m.user, ...m.profile, servedCompanies: [] }),
   useFirestore: () => db,
   useMemoFirebase: (f: () => unknown) => f(),
-  useCollection: () => ({ data: [], isLoading: false }),
+  useCollection: (path: unknown) => ({
+    data:
+      typeof path === "string" && path.endsWith("/employees")
+        ? rows.filter((row) => row.companyId === m.scope.activeClientId)
+        : [],
+    isLoading: false,
+  }),
 }));
 vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => m.scope }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
@@ -72,6 +79,7 @@ beforeEach(() => {
   v = ui();
   m.user = { uid: "a", getIdToken: vi.fn().mockResolvedValue("token-a") };
   m.scope = { activeClientId: "all", isGlobalStaff: true, isAuthorizedProvider: false };
+  m.profile = { role: "ADMIN", companyId: null, tenantId: null };
   m.fetch.mockReset().mockResolvedValue(res({ employees: rows, truncated: false }));
   m.update.mockReset().mockResolvedValue(undefined);
   m.toast.mockReset();
@@ -96,7 +104,93 @@ async function archive() {
     v.container.querySelector<HTMLButtonElement>('button[title="Arquivar Colaborador"]')!.click()
   );
 }
+async function openEmployee(name: string) {
+  const row = [...v.container.querySelectorAll<HTMLTableRowElement>("tbody tr")].find((item) =>
+    item.textContent?.includes(name)
+  );
+  expect(row).toBeDefined();
+  await act(async () => row!.click());
+}
 describe("employee directory", () => {
+  it("opens an administrative edit form for the selected employee", async () => {
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética B");
+    await v.click("Editar Cadastro");
+    expect(document.body.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Pessoa sintética B"
+    );
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it("explains when the original ASO is not linked instead of offering an inert action", async () => {
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    expect(v.button("Abrir ASO Atual").disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      "O ASO original não está vinculado a este cadastro"
+    );
+  });
+  it("updates only administrative fields on the selected company's record", async () => {
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética B");
+    await v.click("Editar Cadastro");
+    await v.input('input[name="name"]', "  Pessoa sintética revisada  ");
+    await v.input('input[name="jobTitle"]', "  Analista de testes  ");
+    await v.input('input[name="department"]', "  Unidade de teste  ");
+    await v.submit();
+    expect(m.update).toHaveBeenCalledWith("companies/b/employees/shared", {
+      name: "Pessoa sintética revisada",
+      "job_role.title": "Analista de testes",
+      jobTitle: "Analista de testes",
+      department: "Unidade de teste",
+      updatedAt: "server-time",
+    });
+    expect(m.toast).toHaveBeenCalledWith({ title: "Cadastro atualizado" });
+  });
+  it("validates an edit before writing and keeps the draft on failure for retry", async () => {
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    await v.click("Editar Cadastro");
+    await v.input('input[name="name"]', "   ");
+    await v.submit();
+    expect(m.update).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Informe nome com 3 a 180");
+    await v.input('input[name="name"]', "Pessoa sintética revisada");
+    m.update.mockRejectedValueOnce(Error("permission-denied"));
+    await v.submit();
+    expect(document.body.textContent).toContain("Não foi possível atualizar o cadastro");
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+      "Pessoa sintética revisada"
+    );
+    expect(m.toast).not.toHaveBeenCalled();
+    await v.submit();
+    expect(m.update).toHaveBeenCalledTimes(2);
+    expect(m.toast).toHaveBeenCalledWith({ title: "Cadastro atualizado" });
+  });
+  it("serializes edit submissions and ignores confirmation after the company changes", async () => {
+    const pending = deferred<void>();
+    m.update.mockReturnValueOnce(pending.promise);
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    await v.click("Editar Cadastro");
+    await v.submit();
+    await v.submit();
+    expect(m.update).toHaveBeenCalledTimes(1);
+    expect(m.toast).not.toHaveBeenCalled();
+    m.scope.activeClientId = "b";
+    await v.render(<Page />);
+    await act(async () => pending.resolve());
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+  it("limits editing to the authorized administrative role", async () => {
+    m.profile = { role: "HR", tenantId: "a", companyId: "a" };
+    m.scope = { activeClientId: "a", isGlobalStaff: false, isAuthorizedProvider: false };
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    expect(v.button("Editar Cadastro").disabled).toBe(true);
+    expect(document.body.textContent).toContain("acesso de consulta ao cadastro administrativo");
+    expect(m.update).not.toHaveBeenCalled();
+  });
   it("displays queried dates and hides archived rows", async () => {
     await v.render(<Page />);
     expect(v.container.textContent).toContain("Pessoa sintética A");

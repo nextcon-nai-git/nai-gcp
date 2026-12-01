@@ -339,6 +339,49 @@ describe("scheduling persistence and session boundaries", () => {
     await v.click("Simular Triagem");
     expect(v.container.textContent).toContain("Revisar triagem");
   });
+  it.each([
+    ["empresa", "input", "Outra empresa"],
+    ["colaborador", "input:nth-of-type(1)", "Outra pessoa"],
+    ["tipo de exame", "select", "periodico"],
+    ["observações", "textarea", "Conferir outro atendimento"],
+  ])("clears the simulated triage after editing %s", async (_field, selector, value) => {
+    await v.render(<Page />);
+    await v.click("Nova Solicitação de ASO");
+    await v.click("Simular Triagem");
+    expect(v.container.textContent).toContain("Revisar triagem");
+    const input = _field === "colaborador" ? v.container.querySelectorAll("input")[2] : null;
+    if (input) input.setAttribute("data-test-worker", "true");
+    await v.input(input ? "[data-test-worker]" : selector, value);
+    expect(v.container.textContent).not.toContain("Revisar triagem");
+    expect(v.button("Simular Triagem").disabled).toBe(false);
+    expect(m.create).not.toHaveBeenCalled();
+  });
+  it("discards an in-flight simulation after the form changes, even if values are restored", async () => {
+    await v.render(<Page />);
+    await v.click("Nova Solicitação de ASO");
+    await v.input("input", "Empresa inicial");
+    const pending = deferred<unknown>();
+    m.triage.mockReturnValueOnce(pending.promise);
+    await v.click("Simular Triagem");
+    await v.input("input", "Outra empresa");
+    await v.input("input", "Empresa inicial");
+    await act(async () => pending.resolve({ success: true, data: analysis }));
+    expect(v.container.textContent).not.toContain("Revisar triagem");
+    expect(v.button("Simular Triagem").disabled).toBe(false);
+    await v.click("Simular Triagem");
+    expect(v.container.textContent).toContain("Revisar triagem");
+  });
+  it("does not start an obsolete simulation after delayed authentication", async () => {
+    await v.render(<Page />);
+    await v.click("Nova Solicitação de ASO");
+    const token = deferred<string>();
+    m.user!.getIdToken.mockReturnValueOnce(token.promise);
+    await v.click("Simular Triagem");
+    await v.input("input", "Empresa alterada");
+    await act(async () => token.resolve("a-token"));
+    expect(m.triage).not.toHaveBeenCalled();
+    expect(v.button("Simular Triagem").disabled).toBe(false);
+  });
   it("blocks duplicate advances and retains request after failure", async () => {
     await v.render(<Page />);
     const p = deferred<unknown>();

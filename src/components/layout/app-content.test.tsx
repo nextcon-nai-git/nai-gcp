@@ -124,6 +124,26 @@ describe("application access gate", () => {
     expect(mounted).not.toHaveBeenCalled();
   });
 
+  it("keeps session recovery visible instead of redirecting away after authentication fails", async () => {
+    state.userError = new Error("session timed out");
+    expect(await renderProtectedChild()).not.toHaveBeenCalled();
+    expect(element.textContent).toContain("Não foi possível carregar seu acesso");
+    expect(element.textContent).toContain("Verificar novamente");
+    expect(state.replace).not.toHaveBeenCalled();
+  });
+
+  it("opens login after an explicit account switch even when sign-out emits no new auth callback", async () => {
+    state.userError = new Error("session timed out");
+    const mounted = await renderProtectedChild();
+    const switchAccount = [...element.querySelectorAll("button")].find(
+      (button) => button.textContent === "Entrar com outra conta"
+    );
+    await act(async () => switchAccount!.click());
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(state.replace).toHaveBeenCalledWith("/login");
+    expect(mounted).not.toHaveBeenCalled();
+  });
+
   it("renders a provisioned account and keeps the login page available", async () => {
     state.user = { uid: "alice" };
     state.role = "ENGINEER";

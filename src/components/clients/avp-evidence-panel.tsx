@@ -48,6 +48,7 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
   }, []);
   const owner = React.useRef(user?.uid);
   const refreshVersion = React.useRef(0);
+  const indexVersion = React.useRef(0);
   React.useLayoutEffect(() => {
     owner.current = user?.uid;
   }, [user?.uid]);
@@ -120,6 +121,10 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
     [kind, search, band, basis, above, attachmentFilter, reviewFilter]
   );
   async function readIndex(file?: File) {
+    const version = ++indexVersion.current;
+    setPending([]);
+    setComparisonId("");
+    setMessage(file ? "Lendo o índice de evidências..." : "");
     if (!file) return;
     try {
       if (file.size > 5000000) throw new Error("Índice excede 5 MB.");
@@ -127,7 +132,7 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
         .array(AvpEvidenceSchema)
         .max(3000)
         .parse(JSON.parse(await file.text()).records);
-      if (!active.current) return;
+      if (!active.current || indexVersion.current !== version) return;
       const selection = data.filter((r) => r.kind === kind);
       if (new Set(selection.map((r) => r.id)).size !== selection.length)
         throw new Error("Há IDs repetidos no índice.");
@@ -136,7 +141,7 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
         `${selection.length} evidências prontas para importar. Nenhum registro foi salvo ainda.`
       );
     } catch (e) {
-      if (!active.current) return;
+      if (!active.current || indexVersion.current !== version) return;
       setPending([]);
       setMessage(e instanceof Error ? e.message : "Índice inválido.");
     }

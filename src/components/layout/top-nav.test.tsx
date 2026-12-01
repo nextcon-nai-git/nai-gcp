@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   toggle: vi.fn(),
   toast: vi.fn(),
   directory: vi.fn(),
+  palette: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
   usePathname: () => m.path,
@@ -60,8 +61,10 @@ vi.mock("@/components/ui/sidebar", () => ({ useSidebar: () => ({ toggleSidebar: 
 vi.mock("@/components/feedback/platform-feedback", () => ({ PlatformFeedback: () => null }));
 vi.mock("./offline-sync-badge", () => ({ OfflineSyncBadge: () => null }));
 vi.mock("./global-command-palette", () => ({
-  GlobalCommandPalette: ({ open, onOpenChange }: any) =>
-    open ? <button onClick={() => onOpenChange(false)}>Fechar busca teste</button> : null,
+  GlobalCommandPalette: ({ open, onOpenChange, companies }: any) => {
+    m.palette(companies);
+    return open ? <button onClick={() => onOpenChange(false)}>Fechar busca teste</button> : null;
+  },
 }));
 vi.mock("@/components/ui/select", () => import("../../../tests/ui/native-select"));
 vi.mock("@/components/ui/dropdown-menu", () => ({
@@ -77,6 +80,8 @@ let v: ReturnType<typeof ui>;
 beforeEach(() => {
   v = ui();
   m.scope = "a";
+  m.user = { uid: "a", displayName: "Pessoa teste" };
+  m.authorized = ["a", "cassi_matriz", "grupo_avp", "unit / test"];
   m.all = false;
   m.global = false;
   m.path = "/financial";
@@ -91,6 +96,7 @@ beforeEach(() => {
     m.toggle,
     m.toast,
     m.directory,
+    m.palette,
   ])
     mock.mockReset();
   m.signOut.mockResolvedValue(undefined);
@@ -101,6 +107,25 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 describe("navigation tenant boundaries", () => {
+  it("provides only the active authorized directory to global search and replaces it on account changes", async () => {
+    await v.render(<TopNav />);
+    expect(m.palette).toHaveBeenLastCalledWith(
+      m.authorized.map((id) => ({ id, name: `Empresa ${id}` }))
+    );
+    m.user = { uid: "b", displayName: "Outro usuário sintético" };
+    m.authorized = ["tenant-b"];
+    await v.render(<TopNav />);
+    expect(m.palette).toHaveBeenLastCalledWith([{ id: "tenant-b", name: "Empresa tenant-b" }]);
+  });
+  it.each(["loading", "error"])(
+    "does not expose directory results in global search while %s",
+    async (mode) => {
+      m.loading = mode === "loading";
+      m.error = mode === "error" ? Error("failed") : null;
+      await v.render(<TopNav />);
+      expect(m.palette).toHaveBeenLastCalledWith([]);
+    }
+  );
   it("queries only the current authorized directory and omits inactive/global options", async () => {
     await v.render(<TopNav />);
     expect(m.directory).toHaveBeenCalledWith(expect.anything(), "a", false, m.authorized, true);

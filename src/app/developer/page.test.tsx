@@ -43,6 +43,18 @@ async function prepare() {
   await v.input('input[placeholder="Ex: Catraca Portaria Principal"]', "Equipamento teste");
 }
 describe("developer credentials interface", () => {
+  it("opens the API documentation from every integration specification shortcut", async () => {
+    await v.render(<Page />);
+    await act(async () =>
+      v
+        .button("Mapeamento de Terceiros")
+        .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    );
+    const specifications = [
+      ...v.container.querySelectorAll<HTMLAnchorElement>('a[href="/developer/docs"]'),
+    ].filter((link) => link.textContent?.includes("Ver Specs"));
+    expect(specifications).toHaveLength(3);
+  });
   it("reads only the configured client with authenticated headers", async () => {
     await v.render(<Page />);
     expect(m.fetch.mock.calls[0][0]).toBe("/api/v1/developer/keys?clientId=a");

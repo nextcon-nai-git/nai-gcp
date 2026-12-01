@@ -47,10 +47,28 @@ export function AppContent({ children }: { children: React.ReactNode }) {
 
   // Lógica de Redirecionamento Estrito
   React.useEffect(() => {
-    if (mounted && !isUserLoading && !user && !isLoginPage && !isInfoPage && !isClinicPortal) {
+    if (
+      mounted &&
+      !isUserLoading &&
+      !user &&
+      !userError &&
+      !isLoginPage &&
+      !isInfoPage &&
+      !isClinicPortal
+    ) {
       router.replace("/login");
     }
-  }, [user, isUserLoading, isLoginPage, pathname, router, mounted, isInfoPage, isClinicPortal]);
+  }, [
+    user,
+    userError,
+    isUserLoading,
+    isLoginPage,
+    pathname,
+    router,
+    mounted,
+    isInfoPage,
+    isClinicPortal,
+  ]);
 
   if (isClinicPortal) return <>{children}</>;
 
@@ -117,8 +135,13 @@ export function AppContent({ children }: { children: React.ReactNode }) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                void signOut(auth).catch(() => window.location.reload());
+              onClick={async () => {
+                try {
+                  await signOut(auth);
+                  router.replace("/login");
+                } catch {
+                  window.location.reload();
+                }
               }}
               className="rounded-xl border px-4 py-3 text-sm font-semibold"
             >
@@ -171,16 +194,19 @@ export function AppContent({ children }: { children: React.ReactNode }) {
 
   // 3. Renderiza a Shell da aplicação para usuários autenticados
   return (
-    <SidebarProvider>
+    <SidebarProvider data-print-root="">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[10000] focus:rounded-lg focus:bg-white focus:px-4 focus:py-3 focus:text-slate-900 focus:shadow-lg"
       >
         Ir para o conteúdo principal
       </a>
-      <div className="flex h-screen w-full bg-background overflow-hidden relative">
+      <div
+        data-print-shell=""
+        className="flex h-screen w-full bg-background overflow-hidden relative"
+      >
         <AppSidebar />
-        <SidebarInset className="flex flex-col h-full overflow-hidden">
+        <SidebarInset data-print-content="" className="flex flex-col h-full overflow-hidden">
           <TopNav />
           <main
             id="main-content"

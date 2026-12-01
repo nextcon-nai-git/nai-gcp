@@ -5,6 +5,10 @@ import {
   type EmployeeDraftValues,
 } from "@/components/employees/employee-create-dialog";
 import { getActionIdToken } from "@/lib/auth/action-token";
+import {
+  EmployeeEditDialog,
+  type EmployeeEditTarget,
+} from "@/components/employees/employee-edit-dialog";
 
 import * as React from "react";
 import {
@@ -135,7 +139,7 @@ function EmployeesList() {
   const { user, role, tenantId, companyId: userCompanyId, servedCompanies } = useUser();
   const db = useFirestore();
   const { toast } = useToast();
-  const { activeClientId, isGlobalStaff, isAuthorizedProvider } = useSgi();
+  const { activeClientId, isGlobalStaff, isAuthorizedProvider, canBrowseAllCompanies } = useSgi();
   const searchParams = useSearchParams();
   const queryFromUrl = searchParams.get("q") || "";
 
@@ -148,6 +152,7 @@ function EmployeesList() {
   const [openEmployeeKey, setOpenEmployeeKey] = React.useState<string | null>(null);
   const [isAttachmentBusy, setIsAttachmentBusy] = React.useState(false);
   const [selectedEmployee, setSelectedEmployee] = React.useState<any | null>(null);
+  const [editingEmployee, setEditingEmployee] = React.useState<EmployeeEditTarget | null>(null);
   const [optimisticDeletedIds, setOptimisticDeletedIds] = React.useState<string[]>([]);
 
   const [isAddExamOpen, setIsAddExamOpen] = React.useState(false);
@@ -220,6 +225,14 @@ function EmployeesList() {
 
   const examCompany = selectedEmployee?.companyId;
   const profileCompany = tenantId?.trim() ? tenantId : userCompanyId;
+  const canEditEmployee = (companyId: string) =>
+    !!user &&
+    !!companyId &&
+    !["all", "unauthorized"].includes(companyId) &&
+    (canBrowseAllCompanies ||
+      isGlobalStaff ||
+      (["SUPER_ADMIN", "ADMIN", "CLIENT_ADMIN"].includes(role || "") &&
+        profileCompany === companyId));
   const canAccessExams =
     !!examCompany &&
     (role === "SUPER_ADMIN" ||
@@ -402,6 +415,18 @@ function EmployeesList() {
           toast({ title: "Colaborador salvo" });
         }}
       />
+      {editingEmployee && (
+        <EmployeeEditDialog
+          employee={editingEmployee}
+          db={db}
+          canEdit={canEditEmployee(editingEmployee.companyId)}
+          onClose={() => setEditingEmployee(null)}
+          onSaved={() => {
+            setEmployeeReload((value) => value + 1);
+            toast({ title: "Cadastro atualizado" });
+          }}
+        />
+      )}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-3xl font-headline font-black text-primary tracking-tight uppercase leading-none">
@@ -479,6 +504,7 @@ function EmployeesList() {
                 filteredEmployees.map((emp) => {
                   const healthStatus = getHealthStatus(emp.nextAsoDate);
                   const StatusIcon = healthStatus.icon;
+                  const employeeCompany = activeClientId === "all" ? emp.companyId : activeClientId;
 
                   return (
                     <Sheet
@@ -724,18 +750,39 @@ function EmployeesList() {
                               </ScrollArea>
                             </Tabs>
 
-                            <SheetFooter className="p-10 bg-slate-50 border-t shrink-0">
+                            <SheetFooter className="p-10 bg-slate-50 border-t shrink-0 sm:flex-col gap-3">
                               <div className="flex gap-3 w-full">
                                 <Button
                                   variant="outline"
+                                  disabled={isAttachmentBusy || !canEditEmployee(employeeCompany)}
+                                  onClick={() => {
+                                    setOpenEmployeeKey(null);
+                                    setEditingEmployee({ ...emp, companyId: employeeCompany });
+                                  }}
                                   className="flex-1 h-14 rounded-2xl font-black uppercase text-[10px] border-primary text-primary"
                                 >
                                   Editar Cadastro
                                 </Button>
-                                <Button className="flex-1 h-14 bg-primary text-white font-black uppercase text-[10px] rounded-2xl shadow-xl gap-2">
+                                <Button
+                                  disabled
+                                  aria-describedby={`aso-unavailable-${emp.companyId}-${emp.id}`}
+                                  className="flex-1 h-14 bg-primary text-white font-black uppercase text-[10px] rounded-2xl shadow-xl gap-2"
+                                >
                                   <FileText className="size-4 text-accent" /> Abrir ASO Atual
                                 </Button>
                               </div>
+                              {!canEditEmployee(employeeCompany) && (
+                                <p className="text-xs text-muted-foreground">
+                                  Seu perfil tem acesso de consulta ao cadastro administrativo.
+                                </p>
+                              )}
+                              <p
+                                id={`aso-unavailable-${emp.companyId}-${emp.id}`}
+                                className="text-xs text-muted-foreground"
+                              >
+                                O ASO original não está vinculado a este cadastro. Solicite o
+                                documento ao responsável pelo atendimento.
+                              </p>
                             </SheetFooter>
                           </>
                         )}
@@ -926,7 +973,7 @@ function EmployeesList() {
 }
 
 export default function EmployeesPage() {
-  const { user } = useUser();
+  const { user, role, tenantId, companyId, servedCompanies } = useUser();
   const { activeClientId } = useSgi();
   if (!user) return null;
   return (
@@ -938,7 +985,16 @@ export default function EmployeesPage() {
       }
     >
       <div className="pb-20 animate-in fade-in duration-500">
-        <EmployeesList key={`${user.uid}:${activeClientId}`} />
+        <EmployeesList
+          key={JSON.stringify([
+            user.uid,
+            role,
+            tenantId,
+            companyId,
+            servedCompanies,
+            activeClientId,
+          ])}
+        />
       </div>
     </React.Suspense>
   );

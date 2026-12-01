@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useSgi } from "@/contexts/sgi-context";
 import { useUser } from "@/firebase";
 import { askSesmtAgentAction } from "@/actions/sesmt-agents-actions";
@@ -9,14 +9,8 @@ import { SESMT_AGENTS_CONFIG, AgentRole } from "@/ai/sesmt-agents-config";
 import type { SesmtAgentOutput } from "@/ai/flows/sesmt-agents-flow";
 import { getAllowedAgentsForUser } from "@/lib/agent-access-control";
 import {
-  ShieldAlert,
-  HardHat,
-  Stethoscope,
-  Activity,
-  HeartPulse,
   Brain,
   MessageSquare,
-  Sparkles,
   Users,
   CheckCircle2,
   AlertTriangle,
@@ -34,6 +28,21 @@ import {
 export default function AgentesIaPage() {
   const { activeClientId } = useSgi();
   const { user, role } = useUser();
+  if (!user) return <p>Entre no NAI para consultar os agentes do SESMT.</p>;
+  return <AgentsSession key={[user.uid, role, activeClientId].join("|")} />;
+}
+
+function AgentsSession() {
+  const { activeClientId } = useSgi();
+  const { user, role } = useUser();
+  const mounted = useRef(true);
+  const busy = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Access Control Calculation
   const permissionInfo = getAllowedAgentsForUser({
@@ -51,16 +60,13 @@ export default function AgentesIaPage() {
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<"individual" | "mesaredonda">("individual");
   const [activeOutput, setActiveOutput] = useState<SesmtAgentOutput | null>(null);
+  const [error, setError] = useState("");
 
   // Mesa redonda state
   const [roundTableOutputs, setRoundTableOutputs] = useState<Record<string, SesmtAgentOutput>>({});
-  const [roundTableLoading, setRoundTableRoundTableLoading] = useState(false);
-
-  useEffect(() => {
-    if (!allowedRoles.includes(selectedAgentRole)) {
-      setSelectedAgentRole(allowedRoles[0] || "engenheiro_seguranca");
-    }
-  }, [allowedRoles, selectedAgentRole]);
+  const [roundTableLoading, setRoundTableLoading] = useState(false);
+  const [roundTableErrors, setRoundTableErrors] = useState<Record<string, string>>({});
+  const isBusy = loading || roundTableLoading;
 
   const activeClientName =
     activeClientId && activeClientId !== "all" && activeClientId !== "unauthorized"
@@ -71,39 +77,44 @@ export default function AgentesIaPage() {
     const role = roleToAsk || selectedAgentRole;
     const query = queryOverride || promptInput;
 
-    if (!query.trim()) return;
+    if (!query.trim() || !user || busy.current) return;
 
     if (!allowedRoles.includes(role)) {
-      alert(
-        `Acesso não permitido. Seu perfil profssional (${userTitle}) possui acesso exclusivo ao seu agente especializado.`
-      );
+      setError(`Agente não autorizado para seu perfil profissional (${userTitle}).`);
       return;
     }
 
+    busy.current = true;
     setLoading(true);
+    setError("");
     setActiveOutput(null);
-
-    const res = await askSesmtAgentAction(
-      role,
-      query,
-      {
-        companyName:
-          activeClientName !== "Visão Global / Todas as Empresas" ? activeClientName : undefined,
-      },
-      await user!.getIdToken()
-    );
-
-    setLoading(false);
-    if (res.success && res.data) {
-      setActiveOutput(res.data);
-    } else {
-      alert(res.error || "Erro ao consultar o Agente.");
+    try {
+      const token = await user.getIdToken();
+      if (!mounted.current) return;
+      const res = await askSesmtAgentAction(
+        role,
+        query,
+        {
+          companyName:
+            activeClientName !== "Visão Global / Todas as Empresas" ? activeClientName : undefined,
+        },
+        token
+      );
+      if (!mounted.current) return;
+      if (res.success && res.data) setActiveOutput(res.data);
+      else setError(res.error || "Não foi possível consultar o agente. Tente novamente.");
+    } catch {
+      if (mounted.current) setError("Não foi possível consultar o agente. Tente novamente.");
+    } finally {
+      busy.current = false;
+      if (mounted.current) setLoading(false);
     }
   };
 
   const handleRunRoundTable = async (queryOverride?: string) => {
+    if (!user || busy.current) return;
     if (!isFullAccess) {
-      alert(
+      setError(
         "A Mesa Redonda com as 5 IAs simultâneas é restrita a Gestores e Engenheiros do SESMT."
       );
       return;
@@ -112,28 +123,51 @@ export default function AgentesIaPage() {
     const query = queryOverride || promptInput;
     if (!query.trim()) return;
 
-    setRoundTableRoundTableLoading(true);
+    busy.current = true;
+    setRoundTableLoading(true);
+    setError("");
+    setActiveOutput(null);
     setRoundTableOutputs({});
+    setRoundTableErrors({});
 
     const results: Record<string, SesmtAgentOutput> = {};
-
-    for (const r of allowedRoles) {
-      const res = await askSesmtAgentAction(
-        r,
-        query,
-        {
-          companyName:
-            activeClientName !== "Visão Global / Todas as Empresas" ? activeClientName : undefined,
-        },
-        await user!.getIdToken()
-      );
-      if (res.success && res.data) {
-        results[r] = res.data;
-        setRoundTableOutputs({ ...results });
+    const errors: Record<string, string> = {};
+    try {
+      const token = await user.getIdToken();
+      for (const r of allowedRoles) {
+        if (!mounted.current) return;
+        try {
+          const res = await askSesmtAgentAction(
+            r,
+            query,
+            {
+              companyName:
+                activeClientName !== "Visão Global / Todas as Empresas"
+                  ? activeClientName
+                  : undefined,
+            },
+            token
+          );
+          if (!mounted.current) return;
+          if (res.success && res.data) {
+            results[r] = res.data;
+            setRoundTableOutputs({ ...results });
+          } else {
+            errors[r] = res.error || "Não foi possível concluir a análise deste agente.";
+            setRoundTableErrors({ ...errors });
+          }
+        } catch {
+          if (!mounted.current) return;
+          errors[r] = "A conexão com este agente foi interrompida. Tente novamente.";
+          setRoundTableErrors({ ...errors });
+        }
       }
+    } catch {
+      if (mounted.current) setError("Não foi possível iniciar a Mesa Redonda. Tente novamente.");
+    } finally {
+      busy.current = false;
+      if (mounted.current) setRoundTableLoading(false);
     }
-
-    setRoundTableRoundTableLoading(false);
   };
 
   const quickPrompts = [
@@ -214,6 +248,7 @@ export default function AgentesIaPage() {
         {isFullAccess ? (
           <div className="flex items-center justify-between bg-slate-900/60 p-1.5 rounded-2xl border border-slate-800 max-w-md">
             <button
+              disabled={isBusy}
               onClick={() => setMode("individual")}
               className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${
                 mode === "individual"
@@ -225,6 +260,7 @@ export default function AgentesIaPage() {
               Consulta Individual
             </button>
             <button
+              disabled={isBusy}
               onClick={() => setMode("mesaredonda")}
               className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${
                 mode === "mesaredonda"
@@ -256,7 +292,7 @@ export default function AgentesIaPage() {
               <div
                 key={agent.role}
                 onClick={() => {
-                  if (isAllowed) {
+                  if (isAllowed && !busy.current) {
                     setSelectedAgentRole(agent.role);
                   }
                 }}
@@ -303,7 +339,10 @@ export default function AgentesIaPage() {
               {quickPrompts.map((item, idx) => (
                 <button
                   key={idx}
+                  disabled={isBusy}
                   onClick={() => {
+                    if (busy.current) return;
+                    setMode("individual");
                     setSelectedAgentRole(item.role);
                     setPromptInput(item.query);
                     handleAskIndividualAgent(item.role, item.query);
@@ -341,6 +380,7 @@ export default function AgentesIaPage() {
           <div className="relative flex items-center">
             <textarea
               value={promptInput}
+              disabled={isBusy}
               onChange={(e) => setPromptInput(e.target.value)}
               placeholder={`Digite sua dúvida ou parecer técnico para o ${SESMT_AGENTS_CONFIG[selectedAgentRole]?.title || "Especialista"}...`}
               rows={3}
@@ -348,11 +388,16 @@ export default function AgentesIaPage() {
             />
             <div className="absolute right-3 bottom-3 flex gap-2">
               <button
-                onClick={() => handleAskIndividualAgent()}
-                disabled={loading || !promptInput.trim()}
+                onClick={() =>
+                  mode === "mesaredonda" ? handleRunRoundTable() : handleAskIndividualAgent()
+                }
+                disabled={
+                  isBusy || !promptInput.trim() || !allowedRoles.includes(selectedAgentRole)
+                }
+                aria-busy={isBusy}
                 className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-all flex items-center gap-2 shadow-lg shadow-indigo-600/20"
               >
-                {loading ? (
+                {isBusy ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Analisando...
@@ -360,7 +405,7 @@ export default function AgentesIaPage() {
                 ) : (
                   <>
                     <Send className="w-4 h-4" />
-                    Consultar IA
+                    {mode === "mesaredonda" ? "Consultar Mesa Redonda" : "Consultar IA"}
                   </>
                 )}
               </button>
@@ -368,8 +413,14 @@ export default function AgentesIaPage() {
           </div>
         </div>
 
+        {error && (
+          <p role="alert" className="text-sm text-amber-300">
+            {error}
+          </p>
+        )}
+
         {/* Output Display - Individual Mode */}
-        {activeOutput && (
+        {activeOutput && mode === "individual" && (
           <div className="bg-slate-900/90 border border-indigo-500/30 rounded-2xl p-6 shadow-2xl space-y-6">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
@@ -465,7 +516,8 @@ export default function AgentesIaPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-6">
-              {Object.values(SESMT_AGENTS_CONFIG).map((agent) => {
+              {allowedRoles.map((agentRole) => {
+                const agent = SESMT_AGENTS_CONFIG[agentRole];
                 const out = roundTableOutputs[agent.role];
                 return (
                   <div
@@ -491,6 +543,10 @@ export default function AgentesIaPage() {
                           {out.analysis}
                         </p>
                       </div>
+                    ) : roundTableErrors[agent.role] ? (
+                      <p role="alert" className="text-xs text-amber-300">
+                        {roundTableErrors[agent.role]}
+                      </p>
                     ) : (
                       <div className="text-xs text-slate-500 italic py-4 text-center">
                         {roundTableLoading

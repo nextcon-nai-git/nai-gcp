@@ -4,9 +4,6 @@ import * as React from "react";
 import {
   HardHat,
   Building2,
-  Zap,
-  FileText,
-  Loader2,
   ShieldCheck,
   Target,
   Construction,
@@ -27,12 +24,8 @@ import {
   Wind,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useToast } from "@/hooks/use-toast";
-import { useUser, useFirestore } from "@/firebase";
-import { collection } from "firebase/firestore";
-import { addDocumentNonBlocking } from "@/firebase/non-blocking-updates";
+import { TemplateProposalActions } from "@/components/commercial/template-proposal-actions";
 import { cn } from "@/lib/utils";
 import {
   Table,
@@ -95,9 +88,6 @@ const ROI_BASE = {
 };
 
 export default function ConstructionProposalPage() {
-  const { toast } = useToast();
-  const db = useFirestore();
-  const [isSaving, setIsSaving] = React.useState(false);
   const [activeScenario, setActiveScenario] = React.useState<"standard" | "full" | "elite">(
     "standard"
   );
@@ -107,41 +97,8 @@ export default function ConstructionProposalPage() {
     current.prices.sst + current.prices.health + current.prices.specialized + current.prices.infra;
 
   const currentTax = ROI_BASE.payroll * ROI_BASE.rat * ROI_BASE.currentFap;
-  const targetTax =
-    ROI_BASE.payroll * ROI_BASE.rat * (activeScenario === "elite" ? 0.4 : ROI_BASE.targetFap);
+  const targetTax = ROI_BASE.payroll * ROI_BASE.rat * ROI_BASE.targetFap;
   const annualSaving = currentTax - targetTax;
-
-  const handleSendToClient = async () => {
-    if (!db) return;
-    setIsSaving(true);
-    try {
-      const proposalRef = collection(db, "companies", "leads", "tasks");
-      await addDocumentNonBlocking(proposalRef, {
-        title: `Proposta Técnica: ${current.label}`,
-        companyName: "Prospect Setor Construção",
-        type: "comercial",
-        status: "sent",
-        priority: "critical",
-        totalValue: totalMonthly,
-        createdAt: new Date().toISOString(),
-        metadata: {
-          project: "Unidade Operacional",
-          scenario: activeScenario,
-          roi_saving: annualSaving,
-        },
-        checklist: [
-          { id: "1", text: "Confirmar mobilização técnica", checked: false, mandatory: true },
-          { id: "2", text: "Validar escala com RH do cliente", checked: false, mandatory: true },
-        ],
-      });
-      toast({
-        title: "Proposta Enviada!",
-        description: `Plano ${current.label} protocolado no funil comercial.`,
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  };
 
   return (
     <div className="space-y-10 animate-in fade-in duration-700 pb-20">
@@ -161,26 +118,23 @@ export default function ConstructionProposalPage() {
             </div>
           </div>
         </div>
-        <div className="flex gap-3">
-          <Button
-            variant="outline"
-            className="border-primary text-primary font-black uppercase text-[10px] h-12 px-6 rounded-xl"
-          >
-            <FileText className="size-4 mr-2" /> PDF Executivo
-          </Button>
-          <Button
-            onClick={handleSendToClient}
-            disabled={isSaving}
-            className="gradient-nextcon text-white font-black uppercase text-[10px] h-12 px-8 rounded-xl shadow-2xl gap-2"
-          >
-            {isSaving ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <Zap className="size-4 text-accent" />
-            )}
-            Gerar Proposta
-          </Button>
-        </div>
+        <TemplateProposalActions
+          proposal={{
+            title: `Proposta Técnica: ${current.label}`,
+            priority: "critical",
+            totalValue: totalMonthly,
+            metadata: { scenario: activeScenario, roi_saving: annualSaving },
+            checklist: [
+              { id: "1", text: "Confirmar mobilização técnica", checked: false, mandatory: true },
+              {
+                id: "2",
+                text: "Validar escala com RH do cliente",
+                checked: false,
+                mandatory: true,
+              },
+            ],
+          }}
+        />
       </header>
 
       {/* Seletor de Plano */}
@@ -456,7 +410,7 @@ export default function ConstructionProposalPage() {
                   <div className="flex items-center gap-2 mt-2">
                     <TrendingDown className="size-3 text-emerald-400" />
                     <span className="text-[9px] font-bold uppercase text-white/60">
-                      {activeScenario === "elite" ? "FAP Estimado: 0.40" : "FAP Estimado: 0.50"}
+                      FAP Estimado: {ROI_BASE.targetFap.toFixed(2)}
                     </span>
                   </div>
                 </div>

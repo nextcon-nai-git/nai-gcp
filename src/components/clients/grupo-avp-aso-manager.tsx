@@ -495,6 +495,17 @@ export function GrupoAvpAsoManager({
               ? "Fonte conectada · atualização a cada 10 min"
               : "Conexão da fonte pendente"}
         </span>
+        {!available && asosList.length > 0 && (
+          <span className="text-amber-800 basis-full">
+            Fila armazenada nesta conta · {asosList.length} registro(s) aguardando validação da
+            fonte. Mapas e linhas podem estar desatualizados.
+          </span>
+        )}
+        {available && syncState.status !== "CONNECTED" && (
+          <span className="text-amber-800 basis-full">
+            Exibindo a última leitura confirmada; a atualização da fonte está indisponível.
+          </span>
+        )}
         {syncState.checkedAt && (
           <span>
             Última leitura:{" "}

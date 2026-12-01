@@ -6,6 +6,19 @@ import { Button } from "@/components/ui/button";
 import { fiscalStatusLabel, type FiscalPage, type InvoiceQuery } from "@/lib/financial/nfse";
 const card = "rounded-xl border border-slate-700 bg-slate-900 p-5";
 const field = "mt-2 block w-full rounded-lg border border-slate-600 bg-slate-950 p-3 text-white";
+async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let cancel = () => {};
+  const cancellation = new Promise<never>((_resolve, reject) => {
+    cancel = () => reject(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([task, cancellation]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
 export function FiscalWorkspace() {
   const { user } = useUser();
   const [result, setResult] = useState<FiscalPage | null>(null);
@@ -13,9 +26,11 @@ export function FiscalWorkspace() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const epoch = useRef(0),
-    running = useRef(false);
+    running = useRef(false),
+    controller = useRef<AbortController | null>(null);
   useEffect(() => {
     epoch.current++;
+    controller.current?.abort();
     running.current = false;
     setResult(null);
     setQuery(null);
@@ -23,25 +38,53 @@ export function FiscalWorkspace() {
     setBusy(false);
     return () => {
       epoch.current++;
+      controller.current?.abort();
     };
   }, [user]);
   async function load(q: InvoiceQuery) {
     if (!user || running.current) return;
     const current = epoch.current;
+    const abort = new AbortController();
+    controller.current = abort;
+    const timeout = setTimeout(
+      () => abort.abort(new Error("Tempo limite de consulta excedido. Tente novamente.")),
+      45000
+    );
     running.current = true;
     setBusy(true);
     setError("");
-    setResult(null);
+    // Pagination may fail after earlier pages were successfully retrieved. Keep
+    // that confirmed page and its query together so it can be retried or revisited.
+    // A different period or environment must never display the preceding query.
+    if (
+      !query ||
+      query.provider !== q.provider ||
+      query.start !== q.start ||
+      query.end !== q.end ||
+      query.environment !== q.environment
+    ) {
+      setResult(null);
+      setQuery(null);
+    }
     try {
-      const token = await user.getIdToken();
+      const token = await abortable(user.getIdToken(), abort.signal);
       if (current !== epoch.current) return;
-      const response = await fetch("/api/financial/nfse", {
-        method: "POST",
-        cache: "no-store",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(q),
-      });
-      const data = await response.json();
+      const response = await abortable(
+        fetch("/api/financial/nfse", {
+          method: "POST",
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify(q),
+          signal: abort.signal,
+        }),
+        abort.signal
+      );
+      if (current !== epoch.current) return;
+      if (response.status === 401 || response.status === 403) {
+        setResult(null);
+        setQuery(null);
+      }
+      const data = await abortable(response.json(), abort.signal);
       if (current !== epoch.current) return;
       if (!response.ok) throw new Error(data.error || "Consulta indisponível.");
       setResult(data);
@@ -50,8 +93,10 @@ export function FiscalWorkspace() {
       if (current === epoch.current)
         setError(e instanceof Error ? e.message : "Consulta indisponível.");
     } finally {
+      clearTimeout(timeout);
       if (current === epoch.current) {
         running.current = false;
+        controller.current = null;
         setBusy(false);
       }
     }
@@ -137,6 +182,17 @@ export function FiscalWorkspace() {
           <Button type="submit" disabled={!user || busy}>
             {busy ? "Consultando…" : "Consultar notas"}
           </Button>
+          {busy && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                controller.current?.abort(new Error("Consulta interrompida. Tente novamente."))
+              }
+            >
+              Interromper consulta
+            </Button>
+          )}
         </form>
         <p className="mt-3 text-sm text-slate-400">
           Até 12 meses por consulta. Esta operação não emite notas nem cria cobranças.
@@ -151,6 +207,11 @@ export function FiscalWorkspace() {
       {result && query && (
         <section className={card} aria-label="Resultado da consulta">
           <h2 className="text-xl font-semibold">{result.company}</h2>
+          {error && (
+            <p role="status" className="mt-2 text-sm text-amber-300">
+              Exibindo a última página consultada com sucesso. A atualização não foi concluída.
+            </p>
+          )}
           <p className="mt-2 text-sm">
             CNPJ {result.cnpj} · {result.environment === "P" ? "Produção" : "Homologação"} ·{" "}
             {query.start.split("-").reverse().join("/")} a{" "}

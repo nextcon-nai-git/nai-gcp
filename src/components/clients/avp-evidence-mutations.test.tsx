@@ -88,6 +88,55 @@ describe("AVP evidence import and session boundaries", () => {
     expect(JSON.parse(m.fetch.mock.calls[1][1].body)).toEqual({ records: [payment] });
     expect(v.container.textContent).toContain("Importação confirmada: 1 salvos");
   });
+  it("removes the previous preview as soon as another index is selected", async () => {
+    await render();
+    await files(0, [indexFile([payment])]);
+    const pending = deferred<string>();
+    const replacement = indexFile([]);
+    Object.defineProperty(replacement, "text", { value: () => pending.promise });
+    await files(0, [replacement]);
+    expect(v.container.textContent).not.toContain("Clínica sintética");
+    expect(v.container.textContent).not.toContain("Salvar 1 evidências");
+    expect(m.fetch).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve(JSON.stringify({ records: [] })));
+  });
+  it("imports only the latest selected index when an older read finishes last", async () => {
+    await render();
+    const pending = deferred<string>();
+    const older = indexFile([payment]);
+    Object.defineProperty(older, "text", { value: () => pending.promise });
+    await files(0, [older]);
+    const latest = { ...payment, id: "f".repeat(64), clinic: "Clínica mais recente" };
+    await files(0, [indexFile([latest])]);
+    await act(async () => pending.resolve(JSON.stringify({ records: [payment] })));
+    expect(v.container.textContent).toContain("Clínica mais recente");
+    expect(v.container.textContent).not.toContain("Clínica sintética");
+    m.fetch
+      .mockResolvedValueOnce(json({ added: 1, unchanged: 0 }))
+      .mockResolvedValueOnce(json({ records: [latest] }));
+    await v.click("Salvar 1 evidências");
+    expect(JSON.parse(m.fetch.mock.calls[1][1].body)).toEqual({ records: [latest] });
+  });
+  it("ignores an older invalid index after a newer valid selection", async () => {
+    await render();
+    const pending = deferred<string>();
+    const older = indexFile([]);
+    Object.defineProperty(older, "text", { value: () => pending.promise });
+    await files(0, [older]);
+    await files(0, [indexFile([payment])]);
+    await act(async () => pending.reject(new Error("Leitura antiga falhou")));
+    expect(v.container.textContent).toContain("Clínica sintética");
+    expect(v.container.textContent).not.toContain("Leitura antiga falhou");
+    expect(v.button("Salvar 1 evidências")).toBeDefined();
+  });
+  it("clears the preview when the selected index is removed", async () => {
+    await render();
+    await files(0, [indexFile([payment])]);
+    await files(0, []);
+    expect(v.container.textContent).not.toContain("Salvar 1 evidências");
+    expect(v.container.textContent).not.toContain("Clínica sintética");
+    expect(m.fetch).toHaveBeenCalledOnce();
+  });
   it("preserves a confirmed write even when readback fails", async () => {
     await render();
     await files(0, [indexFile([payment])]);

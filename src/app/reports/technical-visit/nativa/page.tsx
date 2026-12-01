@@ -67,8 +67,12 @@ export default function NativaTechnicalVisitReport() {
           >
             <Printer className="size-4" /> Imprimir
           </Button>
-          <Button className="gradient-nextcon text-white h-10 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-xl gap-2">
-            <Download className="size-4" /> Exportar PDF
+          <Button
+            className="gradient-nextcon text-white h-10 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-xl gap-2"
+            onClick={() => window.print()}
+            title="Na janela de impressão, escolha Salvar como PDF."
+          >
+            <Download className="size-4" /> Salvar como PDF
           </Button>
         </div>
       </div>

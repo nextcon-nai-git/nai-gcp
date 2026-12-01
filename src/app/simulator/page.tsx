@@ -55,8 +55,9 @@ export default function FapRatSimulator() {
         </div>
         <div className="flex gap-2">
           <Button
+            onClick={() => window.print()}
             variant="outline"
-            className="h-12 px-6 rounded-2xl border-primary text-primary font-black uppercase text-[10px] gap-2 shadow-xs btn-hover-effect"
+            className="h-12 px-6 rounded-2xl border-primary text-primary font-black uppercase text-[10px] gap-2 shadow-xs btn-hover-effect print:hidden"
           >
             <FileWarning className="size-4" /> Relatório FAP
           </Button>
@@ -200,7 +201,9 @@ export default function FapRatSimulator() {
                   <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
                     <div
                       className="h-full bg-emerald-500"
-                      style={{ width: `${(bestCaseCost / annualCost) * 100}%` }}
+                      style={{
+                        width: `${annualCost > 0 ? (bestCaseCost / annualCost) * 100 : 0}%`,
+                      }}
                     />
                   </div>
                 </div>
@@ -217,8 +220,11 @@ export default function FapRatSimulator() {
                   pagamento."
                 </p>
               </div>
-              <Button className="w-full h-18 bg-accent text-primary font-black uppercase text-xs tracking-widest rounded-2xl shadow-2xl hover:scale-[1.02] active:scale-95 transition-all">
-                Gerar Dossiê Financeiro (PDF)
+              <Button
+                onClick={() => window.print()}
+                className="w-full h-18 bg-accent text-primary font-black uppercase text-xs tracking-widest rounded-2xl shadow-2xl hover:scale-[1.02] active:scale-95 transition-all print:hidden"
+              >
+                Gerar Dossiê Financeiro (Imprimir / Salvar PDF)
               </Button>
             </div>
           </Card>

@@ -34,6 +34,7 @@ beforeEach(() => {
 afterEach(async () => {
   await v.cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 async function query() {
   await v.input('[name="start"]', "2026-10-01");
@@ -122,4 +123,72 @@ describe("read-only fiscal consultation", () => {
     expect(v.container.textContent).toContain("Conexão falhou");
     expect(v.button("Consultar notas").disabled).toBe(false);
   });
+  it("keeps the last confirmed page available when the next page fails", async () => {
+    await v.render(<FiscalWorkspace />);
+    await query();
+    m.fetch.mockResolvedValueOnce(response({ error: "Omie indisponível" }, false));
+    await v.click("Próxima");
+    expect(v.container.textContent).toContain("Omie indisponível");
+    expect(v.container.textContent).toContain("NF-10");
+    expect(v.container.textContent).toContain("Página 1 de 2");
+    expect(v.button("Próxima").disabled).toBe(false);
+    m.fetch.mockResolvedValueOnce(response({ ...result, page: 2 }));
+    await v.click("Próxima");
+    expect(JSON.parse(m.fetch.mock.lastCall![1].body).page).toBe(2);
+    expect(v.container.textContent).toContain("Página 2 de 2");
+  });
+  it("does not keep invoices from a previous period when a new query fails", async () => {
+    await v.render(<FiscalWorkspace />);
+    await query();
+    await v.input('[name="start"]', "2026-11-01");
+    await v.input('[name="end"]', "2026-11-30");
+    m.fetch.mockResolvedValueOnce(response({ error: "Omie indisponível" }, false));
+    await v.submit();
+    expect(v.container.textContent).not.toContain("NF-10");
+    expect(v.container.textContent).toContain("Omie indisponível");
+  });
+  it("releases a stalled token request at the time limit and ignores its late token", async () => {
+    vi.useFakeTimers();
+    await v.render(<FiscalWorkspace />);
+    const token = deferred<string>();
+    m.user.getIdToken.mockReturnValueOnce(token.promise);
+    await query();
+    expect(v.button("Consultando…").disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(45000));
+    expect(v.button("Consultar notas").disabled).toBe(false);
+    expect(v.container.textContent).toContain("Tempo limite");
+    await act(async () => token.resolve("late-token"));
+    expect(m.fetch).not.toHaveBeenCalled();
+    await query();
+    expect(v.container.textContent).toContain("NF-10");
+  });
+  it("interrupts a stalled page request without discarding confirmed invoices", async () => {
+    await v.render(<FiscalWorkspace />);
+    await query();
+    const pending = deferred<unknown>();
+    m.fetch.mockReturnValueOnce(pending.promise);
+    await v.click("Próxima");
+    const signal = m.fetch.mock.lastCall![1].signal as AbortSignal;
+    await v.click("Interromper consulta");
+    expect(signal.aborted).toBe(true);
+    expect(v.container.textContent).toContain("Consulta interrompida");
+    expect(v.container.textContent).toContain("Página 1 de 2");
+    expect(v.button("Consultar notas").disabled).toBe(false);
+    await act(async () => pending.resolve(response({ ...result, page: 2 })));
+    expect(v.container.textContent).toContain("Página 1 de 2");
+  });
+  it.each([401, 403])(
+    "clears confirmed invoices if authorization is refused with %s",
+    async (status) => {
+      await v.render(<FiscalWorkspace />);
+      await query();
+      m.fetch.mockResolvedValueOnce({
+        ...response({ error: "Acesso não autorizado" }, false),
+        status,
+      });
+      await v.click("Próxima");
+      expect(v.container.textContent).not.toContain("NF-10");
+      expect(v.container.textContent).toContain("Acesso não autorizado");
+    }
+  );
 });

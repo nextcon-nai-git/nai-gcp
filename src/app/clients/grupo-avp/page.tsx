@@ -40,6 +40,15 @@ export default function GrupoAvpClientHubPage() {
   const canSeeEvidence = !!session.user && canAccessAvpEvidence(session);
   const { toast } = useToast();
   const [copiedChannel, setCopiedChannel] = React.useState<string | null>(null);
+  const copyAttempt = React.useRef(0);
+  const copyTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  React.useEffect(
+    () => () => {
+      copyAttempt.current++;
+      clearTimeout(copyTimer.current);
+    },
+    []
+  );
 
   const [asoView, setAsoView] = React.useState("fila");
   const currentView = canSeeEvidence ? asoView : "fila";
@@ -53,14 +62,29 @@ export default function GrupoAvpClientHubPage() {
     concluidos: 0,
   }));
 
-  const handleCopy = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedChannel(label);
-    toast({
-      title: "Copiado com Sucesso!",
-      description: `${label} copiado para a área de transferência.`,
-    });
-    setTimeout(() => setCopiedChannel(null), 2500);
+  const handleCopy = async (text: string, label: string) => {
+    const attempt = ++copyAttempt.current;
+    clearTimeout(copyTimer.current);
+    setCopiedChannel(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (attempt !== copyAttempt.current) return;
+      setCopiedChannel(label);
+      toast({
+        title: "Copiado com Sucesso!",
+        description: `${label} copiado para a área de transferência.`,
+      });
+      copyTimer.current = setTimeout(() => {
+        if (attempt === copyAttempt.current) setCopiedChannel(null);
+      }, 2500);
+    } catch {
+      if (attempt === copyAttempt.current)
+        toast({
+          variant: "destructive",
+          title: "Não foi possível copiar",
+          description: "Tente novamente ou selecione o contato e copie manualmente.",
+        });
+    }
   };
 
   return (
@@ -320,6 +344,7 @@ export default function GrupoAvpClientHubPage() {
                   </Button>
                   <Button
                     variant="outline"
+                    aria-label="Copiar WhatsApp"
                     onClick={() => handleCopy("(41) 98716-8938", "WhatsApp")}
                     className="rounded-xl border-emerald-200 text-emerald-800 h-10 px-3"
                   >
@@ -364,6 +389,7 @@ export default function GrupoAvpClientHubPage() {
                   </Button>
                   <Button
                     variant="outline"
+                    aria-label="Copiar e-mail"
                     onClick={() => handleCopy("atendimento.grupavp@nextconsaude.com.br", "E-mail")}
                     className="rounded-xl border-blue-200 text-blue-800 h-10 px-3"
                   >

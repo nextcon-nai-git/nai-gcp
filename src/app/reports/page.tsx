@@ -43,17 +43,22 @@ import { cn } from "@/lib/utils";
 import { classifyDocument } from "@/ai/flows/document-classifier-flow";
 import { type ReportAnalysisOutput } from "@/ai/flows/report-analysis-flow";
 import { STORAGE_PATHS } from "@/lib/storage-paths";
+import { reportAttachmentPath } from "@/lib/report-attachment-path";
 import { useSgi } from "@/contexts/sgi-context";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import Link from "next/link";
 
 export default function ReportsCenter() {
-  const { user } = useUser();
+  const { user, role, tenantId, companyId, servedCompanies } = useUser();
   const { activeClientId } = useSgi();
   if (!user) return <p>Entre no NAI para consultar documentos.</p>;
   if (!activeClientId || activeClientId === "unauthorized" || activeClientId === "all")
     return <p>Selecione uma empresa autorizada.</p>;
-  return <ReportsSession key={`${user.uid}:${activeClientId}`} />;
+  return (
+    <ReportsSession
+      key={JSON.stringify([user.uid, role, tenantId, companyId, servedCompanies, activeClientId])}
+    />
+  );
 }
 function ReportsSession() {
   const mounted = React.useRef(true);
@@ -74,6 +79,8 @@ function ReportsSession() {
   const [isUploadOpen, setIsUploadOpen] = React.useState(false);
   const [isUploading, setIsUploading] = React.useState(false);
   const [selectedAnalysis, setSelectedAnalysis] = React.useState<ReportAnalysisOutput | null>(null);
+  const [downloading, setDownloading] = React.useState<string | null>(null);
+  const downloadBusy = React.useRef(false);
 
   const reportsQuery = useMemoFirebase(() => {
     if (!db) return null;
@@ -101,19 +108,33 @@ function ReportsSession() {
   }, [reports, activeClientId]);
 
   const downloadProtocol = async (path: string, name: string) => {
-    if (!storage || !path.startsWith("clientes/" + activeClientId + "/")) return;
+    if (
+      !storage ||
+      downloadBusy.current ||
+      !reportAttachmentPath(
+        { storagePath: path },
+        activeClientId,
+        storage.app.options.storageBucket || ""
+      )
+    )
+      return;
+    downloadBusy.current = true;
+    setDownloading(path);
     try {
       const blob = await getBlob(ref(storage, path), 10 * 1024 * 1024);
       if (!mounted.current) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = name + ".pdf";
+      link.download = /\.pdf$/i.test(name) ? name : name + ".pdf";
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch {
       if (mounted.current)
         toast({ variant: "destructive", title: "Não foi possível baixar o protocolo." });
+    } finally {
+      downloadBusy.current = false;
+      if (mounted.current) setDownloading(null);
     }
   };
 
@@ -200,6 +221,7 @@ function ReportsSession() {
         name: classifiedResult.file.name,
         type: classifiedResult.docType,
         url,
+        storagePath: path,
         companyId: activeClientId,
         statusIA: "Classificado",
         progresso: 100,
@@ -366,75 +388,92 @@ function ReportsSession() {
             <Loader2 className="animate-spin mx-auto opacity-20" />
           </div>
         ) : (
-          filteredReports.map((report) => (
-            <Card
-              key={report.id}
-              className="border border-slate-100 rounded-4xl hover:shadow-xl transition-all group overflow-hidden bg-white flex flex-col text-left"
-            >
-              <CardHeader className="p-6 bg-slate-50/50">
-                <div className="flex justify-between items-start">
-                  <Badge
-                    className={cn(
-                      "border-none text-[8px] font-black uppercase px-2 h-5",
-                      report.statusIA === "Concluído"
-                        ? "bg-emerald-100 text-emerald-700"
-                        : "bg-blue-100 text-blue-700 animate-pulse"
-                    )}
-                  >
-                    {report.reviewStatus === "pending"
-                      ? "Revisão pendente"
-                      : report.statusIA || "Sem análise"}
-                  </Badge>
-                  <Badge
-                    variant="outline"
-                    className="h-5 text-[7px] border-blue-200 text-blue-600 bg-white uppercase"
-                  >
-                    {report.type?.toUpperCase()}
-                  </Badge>
-                </div>
-                <h4 className="text-xs font-black text-primary uppercase mt-4 truncate">
-                  {report.name}
-                </h4>
-                {report.statusIA === "Aguardando IA" && (
-                  <div className="mt-4 space-y-2">
-                    <div className="flex justify-between text-[8px] font-black uppercase text-slate-400">
-                      <span>Processamento Neural</span>
-                      <span>{report.progresso || 0}%</span>
-                    </div>
-                    <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-blue-500 animate-pulse"
-                        style={{ width: `${report.progresso || 10}%` }}
-                      />
-                    </div>
+          filteredReports.map((report) => {
+            const storagePath = reportAttachmentPath(
+              report,
+              activeClientId,
+              storage?.app.options.storageBucket || ""
+            );
+            const hasAnalysis =
+              report.statusIA === "Concluído" &&
+              report.aiAnalysis &&
+              typeof report.aiAnalysis === "object" &&
+              !Array.isArray(report.aiAnalysis);
+            return (
+              <Card
+                key={report.id}
+                className="border border-slate-100 rounded-4xl hover:shadow-xl transition-all group overflow-hidden bg-white flex flex-col text-left"
+              >
+                <CardHeader className="p-6 bg-slate-50/50">
+                  <div className="flex justify-between items-start">
+                    <Badge
+                      className={cn(
+                        "border-none text-[8px] font-black uppercase px-2 h-5",
+                        report.statusIA === "Concluído"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-blue-100 text-blue-700 animate-pulse"
+                      )}
+                    >
+                      {report.reviewStatus === "pending"
+                        ? "Revisão pendente"
+                        : report.statusIA || "Sem análise"}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className="h-5 text-[7px] border-blue-200 text-blue-600 bg-white uppercase"
+                    >
+                      {report.type?.toUpperCase()}
+                    </Badge>
                   </div>
-                )}
-              </CardHeader>
-              <CardContent className="p-6 space-y-4 flex-1 flex flex-col justify-between">
-                {report.auditData && report.storagePath && (
+                  <h4 className="text-xs font-black text-primary uppercase mt-4 truncate">
+                    {report.name}
+                  </h4>
+                  {report.statusIA === "Aguardando IA" && (
+                    <div className="mt-4 space-y-2">
+                      <div className="flex justify-between text-[8px] font-black uppercase text-slate-400">
+                        <span>Processamento Neural</span>
+                        <span>{report.progresso || 0}%</span>
+                      </div>
+                      <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-500 animate-pulse"
+                          style={{ width: `${report.progresso || 10}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </CardHeader>
+                <CardContent className="p-6 space-y-4 flex-1 flex flex-col justify-between">
+                  {storagePath && (
+                    <Button
+                      variant="outline"
+                      disabled={downloading !== null}
+                      onClick={() => downloadProtocol(storagePath, report.name || "documento.pdf")}
+                    >
+                      {downloading === storagePath
+                        ? "Baixando documento..."
+                        : report.auditData
+                          ? "Baixar protocolo em PDF"
+                          : "Baixar documento original"}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
-                    onClick={() => downloadProtocol(report.storagePath, report.name)}
+                    className="w-full h-11 rounded-xl text-[9px] font-black uppercase gap-2 border-primary/10"
+                    disabled={!hasAnalysis}
+                    onClick={() => setSelectedAnalysis(report.aiAnalysis)}
                   >
-                    Baixar protocolo em PDF
+                    {hasAnalysis ? (
+                      <ShieldCheck size={14} className="text-emerald-500" />
+                    ) : (
+                      <Clock size={14} />
+                    )}
+                    {hasAnalysis ? "Ver Parecer IA" : "Sem parecer IA"}
                   </Button>
-                )}
-                <Button
-                  variant="outline"
-                  className="w-full h-11 rounded-xl text-[9px] font-black uppercase gap-2 border-primary/10"
-                  disabled={report.statusIA !== "Concluído"}
-                  onClick={() => setSelectedAnalysis(report.aiAnalysis)}
-                >
-                  {report.statusIA === "Concluído" ? (
-                    <ShieldCheck size={14} className="text-emerald-500" />
-                  ) : (
-                    <Clock size={14} />
-                  )}
-                  {report.statusIA === "Concluído" ? "Ver Parecer IA" : "Sem parecer IA"}
-                </Button>
-              </CardContent>
-            </Card>
-          ))
+                </CardContent>
+              </Card>
+            );
+          })
         )}
         {(!reports || reports.length === 0) && !loadingReports && !reportsError && (
           <div className="col-span-full py-32 text-center opacity-20 flex flex-col items-center gap-4">
