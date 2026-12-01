@@ -62,6 +62,47 @@ async function changeSession(change: (typeof changes)[number]) {
 }
 
 describe("AVP queue requests stay in the initiating session", () => {
+  it("does not hydrate a previous access scope after unmount and same-user portfolio revocation", async () => {
+    await view.render(<Probe />);
+    expect(queue.asosList[0].id).toBe(source.id);
+    await view.render(null);
+    m.servedCompanies = [];
+    const freshRead = deferred<Response>();
+    m.fetch.mockReturnValueOnce(freshRead.promise);
+    await view.render(<Probe />);
+    expect(queue.asosList).toEqual([]);
+    expect(view.container.textContent).not.toContain(source.colaborador);
+    expect(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")).toBeNull();
+    await act(async () =>
+      freshRead.resolve(new Response(JSON.stringify({ error: "Acesso revogado" }), { status: 403 }))
+    );
+  });
+
+  it("hydrates a validated cache only when its complete access scope still matches", async () => {
+    await view.render(<Probe />);
+    await view.render(null);
+    const refresh = deferred<Response>();
+    m.fetch.mockReturnValueOnce(refresh.promise);
+    await view.render(<Probe />);
+    expect(queue.asosList[0].id).toBe(source.id);
+    expect(queue.syncState.checkedAt).toBeNull();
+    await act(async () =>
+      refresh.resolve(response({ status: "READY", revision: "fresh", items: [source] }))
+    );
+  });
+
+  it("discards legacy cache arrays while server validation is pending", async () => {
+    localStorage.setItem("nai_grupo_avp_asos_cache:account-a", JSON.stringify([source]));
+    const refresh = deferred<Response>();
+    m.fetch.mockReturnValueOnce(refresh.promise);
+    await view.render(<Probe />);
+    expect(queue.asosList).toEqual([]);
+    expect(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")).toBeNull();
+    await act(async () =>
+      refresh.resolve(response({ status: "READY", revision: "fresh", items: [source] }))
+    );
+  });
+
   it.each(["portfolio", "role", "tenant", "loading", "error"])(
     "clears cached rows and blocks pending PATCH after same-user %s changes",
     async (change) => {

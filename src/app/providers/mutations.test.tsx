@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   enrich: vi.fn(),
   parse: vi.fn(),
   fetch: vi.fn(),
+  copy: vi.fn(),
 }));
 vi.mock("@/firebase", () => ({
   useUser: () => ({
@@ -117,6 +118,11 @@ beforeEach(() => {
     )
   );
   vi.stubGlobal("fetch", m.fetch);
+  m.copy.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: m.copy },
+  });
   vi.stubGlobal(
     "FileReader",
     class {
@@ -134,6 +140,7 @@ afterEach(async () => {
   await v.cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 async function form(name = "Profissional sintético") {
   await v.render(<Page />);
@@ -155,6 +162,79 @@ const provider = () => ({
   servedCompanies: ["a"],
 });
 describe("provider operator writes", () => {
+  it.each(["pix", "boleto"])(
+    "waits for %s copying and reports a clipboard failure without success",
+    async (kind) => {
+      m.providers = [
+        {
+          ...provider(),
+          nfseData: {
+            numeroNfse: "synthetic",
+            servico: { valorServicos: 10, valorLiquido: 10 },
+            pagamento: { chavePix: "pix@example.test" },
+          },
+          boletoData: { valorDocumento: 0, linhaDigitavel: "synthetic-barcode" },
+        },
+      ];
+      const pending = deferred<void>();
+      m.copy.mockReturnValueOnce(pending.promise);
+      await v.render(<Page />);
+      await v.click(kind === "pix" ? "NFS-e nº synthetic" : "Boleto Sicredi");
+      const copy = v.button(kind === "pix" ? "Copiar Pix" : "Copiar Código");
+      await act(async () => {
+        copy.click();
+        copy.click();
+      });
+      expect(m.copy).toHaveBeenCalledOnce();
+      expect(m.toast).not.toHaveBeenCalled();
+      expect(document.body.textContent).not.toContain("Copiado!");
+      await act(async () => pending.reject(Error("clipboard blocked")));
+      expect(m.toast).toHaveBeenLastCalledWith(
+        expect.objectContaining({ variant: "destructive", title: "Não foi possível copiar" })
+      );
+      await v.click(kind === "pix" ? "Copiar Pix" : "Copiar Código");
+      expect(m.copy).toHaveBeenLastCalledWith(
+        kind === "pix" ? "pix@example.test" : "synthetic-barcode"
+      );
+      expect(document.body.textContent).toContain("Copiado!");
+    }
+  );
+  it.each([undefined, null, "", 0, "0", 12.34])(
+    "shows the documented boleto value %s without an invented fallback",
+    async (value) => {
+      m.providers = [
+        {
+          ...provider(),
+          boletoData: { valorDocumento: value, linhaDigitavel: "synthetic-barcode" },
+        },
+      ];
+      await v.render(<Page />);
+      const expected =
+        value === undefined || value === null || value === ""
+          ? "Valor não informado"
+          : Number(value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+      expect(v.button("Boleto Sicredi").textContent).toContain(expected);
+      await v.click("Boleto Sicredi");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(expected);
+      expect(document.body.textContent).not.toContain("690");
+    }
+  );
+  it("discards a completed copy after its boleto dialog closes", async () => {
+    m.providers = [
+      { ...provider(), boletoData: { valorDocumento: 0, linhaDigitavel: "synthetic-barcode" } },
+    ];
+    const pending = deferred<void>();
+    m.copy.mockReturnValueOnce(pending.promise);
+    await v.render(<Page />);
+    await v.click("Boleto Sicredi");
+    await v.click("Copiar Código");
+    await v.click("Close");
+    await act(async () => pending.resolve());
+    expect(m.toast).not.toHaveBeenCalled();
+    await v.click("Boleto Sicredi");
+    expect(v.button("Copiar Código").disabled).toBe(false);
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Copiado!");
+  });
   it("creates an inactive draft without claiming identity verification or access provisioning", async () => {
     await form();
     await v.submit();

@@ -40,16 +40,21 @@ const stringFields: (keyof GrupoAvpAso)[] = [
   "enderecoClinica",
 ];
 
-function readQueue(userId: string | null): GrupoAvpAso[] {
+function readQueue(userId: string | null, scope: string): GrupoAvpAso[] {
   if (!userId) return GRUPO_AVP_ASO_LIST;
   try {
     const parsed: unknown = JSON.parse(
       localStorage.getItem("nai_grupo_avp_asos_cache:" + userId) || "[]"
     );
     if (
-      Array.isArray(parsed) &&
-      parsed.length <= 10_000 &&
-      parsed.every(
+      parsed &&
+      typeof parsed === "object" &&
+      "scope" in parsed &&
+      parsed.scope === scope &&
+      "items" in parsed &&
+      Array.isArray(parsed.items) &&
+      parsed.items.length <= 10_000 &&
+      parsed.items.every(
         (item) =>
           item &&
           stringFields.every((field) => typeof item[field] === "string") &&
@@ -57,9 +62,14 @@ function readQueue(userId: string | null): GrupoAvpAso[] {
           Number.isFinite(item.diasParado)
       )
     )
-      return parsed;
+      return parsed.items;
   } catch {
     /* A damaged local cache must not prevent a new import. */
+  }
+  try {
+    localStorage.removeItem("nai_grupo_avp_asos_cache:" + userId);
+  } catch {
+    /* Legacy or mismatched data remains unavailable even if removal is blocked. */
   }
   return GRUPO_AVP_ASO_LIST;
 }
@@ -137,7 +147,7 @@ export function useAvpQueue(userId: string | null) {
       orphanedOverrides: 0,
       saving: false,
     });
-    setQueue({ owner: scope, items: ready && !changedAccess ? readQueue(userId) : [] });
+    setQueue({ owner: scope, items: ready && !changedAccess ? readQueue(userId, scope) : [] });
   }, [userId, scope, ready]);
 
   const refresh = useCallback(
@@ -210,7 +220,10 @@ export function useAvpQueue(userId: string | null) {
           current.current = next;
           setQueue(next);
           try {
-            localStorage.setItem("nai_grupo_avp_asos_cache:" + userId, JSON.stringify(next.items));
+            localStorage.setItem(
+              "nai_grupo_avp_asos_cache:" + userId,
+              JSON.stringify({ scope, items: next.items })
+            );
           } catch {
             /* Server data remains authoritative. */
           }
@@ -331,7 +344,7 @@ export function useAvpQueue(userId: string | null) {
                 try {
                   localStorage.setItem(
                     "nai_grupo_avp_asos_cache:" + userId,
-                    JSON.stringify(existing)
+                    JSON.stringify({ scope, items: existing })
                   );
                 } catch {
                   /* Server error remains visible. */
@@ -354,7 +367,10 @@ export function useAvpQueue(userId: string | null) {
       current.current = next;
       setQueue(next);
       try {
-        localStorage.setItem("nai_grupo_avp_asos_cache:" + userId, JSON.stringify(items));
+        localStorage.setItem(
+          "nai_grupo_avp_asos_cache:" + userId,
+          JSON.stringify({ scope, items })
+        );
         return true;
       } catch {
         return !!revision.current;

@@ -202,6 +202,15 @@ function RatingStars({
   );
 }
 
+function formatBoletoAmount(value: unknown) {
+  if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "")
+    return "Valor não informado";
+  const amount = Number(value);
+  return Number.isFinite(amount)
+    ? amount.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+    : "Valor não informado";
+}
+
 export default function ProvidersManagement() {
   const { user, role, companyId, tenantId } = useUser();
   const { activeClientId } = useSgi();
@@ -237,6 +246,55 @@ function ProvidersManagementSession() {
   const [selectedBoleto, setSelectedBoleto] = React.useState<any>(null);
   const [copiedPix, setCopiedPix] = React.useState(false);
   const [copiedBoleto, setCopiedBoleto] = React.useState(false);
+  const [copyingPayment, setCopyingPayment] = React.useState<"pix" | "boleto" | null>(null);
+  const paymentCopyGeneration = React.useRef(0);
+  const paymentCopyPending = React.useRef(false);
+  const paymentCopyTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => {
+    paymentCopyGeneration.current++;
+    paymentCopyPending.current = false;
+    setCopyingPayment(null);
+    setCopiedPix(false);
+    setCopiedBoleto(false);
+    return () => {
+      paymentCopyGeneration.current++;
+      if (paymentCopyTimer.current) clearTimeout(paymentCopyTimer.current);
+    };
+  }, [selectedNfse, selectedBoleto]);
+  const copyPayment = async (kind: "pix" | "boleto", value: unknown) => {
+    if (paymentCopyPending.current || typeof value !== "string" || !value.trim()) return;
+    const request = ++paymentCopyGeneration.current;
+    const currentRequest = () => activeSession.current && request === paymentCopyGeneration.current;
+    paymentCopyPending.current = true;
+    setCopyingPayment(kind);
+    setCopiedPix(false);
+    setCopiedBoleto(false);
+    if (paymentCopyTimer.current) clearTimeout(paymentCopyTimer.current);
+    try {
+      await navigator.clipboard.writeText(value);
+      if (!currentRequest()) return;
+      (kind === "pix" ? setCopiedPix : setCopiedBoleto)(true);
+      toast({
+        title: kind === "pix" ? "Chave Pix Copiada!" : "Linha Digitável Copiada!",
+        description: "O dado está na área de transferência.",
+      });
+      paymentCopyTimer.current = setTimeout(() => {
+        if (currentRequest()) (kind === "pix" ? setCopiedPix : setCopiedBoleto)(false);
+      }, 2500);
+    } catch {
+      if (currentRequest())
+        toast({
+          variant: "destructive",
+          title: "Não foi possível copiar",
+          description: "Selecione o dado exibido e copie manualmente.",
+        });
+    } finally {
+      if (currentRequest()) {
+        paymentCopyPending.current = false;
+        setCopyingPayment(null);
+      }
+    }
+  };
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isFetchingCnpj, setIsFetchingCnpj] = React.useState(false);
   const [isFetchingCep, setIsFetchingCep] = React.useState(false);
@@ -1439,8 +1497,8 @@ function ProvidersManagementSession() {
                             }}
                             className="bg-amber-600 hover:bg-amber-700 text-white font-black text-[9px] uppercase tracking-widest h-8 px-3 rounded-xl gap-1.5 shadow-xs shrink-0"
                           >
-                            <Barcode size={12} className="text-accent" /> Boleto Sicredi (R${" "}
-                            {Number(provider.boletoData.valorDocumento || 690).toFixed(0)})
+                            <Barcode size={12} className="text-accent" /> Boleto Sicredi (
+                            {formatBoletoAmount(provider.boletoData.valorDocumento)})
                           </Button>
                         )}
                         {provider.nfseData && (
@@ -1523,8 +1581,8 @@ function ProvidersManagementSession() {
                                   )
                                 }
                               >
-                                <Barcode size={14} /> Ver Boleto Sicredi (R${" "}
-                                {Number(provider.boletoData.valorDocumento || 690).toFixed(2)})
+                                <Barcode size={14} /> Ver Boleto Sicredi (
+                                {formatBoletoAmount(provider.boletoData.valorDocumento)})
                               </DropdownMenuItem>
                             )}
                             {provider.nfseData && (
@@ -2631,15 +2689,8 @@ function ProvidersManagementSession() {
                         size="sm"
                         variant="outline"
                         className="h-9 px-3 rounded-xl border-amber-300 hover:bg-amber-100 text-amber-900 font-black text-[9px] uppercase gap-1 shrink-0"
-                        onClick={() => {
-                          navigator.clipboard.writeText(selectedNfse.pagamento.chavePix);
-                          setCopiedPix(true);
-                          toast({
-                            title: "Chave Pix Copiada!",
-                            description: selectedNfse.pagamento.chavePix,
-                          });
-                          setTimeout(() => setCopiedPix(false), 2500);
-                        }}
+                        disabled={copyingPayment === "pix" || !selectedNfse.pagamento.chavePix}
+                        onClick={() => void copyPayment("pix", selectedNfse.pagamento.chavePix)}
                       >
                         {copiedPix ? (
                           <Check size={12} className="text-emerald-600" />
@@ -2733,15 +2784,8 @@ function ProvidersManagementSession() {
                     <Button
                       size="sm"
                       className="bg-emerald-700 hover:bg-emerald-800 text-white font-black text-[10px] uppercase tracking-widest h-10 px-4 rounded-xl gap-1.5 shrink-0 shadow-md"
-                      onClick={() => {
-                        navigator.clipboard.writeText(selectedBoleto.linhaDigitavel);
-                        setCopiedBoleto(true);
-                        toast({
-                          title: "Linha Digitável Copiada!",
-                          description: selectedBoleto.linhaDigitavel,
-                        });
-                        setTimeout(() => setCopiedBoleto(false), 2500);
-                      }}
+                      disabled={copyingPayment === "boleto" || !selectedBoleto.linhaDigitavel}
+                      onClick={() => void copyPayment("boleto", selectedBoleto.linhaDigitavel)}
                     >
                       {copiedBoleto ? (
                         <Check size={14} className="text-accent" />
@@ -2760,10 +2804,7 @@ function ProvidersManagementSession() {
                       Valor do Boleto
                     </span>
                     <strong className="text-xl font-black font-headline text-emerald-700">
-                      {Number(selectedBoleto.valorDocumento).toLocaleString("pt-BR", {
-                        style: "currency",
-                        currency: "BRL",
-                      })}
+                      {formatBoletoAmount(selectedBoleto.valorDocumento)}
                     </strong>
                   </div>
 
