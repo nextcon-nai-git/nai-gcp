@@ -99,6 +99,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
+import { useDropdownDialogTransition } from "@/hooks/use-dropdown-dialog-transition";
 import { useUser, useFirestore, useCollection, useMemoFirebase, useStorage } from "@/firebase";
 import { collection, query, orderBy, doc, serverTimestamp } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
@@ -212,6 +213,7 @@ export default function ProvidersManagement() {
 }
 function ProvidersManagementSession() {
   const { toast } = useToast();
+  const menuDialog = useDropdownDialogTransition();
   const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
   const db = useFirestore();
   const storage = useStorage();
@@ -1438,6 +1440,7 @@ function ProvidersManagementSession() {
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
+                              aria-label={`Ações de ${provider.name}`}
                               variant="ghost"
                               size="icon"
                               className="size-9 text-slate-300 hover:text-primary"
@@ -1446,13 +1449,18 @@ function ProvidersManagementSession() {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent
+                            onCloseAutoFocus={menuDialog.onMenuCloseAutoFocus}
                             align="end"
                             className="w-60 rounded-2xl border-none shadow-2xl p-2"
                           >
                             {provider.boletoData && (
                               <DropdownMenuItem
                                 className="gap-3 py-3 text-xs font-bold uppercase cursor-pointer text-amber-800 bg-amber-50/70 mb-1 rounded-xl"
-                                onClick={() => setSelectedBoleto(provider.boletoData)}
+                                onSelect={(event) =>
+                                  menuDialog.deferOpen(event, "boleto", () =>
+                                    setSelectedBoleto(provider.boletoData)
+                                  )
+                                }
                               >
                                 <Barcode size={14} /> Ver Boleto Sicredi (R${" "}
                                 {Number(provider.boletoData.valorDocumento || 690).toFixed(2)})
@@ -1461,7 +1469,11 @@ function ProvidersManagementSession() {
                             {provider.nfseData && (
                               <DropdownMenuItem
                                 className="gap-3 py-3 text-xs font-bold uppercase cursor-pointer text-emerald-700 bg-emerald-50/50 mb-1 rounded-xl"
-                                onClick={() => setSelectedNfse(provider.nfseData)}
+                                onSelect={(event) =>
+                                  menuDialog.deferOpen(event, "nfse", () =>
+                                    setSelectedNfse(provider.nfseData)
+                                  )
+                                }
                               >
                                 <ReceiptText size={14} /> Ver NFS-e nº{" "}
                                 {provider.nfseData.numeroNfse} (DANFSe)
@@ -1470,17 +1482,23 @@ function ProvidersManagementSession() {
                             {provider.pgrReportData && (
                               <DropdownMenuItem
                                 className="gap-3 py-3 text-xs font-bold uppercase cursor-pointer text-blue-700 bg-blue-50/50 mb-1 rounded-xl"
-                                onClick={() => setSelectedAdelmoPgr(provider.pgrReportData)}
+                                onSelect={(event) =>
+                                  menuDialog.deferOpen(event, "pgr", () =>
+                                    setSelectedAdelmoPgr(provider.pgrReportData)
+                                  )
+                                }
                               >
                                 <FileText size={14} /> Ver Laudo PGR DW Montec
                               </DropdownMenuItem>
                             )}
                             <DropdownMenuItem
                               className="gap-3 py-3 text-xs font-bold uppercase cursor-pointer"
-                              onClick={() => {
-                                setEditingProvider(provider);
-                                setIsCreateOpen(true);
-                              }}
+                              onSelect={(event) =>
+                                menuDialog.deferOpen(event, "edit", () => {
+                                  setEditingProvider(provider);
+                                  setIsCreateOpen(true);
+                                })
+                              }
                             >
                               <Pencil size={14} /> Editar Dados
                             </DropdownMenuItem>
@@ -1503,7 +1521,10 @@ function ProvidersManagementSession() {
       </Card>
 
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-[850px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left">
+        <DialogContent
+          onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("edit", event)}
+          className="sm:max-w-[850px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left"
+        >
           <DialogHeader className="p-10 bg-primary text-white space-y-3 relative overflow-hidden shrink-0">
             <div className="absolute top-0 right-0 p-8 opacity-10">
               <BadgeCheck size={120} className="text-accent" />
@@ -2119,7 +2140,10 @@ function ProvidersManagementSession() {
         open={!!selectedAdelmoPgr}
         onOpenChange={(open) => !open && setSelectedAdelmoPgr(null)}
       >
-        <DialogContent className="sm:max-w-[850px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left">
+        <DialogContent
+          onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("pgr", event)}
+          className="sm:max-w-[850px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left"
+        >
           {selectedAdelmoPgr && (
             <>
               <DialogHeader className="p-8 bg-slate-900 text-white relative overflow-hidden space-y-2">
@@ -2304,7 +2328,10 @@ function ProvidersManagementSession() {
 
       {/* MODAL DANFSe v2.0 - NOTA FISCAL DE SERVIÇOS ELETRÔNICA (PABLO RICARDO / PRESTADOR) */}
       <Dialog open={!!selectedNfse} onOpenChange={(open) => !open && setSelectedNfse(null)}>
-        <DialogContent className="sm:max-w-[850px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left">
+        <DialogContent
+          onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("nfse", event)}
+          className="sm:max-w-[850px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left"
+        >
           {selectedNfse && (
             <>
               <DialogHeader className="p-8 bg-slate-900 text-white relative overflow-hidden space-y-2">
@@ -2564,7 +2591,10 @@ function ProvidersManagementSession() {
 
       {/* MODAL BOLETO BANCÁRIO SICREDI - FALAVINHA NEXT CONTABILIDADE */}
       <Dialog open={!!selectedBoleto} onOpenChange={(open) => !open && setSelectedBoleto(null)}>
-        <DialogContent className="sm:max-w-[850px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left">
+        <DialogContent
+          onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("boleto", event)}
+          className="sm:max-w-[850px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left"
+        >
           {selectedBoleto && (
             <>
               <DialogHeader className="p-8 bg-[#002f24] text-white relative overflow-hidden space-y-2">

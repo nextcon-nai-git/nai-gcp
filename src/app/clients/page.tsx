@@ -59,6 +59,7 @@ import {
 } from "@/components/ui/form";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
+import { useDropdownDialogTransition } from "@/hooks/use-dropdown-dialog-transition";
 import { useUser, useFirestore, useCollection, useMemoFirebase } from "@/firebase";
 import {
   collection,
@@ -116,6 +117,7 @@ export default function ClientsManagement() {
 function ClientsSession() {
   const router = useRouter();
   const { toast } = useToast();
+  const menuDialog = useDropdownDialogTransition();
   const { role, companyId: userCompanyId } = useUser();
   const db = useFirestore();
   const { activeClientId, setActiveClientId, isGlobalStaff } = useSgi();
@@ -671,6 +673,13 @@ function ClientsSession() {
                     setEditingCompany(company);
                     setIsCreateOpen(true);
                   }}
+                  onEditFromMenu={(event) =>
+                    menuDialog.deferOpen(event, "edit", () => {
+                      setEditingCompany(company);
+                      setIsCreateOpen(true);
+                    })
+                  }
+                  onMenuCloseAutoFocus={menuDialog.onMenuCloseAutoFocus}
                   onDelete={() => handleDeleteCompany(company.id, company.name)}
                   onToggleActive={() =>
                     handleToggleActiveCompany(company.id, company.active ?? true)
@@ -707,7 +716,10 @@ function ClientsSession() {
           if (!open) setEditingCompany(null);
         }}
       >
-        <DialogContent className="max-w-[94vw] sm:max-w-[750px] max-h-[92vh] rounded-3xl border-none shadow-2xl p-0 overflow-hidden bg-white text-left flex flex-col">
+        <DialogContent
+          onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("edit", event)}
+          className="max-w-[94vw] sm:max-w-[750px] max-h-[92vh] rounded-3xl border-none shadow-2xl p-0 overflow-hidden bg-white text-left flex flex-col"
+        >
           <DialogHeader className="p-6 sm:p-10 bg-primary text-white space-y-3 relative overflow-hidden shrink-0">
             <div className="absolute top-0 right-0 p-8 opacity-10">
               <Target size={120} className="text-accent" />
@@ -1005,6 +1017,8 @@ function SwipeableCompanyRow({
   onSelect,
   onOpenCockpit,
   onEdit,
+  onEditFromMenu,
+  onMenuCloseAutoFocus,
   onDelete,
   onToggleActive,
 }: {
@@ -1014,6 +1028,8 @@ function SwipeableCompanyRow({
   onSelect: () => void;
   onOpenCockpit: () => void;
   onEdit: () => void;
+  onEditFromMenu: (event: Event) => void;
+  onMenuCloseAutoFocus: (event: Event) => void;
   onDelete: () => void;
   onToggleActive: () => void;
 }) {
@@ -1292,6 +1308,7 @@ function SwipeableCompanyRow({
             <DropdownMenu>
               <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
                 <Button
+                  aria-label={`Ações de ${company.name}`}
                   size="icon"
                   variant="ghost"
                   className="size-9 rounded-xl text-slate-400 hover:text-primary hover:bg-slate-100"
@@ -1300,6 +1317,7 @@ function SwipeableCompanyRow({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
+                onCloseAutoFocus={onMenuCloseAutoFocus}
                 align="end"
                 className="w-56 rounded-2xl border-none shadow-2xl p-2"
               >
@@ -1314,10 +1332,9 @@ function SwipeableCompanyRow({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   className="gap-3 py-3 text-[10px] font-black uppercase tracking-widest cursor-pointer"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!disabled) onEdit();
-                  }}
+                  disabled={disabled}
+                  onClick={(event) => event.stopPropagation()}
+                  onSelect={onEditFromMenu}
                 >
                   <Pencil size={14} /> Editar Dados Mestre
                 </DropdownMenuItem>
