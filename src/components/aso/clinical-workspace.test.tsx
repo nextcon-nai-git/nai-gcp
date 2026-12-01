@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { ui, deferred } from "../../../tests/ui/harness";
 const m = vi.hoisted(() => ({
   scope: "a",
+  authorized: null as string[] | null,
   role: "DOCTOR",
   user: { uid: "doctor" } as any,
   status: "Em Atendimento",
@@ -62,8 +63,23 @@ vi.mock("@/firebase", async () => ({
 const db = {};
 vi.mock("firebase/firestore", () => ({
   collection: (_: any, ...path: string[]) => ({ path }),
-  query: (c: any) => c,
-  where: vi.fn(),
+  query: (c: any, ...constraints: any[]) => {
+    if (constraints.some((constraint) => constraint?.op === "in" && constraint.ids.length > 30))
+      throw new Error("IN supports at most 30 disjunctions");
+    return { ...c, constraints };
+  },
+  where: (field: string, op: string, ids: unknown) => ({ field, op, ids }),
+  documentId: () => "__name__",
+  onSnapshot: (q: any, next: (snapshot: any) => void) => {
+    const ids = q.constraints?.find((constraint: any) => constraint?.op === "in")?.ids || [m.scope];
+    next({
+      docs: ids.map((id: string) => ({
+        id,
+        data: () => ({ name: id === m.scope ? "Empresa sintética" : `Empresa ${id}` }),
+      })),
+    });
+    return () => {};
+  },
   orderBy: vi.fn(),
   limit: vi.fn(),
 }));
@@ -77,7 +93,11 @@ vi.mock("@/services/clinical-queue", async (importOriginal) => ({
   clinicalQueueQuery: (_: any, company: string, mode: string) => ({ company, mode }),
 }));
 vi.mock("@/contexts/sgi-context", () => ({
-  useSgi: () => ({ activeClientId: m.scope, isGlobalStaff: false, authorizedCompanies: [m.scope] }),
+  useSgi: () => ({
+    activeClientId: m.scope,
+    isGlobalStaff: false,
+    authorizedCompanies: m.authorized || [m.scope],
+  }),
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: m.toast }) }));
 vi.mock("@/lib/pgr-request-headers", () => ({ pgrRequestHeaders: m.headers }));
@@ -89,6 +109,7 @@ const json = (body: any, status = 200) => new Response(JSON.stringify(body), { s
 beforeEach(() => {
   v = ui();
   m.scope = "a";
+  m.authorized = null;
   m.role = "DOCTOR";
   m.user = { uid: "doctor" };
   m.status = "Em Atendimento";
@@ -140,6 +161,20 @@ function matchingReview() {
   };
 }
 describe("clinical confirmation workflow", () => {
+  it("loads every authorized scheduling company when the clinical scope exceeds 30", async () => {
+    m.authorized = ["a", ...Array.from({ length: 30 }, (_, i) => `served-${i}`)];
+    await v.render(<Page />);
+    await v.click("Agendar Exame");
+    const companies = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+    expect(
+      [...companies.options]
+        .map((option) => option.value)
+        .filter(Boolean)
+        .sort()
+    ).toEqual([...m.authorized].sort());
+    await v.input('[role="dialog"] select', "served-29");
+    expect(companies.value).toBe("served-29");
+  });
   it("requires original inspection and a persisted review before completion", async () => {
     await selectAso();
     expect(v.button("Registrar revisão clínica").disabled).toBe(true);
@@ -327,5 +362,23 @@ describe("clinical confirmation workflow", () => {
     await v.render(<Page />);
     await act(async () => p.resolve({ employeeName: "Pessoa antiga" }));
     expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("preserves a pending scheduling form until persistence returns", async () => {
+    const pending = deferred<unknown>();
+    m.create.mockReturnValueOnce(pending.promise);
+    await v.render(<Page />);
+    await v.click("Agendar Exame");
+    document.querySelectorAll('[role="dialog"] select')[1].setAttribute("data-employee", "true");
+    await v.input("select[data-employee]", "employee");
+    await v.click("Confirmar Agendamento");
+    await v.click("Close");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.querySelector('[role="dialog"] input[type="date"]')?.matches(":disabled")).toBe(
+      true
+    );
+    await act(async () => pending.reject(Error("offline")));
+    expect(document.querySelector('[role="dialog"] input[type="date"]')?.matches(":disabled")).toBe(
+      false
+    );
   });
 });

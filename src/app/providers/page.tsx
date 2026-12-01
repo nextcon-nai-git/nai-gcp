@@ -240,6 +240,16 @@ function ProvidersManagementSession() {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isFetchingCnpj, setIsFetchingCnpj] = React.useState(false);
   const [isFetchingCep, setIsFetchingCep] = React.useState(false);
+  const lookupGeneration = React.useRef(0);
+  const cnpjLookupPending = React.useRef(false);
+  const cepLookupPending = React.useRef(false);
+  const cancelFormLookups = React.useCallback(() => {
+    lookupGeneration.current += 1;
+    cnpjLookupPending.current = false;
+    cepLookupPending.current = false;
+    setIsFetchingCnpj(false);
+    setIsFetchingCep(false);
+  }, []);
   const [isImportingCsv, setIsImportingCsv] = React.useState(false);
   const importedCsvIdentities = React.useRef<
     Map<string, { name: string; cnpj: string; taxIdStatus: string }>
@@ -251,6 +261,13 @@ function ProvidersManagementSession() {
     results?: ProviderCsvImportResult[];
   } | null>(null);
   const [isAiAnalyzing, setIsAiAnalyzing] = React.useState(false);
+  const aiRequest = React.useRef(0);
+  const aiPending = React.useRef(false);
+  const cancelAiAnalysis = React.useCallback(() => {
+    aiRequest.current += 1;
+    aiPending.current = false;
+    setIsAiAnalyzing(false);
+  }, []);
 
   const [tempContract, setTempContract] = React.useState<File | null>(null);
   const [tempPhoto, setTempPhoto] = React.useState<File | null>(null);
@@ -386,6 +403,7 @@ function ProvidersManagementSession() {
   });
 
   React.useEffect(() => {
+    cancelFormLookups();
     if (!isCreateOpen) {
       setTempContract(null);
       setTempPhoto(null);
@@ -442,7 +460,7 @@ function ProvidersManagementSession() {
     setTempContract(null);
     setTempPhoto(null);
     setTempCouncilCard(null);
-  }, [editingProvider, isCreateOpen]);
+  }, [editingProvider, isCreateOpen, form, cancelFormLookups]);
 
   const readFileAsDataURL = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -454,6 +472,7 @@ function ProvidersManagementSession() {
   };
 
   const handleAiContractUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (savePending.current || aiPending.current) return;
     const file = e.target.files?.[0];
     if (!file || file.type !== "application/pdf") {
       toast({
@@ -472,16 +491,21 @@ function ProvidersManagementSession() {
       });
       return;
     }
+    const requestId = ++aiRequest.current;
+    const currentRequest = () => activeSession.current && requestId === aiRequest.current;
+    aiPending.current = true;
+    cancelFormLookups();
+    setEditingProvider(null);
     setIsAiAnalyzing(true);
     setIsCreateOpen(true);
 
     try {
       const base64 = await readFileAsDataURL(file);
-      if (!activeSession.current) return;
+      if (!currentRequest()) return;
       const token = await getActionIdToken();
-      if (!activeSession.current) return;
+      if (!currentRequest()) return;
       const result = await analyzeProviderContract({ pdfDataUri: base64 }, token);
-      if (!activeSession.current) return;
+      if (!currentRequest()) return;
 
       if (result) {
         form.setValue("name", result.name.toUpperCase());
@@ -499,14 +523,17 @@ function ProvidersManagementSession() {
         });
       }
     } catch {
-      if (!activeSession.current) return;
+      if (!currentRequest()) return;
       toast({
         variant: "destructive",
         title: "Falha na Análise",
         description: "Não foi possível concluir a análise. Tente novamente ou contate o suporte.",
       });
     } finally {
-      if (activeSession.current) setIsAiAnalyzing(false);
+      if (currentRequest()) {
+        aiPending.current = false;
+        setIsAiAnalyzing(false);
+      }
       if (e.target) e.target.value = "";
     }
   };
@@ -703,7 +730,17 @@ function ProvidersManagementSession() {
   };
 
   async function handleSave(values: ProviderFormValues) {
-    if (!user || !db || !storage || !isGlobalAdmin || savePending.current) return;
+    if (
+      !user ||
+      !db ||
+      !storage ||
+      !isGlobalAdmin ||
+      savePending.current ||
+      cnpjLookupPending.current ||
+      cepLookupPending.current ||
+      aiPending.current
+    )
+      return;
     if (!providers || providersError) {
       toast({
         variant: "destructive",
@@ -922,12 +959,21 @@ function ProvidersManagementSession() {
   }
 
   const handleFetchCnpj = async () => {
+    if (!isCreateOpen || savePending.current || cnpjLookupPending.current || aiPending.current)
+      return;
     const cnpj = normalizeCnpj(form.getValues("cnpj") || "");
     if (cnpj.length !== 14) return;
+    cancelFormLookups();
+    const generation = lookupGeneration.current;
+    cnpjLookupPending.current = true;
+    const currentRequest = () =>
+      activeSession.current &&
+      generation === lookupGeneration.current &&
+      normalizeCnpj(form.getValues("cnpj") || "") === cnpj;
     setIsFetchingCnpj(true);
     try {
       const res = await enriquecerDadosEmpresa(cnpj, 0);
-      if (!activeSession.current || normalizeCnpj(form.getValues("cnpj") || "") !== cnpj) return;
+      if (!currentRequest()) return;
       if (res.sucesso && res.dados) {
         if (res.dados.razaoSocial) form.setValue("name", res.dados.razaoSocial.toUpperCase());
         if (res.dados.municipio) form.setValue("city", res.dados.municipio);
@@ -947,26 +993,38 @@ function ProvidersManagementSession() {
         });
       }
     } catch {
-      if (!activeSession.current) return;
+      if (!currentRequest()) return;
       toast({
         variant: "destructive",
         title: "Consulta de CNPJ indisponível",
         description: "Tente novamente. Os dados do formulário foram preservados.",
       });
     } finally {
-      if (activeSession.current) setIsFetchingCnpj(false);
+      if (activeSession.current && generation === lookupGeneration.current) {
+        cnpjLookupPending.current = false;
+        setIsFetchingCnpj(false);
+      }
     }
   };
 
   const handleFetchCep = async () => {
+    if (!isCreateOpen || savePending.current || cepLookupPending.current || aiPending.current)
+      return;
     const cep = form.getValues("cep")?.replace(/\D/g, "");
-    if (!cep || cep.length < 8) return;
+    if (!cep || cep.length !== 8) return;
+    cancelFormLookups();
+    const generation = lookupGeneration.current;
+    cepLookupPending.current = true;
+    const currentRequest = () =>
+      activeSession.current &&
+      generation === lookupGeneration.current &&
+      form.getValues("cep")?.replace(/\D/g, "") === cep;
     setIsFetchingCep(true);
     try {
       const res = await fetch(`https://brasilapi.com.br/api/cep/v1/${cep}`);
       if (res.ok) {
         const data = await res.json();
-        if (!activeSession.current || form.getValues("cep")?.replace(/\D/g, "") !== cep) return;
+        if (!currentRequest()) return;
         form.setValue("city", data.city);
         form.setValue("state", data.state);
         form.setValue("address", `${data.street || ""} - ${data.neighborhood || ""}`);
@@ -975,14 +1033,17 @@ function ProvidersManagementSession() {
         throw new Error("Consulta de CEP indisponível.");
       }
     } catch {
-      if (activeSession.current)
+      if (currentRequest())
         toast({
           variant: "destructive",
           title: "Consulta de CEP indisponível",
           description: "Confira o CEP e tente novamente. Os dados foram preservados.",
         });
     } finally {
-      if (activeSession.current) setIsFetchingCep(false);
+      if (activeSession.current && generation === lookupGeneration.current) {
+        cepLookupPending.current = false;
+        setIsFetchingCep(false);
+      }
     }
   };
 
@@ -1520,7 +1581,17 @@ function ProvidersManagementSession() {
         </CardContent>
       </Card>
 
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
+      <Dialog
+        open={isCreateOpen}
+        onOpenChange={(open) => {
+          if (savePending.current) return;
+          if (!open) {
+            cancelFormLookups();
+            cancelAiAnalysis();
+          }
+          setIsCreateOpen(open);
+        }}
+      >
         <DialogContent
           onCloseAutoFocus={(event) => menuDialog.onDialogCloseAutoFocus("edit", event)}
           className="sm:max-w-[850px] rounded-[3rem] border-none shadow-2xl p-0 overflow-hidden bg-white text-left"
@@ -1560,7 +1631,13 @@ function ProvidersManagementSession() {
               )}
 
               <Form {...form}>
-                <form onSubmit={form.handleSubmit(handleSave)} className="space-y-10">
+                <form
+                  onSubmit={form.handleSubmit(handleSave)}
+                  onChange={() => {
+                    if (aiPending.current) cancelAiAnalysis();
+                  }}
+                  className="space-y-10"
+                >
                   {/* DADOS CADASTRAIS */}
                   <div className="space-y-6">
                     <p className="text-[10px] font-black uppercase text-slate-400 tracking-widest flex items-center gap-2 ml-1">
@@ -1579,6 +1656,10 @@ function ProvidersManagementSession() {
                               <FormControl>
                                 <Input
                                   {...field}
+                                  onChange={(event) => {
+                                    cancelFormLookups();
+                                    field.onChange(event);
+                                  }}
                                   className="h-12 bg-slate-50 border-none rounded-xl font-bold shadow-inner"
                                 />
                               </FormControl>
@@ -1589,7 +1670,7 @@ function ProvidersManagementSession() {
                                 className="absolute right-2 top-2"
                                 onClick={handleFetchCnpj}
                                 aria-label="Buscar CNPJ"
-                                disabled={isFetchingCnpj}
+                                disabled={isFetchingCnpj || isSubmitting || isAiAnalyzing}
                               >
                                 {isFetchingCnpj ? (
                                   <Loader2 className="size-4 animate-spin" />
@@ -1820,6 +1901,10 @@ function ProvidersManagementSession() {
                                   <FormControl>
                                     <Input
                                       {...field}
+                                      onChange={(event) => {
+                                        cancelFormLookups();
+                                        field.onChange(event);
+                                      }}
                                       placeholder="CEP"
                                       className="h-12 bg-slate-50 border-none rounded-xl font-bold"
                                     />
@@ -1831,7 +1916,7 @@ function ProvidersManagementSession() {
                                     className="absolute right-2 top-2"
                                     onClick={handleFetchCep}
                                     aria-label="Buscar CEP"
-                                    disabled={isFetchingCep}
+                                    disabled={isFetchingCep || isSubmitting || isAiAnalyzing}
                                   >
                                     <Search size={16} />
                                   </Button>
@@ -2115,7 +2200,13 @@ function ProvidersManagementSession() {
                   <div className="pt-8 border-t border-dashed flex flex-col items-center gap-6">
                     <Button
                       type="submit"
-                      disabled={isSubmitting || isPending}
+                      disabled={
+                        isSubmitting ||
+                        isPending ||
+                        isFetchingCnpj ||
+                        isFetchingCep ||
+                        isAiAnalyzing
+                      }
                       className="w-full h-18 bg-primary text-white font-black uppercase text-xs tracking-[0.3em] rounded-2xl shadow-xl gap-4 hover:scale-[1.01] active:scale-95 transition-all"
                     >
                       {isSubmitting ? (

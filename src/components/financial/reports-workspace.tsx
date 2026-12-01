@@ -7,8 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { FinancialReport } from "@/lib/financial/reports";
 export function FinancialReportsWorkspace() {
-  const { user } = useUser();
-  return <Session key={user?.uid || "signed-out"} user={user} />;
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso ao acervo financeiro…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
+  return <Session key={JSON.stringify([user?.uid, role, companyId, tenantId])} user={user} />;
 }
 function Session({ user }: { user: User | null }) {
   const [reports, setReports] = useState<FinancialReport[]>([]),

@@ -65,7 +65,17 @@ function readQueue(userId: string | null): GrupoAvpAso[] {
 }
 
 export function useAvpQueue(userId: string | null) {
-  const { user } = useUser();
+  const { user, role, companyId, tenantId, servedCompanies, isUserLoading, userError } = useUser();
+  const scope = JSON.stringify([
+    userId,
+    role,
+    companyId,
+    tenantId,
+    [...new Set(servedCompanies || [])].sort(),
+    Boolean(isUserLoading),
+    Boolean(userError),
+  ]);
+  const ready = !!userId && user?.uid === userId && !isUserLoading && !userError;
   const [queue, setQueue] = useState<{
     owner: string | null;
     items: GrupoAvpAso[];
@@ -74,7 +84,8 @@ export function useAvpQueue(userId: string | null) {
     owner: null,
     items: GRUPO_AVP_ASO_LIST,
   });
-  const identity = useRef(userId);
+  const identity = useRef<string | null>(scope);
+  const cacheContext = useRef({ userId, scope });
   const current = useRef(queue);
   const identityEpoch = useRef(0);
   const revision = useRef("");
@@ -92,12 +103,29 @@ export function useAvpQueue(userId: string | null) {
   const [clock, setClock] = useState(() => new Date());
 
   useLayoutEffect(() => {
-    if (identity.current !== userId) identityEpoch.current++;
-    identity.current = userId;
+    if (identity.current !== scope) identityEpoch.current++;
+    identity.current = scope;
     current.current = queue;
-  }, [userId, queue]);
+  }, [scope, queue]);
+  useLayoutEffect(
+    () => () => {
+      identity.current = null;
+      identityEpoch.current++;
+    },
+    []
+  );
 
   useEffect(() => {
+    const changedAccess =
+      cacheContext.current.userId === userId && cacheContext.current.scope !== scope;
+    cacheContext.current = { userId, scope };
+    if (changedAccess && userId) {
+      try {
+        localStorage.removeItem("nai_grupo_avp_asos_cache:" + userId);
+      } catch {
+        /* The in-memory view is still cleared when access changes. */
+      }
+    }
     revision.current = "";
     pendingWrites.current = 0;
     writeChain.current = Promise.resolve();
@@ -109,13 +137,15 @@ export function useAvpQueue(userId: string | null) {
       orphanedOverrides: 0,
       saving: false,
     });
-    setQueue({ owner: userId, items: readQueue(userId) });
-  }, [userId]);
+    setQueue({ owner: scope, items: ready && !changedAccess ? readQueue(userId) : [] });
+  }, [userId, scope, ready]);
 
   const refresh = useCallback(
     async (force = false) => {
       if (
         !userId ||
+        !ready ||
+        identity.current !== scope ||
         user?.uid !== userId ||
         typeof user.getIdToken !== "function" ||
         pendingWrites.current
@@ -125,6 +155,13 @@ export function useAvpQueue(userId: string | null) {
       const epoch = identityEpoch.current;
       try {
         const token = await user.getIdToken();
+        if (
+          identity.current !== scope ||
+          epoch !== identityEpoch.current ||
+          generation !== refreshGeneration.current ||
+          pendingWrites.current
+        )
+          return;
         const response = await fetch(
           "/api/clients/grupo-avp/queue?campaign=1" + (force ? "&force=1" : ""),
           {
@@ -135,7 +172,7 @@ export function useAvpQueue(userId: string | null) {
         );
         const result = await response.json();
         if (
-          identity.current !== userId ||
+          identity.current !== scope ||
           epoch !== identityEpoch.current ||
           generation !== refreshGeneration.current ||
           pendingWrites.current
@@ -144,7 +181,7 @@ export function useAvpQueue(userId: string | null) {
         if (response.status === 401 || response.status === 403) {
           revision.current = "";
           setSyncState((old) => ({ ...old, checkedAt: null }));
-          const empty = { owner: userId, items: [] as GrupoAvpAso[] };
+          const empty = { owner: scope, items: [] as GrupoAvpAso[] };
           current.current = empty;
           setQueue(empty);
           try {
@@ -166,7 +203,7 @@ export function useAvpQueue(userId: string | null) {
         if (result.revision && Array.isArray(result.items)) {
           revision.current = result.revision;
           const next = {
-            owner: userId,
+            owner: scope,
             items: result.items as GrupoAvpAso[],
             campaignCount: result.campaignCount ?? null,
           };
@@ -180,7 +217,7 @@ export function useAvpQueue(userId: string | null) {
         }
       } catch (error) {
         if (
-          identity.current === userId &&
+          identity.current === scope &&
           epoch === identityEpoch.current &&
           generation === refreshGeneration.current
         )
@@ -191,7 +228,7 @@ export function useAvpQueue(userId: string | null) {
           }));
       }
     },
-    [userId, user]
+    [userId, user, scope, ready]
   );
 
   useEffect(() => {
@@ -213,7 +250,7 @@ export function useAvpQueue(userId: string | null) {
 
   const updateAsos = useCallback(
     (update: GrupoAvpAso[] | ((items: GrupoAvpAso[]) => GrupoAvpAso[])) => {
-      if (!userId || identity.current !== userId) return false;
+      if (!userId || !ready || identity.current !== scope) return false;
       if (pendingWrites.current) {
         setSyncState((old) => ({
           ...old,
@@ -223,8 +260,8 @@ export function useAvpQueue(userId: string | null) {
       }
       const epoch = identityEpoch.current;
       const campaignCount =
-        current.current.owner === userId && revision.current ? current.current.campaignCount : null;
-      const existing = current.current.owner === userId ? current.current.items : readQueue(userId);
+        current.current.owner === scope && revision.current ? current.current.campaignCount : null;
+      const existing = current.current.owner === scope ? current.current.items : [];
       const items = typeof update === "function" ? update(existing) : update;
       if (revision.current && user?.uid === userId) {
         const source = new Map(existing.map((item) => [item.id, item]));
@@ -267,12 +304,14 @@ export function useAvpQueue(userId: string | null) {
           return false;
         }
         if (changes.length) {
+          refreshGeneration.current++;
           pendingWrites.current++;
           setSyncState((old) => ({ ...old, saving: true, error: null }));
           writeChain.current = writeChain.current.then(async () => {
             try {
-              if (identity.current !== userId || epoch !== identityEpoch.current) return;
+              if (identity.current !== scope || epoch !== identityEpoch.current) return;
               const token = await user.getIdToken();
+              if (identity.current !== scope || epoch !== identityEpoch.current) return;
               const response = await fetch("/api/clients/grupo-avp/queue", {
                 method: "PATCH",
                 headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -280,13 +319,13 @@ export function useAvpQueue(userId: string | null) {
                 signal: AbortSignal.timeout(30000),
               });
               const result = await response.json();
-              if (identity.current !== userId || epoch !== identityEpoch.current) return;
+              if (identity.current !== scope || epoch !== identityEpoch.current) return;
               if (!response.ok)
                 throw new Error(result.error || "Não foi possível salvar na fila compartilhada.");
               revision.current = result.revision;
             } catch (error) {
-              if (identity.current === userId && epoch === identityEpoch.current) {
-                const rollback = { owner: userId, items: existing, campaignCount };
+              if (identity.current === scope && epoch === identityEpoch.current) {
+                const rollback = { owner: scope, items: existing, campaignCount };
                 current.current = rollback;
                 setQueue(rollback);
                 try {
@@ -303,7 +342,7 @@ export function useAvpQueue(userId: string | null) {
                 }));
               }
             } finally {
-              if (identity.current === userId && epoch === identityEpoch.current) {
+              if (identity.current === scope && epoch === identityEpoch.current) {
                 pendingWrites.current--;
                 setSyncState((old) => ({ ...old, saving: pendingWrites.current > 0 }));
               }
@@ -311,7 +350,7 @@ export function useAvpQueue(userId: string | null) {
           });
         }
       }
-      const next = { owner: userId, items, campaignCount };
+      const next = { owner: scope, items, campaignCount };
       current.current = next;
       setQueue(next);
       try {
@@ -321,16 +360,16 @@ export function useAvpQueue(userId: string | null) {
         return !!revision.current;
       }
     },
-    [userId, user]
+    [userId, user, scope, ready]
   );
 
-  const items = queue.owner === userId ? queue.items : GRUPO_AVP_ASO_LIST;
+  const items = ready && queue.owner === scope ? queue.items : GRUPO_AVP_ASO_LIST;
   const visibleItems = useMemo(
     () => items.map((item) => ({ ...item, diasParado: avpElapsedDays(item, clock) })),
     [items, clock]
   );
   return {
-    campaignCount: queue.owner === userId ? (queue.campaignCount ?? null) : null,
+    campaignCount: ready && queue.owner === scope ? (queue.campaignCount ?? null) : null,
     asosList: visibleItems,
     updateAsos,
     syncState,

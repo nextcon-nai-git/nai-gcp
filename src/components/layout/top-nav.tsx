@@ -52,8 +52,12 @@ export function TopNav() {
   const { user } = useUser();
   const auth = useAuth();
   const { toast } = useToast();
+  const signingOut = React.useRef(false);
+  const [isSigningOut, setIsSigningOut] = React.useState(false);
   const handleSignOut = async () => {
-    if (!auth) return;
+    if (!auth || signingOut.current) return;
+    signingOut.current = true;
+    setIsSigningOut(true);
     try {
       const uid = user?.uid;
       await signOut(auth);
@@ -72,6 +76,9 @@ export function TopNav() {
         title: "Não foi possível encerrar a sessão",
         description: "Tente novamente.",
       });
+    } finally {
+      signingOut.current = false;
+      setIsSigningOut(false);
     }
   };
   const db = useFirestore();
@@ -510,6 +517,7 @@ export function TopNav() {
               <DropdownMenuItem
                 className="text-red-600 font-black uppercase text-[10px] py-2.5 cursor-pointer rounded-xl"
                 onClick={handleSignOut}
+                disabled={isSigningOut}
               >
                 Encerrar Sessão
               </DropdownMenuItem>

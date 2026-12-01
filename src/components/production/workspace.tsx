@@ -515,6 +515,7 @@ function Workspace() {
               <RecordForm
                 companies={companies}
                 disabled={busy || !!pending}
+                onCancel={() => setShowCreate(false)}
                 onSave={async (c) => {
                   if (await mutate(c)) setShowCreate(false);
                 }}
@@ -835,11 +836,13 @@ function RecordForm({
   companies,
   disabled,
   onSave,
+  onCancel,
   record,
 }: {
   companies: Company[];
   disabled: boolean;
   onSave: (c: Mutation) => Promise<void>;
+  onCancel?: () => void;
   record?: ProductionRecord;
 }) {
   const [sourceBusy, setSourceBusy] = React.useState(false);
@@ -852,10 +855,15 @@ function RecordForm({
     [cnpj, setCnpj] = React.useState(record?.cnpj || "");
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <CardTitle>
           {record ? "Anexar documento / aprovar aditivo" : "Cadastrar contrato e gerar tarefas"}
         </CardTitle>
+        {onCancel && (
+          <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>
+            Cancelar novo registro
+          </Button>
+        )}
       </CardHeader>
       <CardContent>
         <form

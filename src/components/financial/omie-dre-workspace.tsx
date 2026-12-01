@@ -69,6 +69,13 @@ function CostTable({ title, costs }: { title: string; costs: OmieDreCost[] }) {
 }
 
 export function OmieDreWorkspace() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso à DRE…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
+  return <OmieDreSession key={JSON.stringify([user?.uid, role, companyId, tenantId])} />;
+}
+function OmieDreSession() {
   const { user } = useUser();
   const [query, setQuery] = useState<OmieDreQuery>(() => previousClosedMonthQuery());
   const [data, setData] = useState<{ uid: string; report: OmieDreReport } | null>(null);

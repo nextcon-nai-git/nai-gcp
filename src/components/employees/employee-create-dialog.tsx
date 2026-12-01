@@ -39,11 +39,19 @@ export function EmployeeCreateDialog({
   onSaved: () => void;
   initialValues?: EmployeeDraftValues | null;
 }) {
+  const pending = React.useRef(false);
+  const mounted = React.useRef(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  React.useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!db || busy) return;
+    if (!db || !open || pending.current || !mounted.current) return;
     const values = new FormData(event.currentTarget);
     const name = String(values.get("name") || "").trim();
     const cpf = parseCpf(String(values.get("cpf") || ""));
@@ -64,6 +72,7 @@ export function EmployeeCreateDialog({
       setError("Informe nome, CPF válido, cargo e uma unidade autorizada.");
       return;
     }
+    pending.current = true;
     setBusy(true);
     setError("");
     try {
@@ -85,23 +94,26 @@ export function EmployeeCreateDialog({
           ...(cnhExpiration ? { cnhExpiration } : {}),
         });
       });
+      if (!mounted.current) return;
       onSaved();
       onOpenChange(false);
     } catch (e) {
+      if (!mounted.current) return;
       setError(
         e instanceof Error && e.message === "duplicate"
           ? "Este CPF já possui cadastro nesta unidade. Consulte o registro existente."
           : "Não foi possível salvar. Confira seu acesso e tente novamente."
       );
     } finally {
-      setBusy(false);
+      pending.current = false;
+      if (mounted.current) setBusy(false);
     }
   }
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!busy) {
+        if (!pending.current) {
           setError("");
           onOpenChange(value);
         }
@@ -117,91 +129,95 @@ export function EmployeeCreateDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
-          <div>
-            <Label htmlFor="employee-name">Nome completo</Label>
-            <Input
-              id="employee-name"
-              name="name"
-              required
-              minLength={3}
-              maxLength={180}
-              defaultValue={initialValues?.name || ""}
-            />
-          </div>
-          <div>
-            <Label htmlFor="employee-cpf">CPF</Label>
-            <Input
-              id="employee-cpf"
-              name="cpf"
-              required
-              inputMode="numeric"
-              maxLength={14}
-              defaultValue={initialValues?.cpf || ""}
-            />
-          </div>
-          <div>
-            <Label htmlFor="employee-company">Unidade</Label>
-            <select
-              id="employee-company"
-              name="companyId"
-              required
-              defaultValue={companies.some((c) => c.id === selectedCompany) ? selectedCompany : ""}
-              className="w-full rounded-md border bg-background p-2 text-foreground"
-            >
-              <option value="">Selecione a unidade</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name || "Unidade sem nome"}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="employee-job">Cargo</Label>
-            <Input
-              id="employee-job"
-              name="jobTitle"
-              required
-              minLength={2}
-              maxLength={160}
-              defaultValue={initialValues?.jobTitle || ""}
-            />
-          </div>
-          <div>
-            <Label htmlFor="employee-department">Setor (necessário para emitir kit)</Label>
-            <Input id="employee-department" name="department" maxLength={240} />
-          </div>
-          {initialValues && (
-            <>
-              <div>
-                <Label htmlFor="employee-birth">Data de nascimento documentada</Label>
-                <Input
-                  id="employee-birth"
-                  name="birthDate"
-                  type="date"
-                  defaultValue={initialValues.birthDate || ""}
-                />
-              </div>
-              <div>
-                <Label htmlFor="employee-cnh-category">Categoria da CNH documentada</Label>
-                <Input
-                  id="employee-cnh-category"
-                  name="cnhCategory"
-                  maxLength={3}
-                  defaultValue={initialValues.cnhCategory || ""}
-                />
-              </div>
-              <div>
-                <Label htmlFor="employee-cnh-expiration">Validade da CNH documentada</Label>
-                <Input
-                  id="employee-cnh-expiration"
-                  name="cnhExpiration"
-                  type="date"
-                  defaultValue={initialValues.cnhExpiration || ""}
-                />
-              </div>
-            </>
-          )}
+          <fieldset disabled={busy} className="space-y-4">
+            <div>
+              <Label htmlFor="employee-name">Nome completo</Label>
+              <Input
+                id="employee-name"
+                name="name"
+                required
+                minLength={3}
+                maxLength={180}
+                defaultValue={initialValues?.name || ""}
+              />
+            </div>
+            <div>
+              <Label htmlFor="employee-cpf">CPF</Label>
+              <Input
+                id="employee-cpf"
+                name="cpf"
+                required
+                inputMode="numeric"
+                maxLength={14}
+                defaultValue={initialValues?.cpf || ""}
+              />
+            </div>
+            <div>
+              <Label htmlFor="employee-company">Unidade</Label>
+              <select
+                id="employee-company"
+                name="companyId"
+                required
+                defaultValue={
+                  companies.some((c) => c.id === selectedCompany) ? selectedCompany : ""
+                }
+                className="w-full rounded-md border bg-background p-2 text-foreground"
+              >
+                <option value="">Selecione a unidade</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name || "Unidade sem nome"}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="employee-job">Cargo</Label>
+              <Input
+                id="employee-job"
+                name="jobTitle"
+                required
+                minLength={2}
+                maxLength={160}
+                defaultValue={initialValues?.jobTitle || ""}
+              />
+            </div>
+            <div>
+              <Label htmlFor="employee-department">Setor (necessário para emitir kit)</Label>
+              <Input id="employee-department" name="department" maxLength={240} />
+            </div>
+            {initialValues && (
+              <>
+                <div>
+                  <Label htmlFor="employee-birth">Data de nascimento documentada</Label>
+                  <Input
+                    id="employee-birth"
+                    name="birthDate"
+                    type="date"
+                    defaultValue={initialValues.birthDate || ""}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="employee-cnh-category">Categoria da CNH documentada</Label>
+                  <Input
+                    id="employee-cnh-category"
+                    name="cnhCategory"
+                    maxLength={3}
+                    defaultValue={initialValues.cnhCategory || ""}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="employee-cnh-expiration">Validade da CNH documentada</Label>
+                  <Input
+                    id="employee-cnh-expiration"
+                    name="cnhExpiration"
+                    type="date"
+                    defaultValue={initialValues.cnhExpiration || ""}
+                  />
+                </div>
+              </>
+            )}
+          </fieldset>
           {error && (
             <p role="alert" className="text-destructive">
               {error}

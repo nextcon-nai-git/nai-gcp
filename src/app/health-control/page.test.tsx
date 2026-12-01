@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   role: "ADMIN",
   targets: [] as QueueTarget[],
   asoLimits: [] as number[],
+  directoryScopes: [] as string[][],
 }));
 vi.mock("@/firebase", async () => {
   const React = await import("react");
@@ -56,16 +57,25 @@ vi.mock("@/firebase", async () => {
 });
 vi.mock("firebase/firestore", () => ({
   collection: (_db: unknown, ...path: string[]) => ({ path }),
-  query: (...args: Array<{ path?: string[]; kind?: string; count?: number }>) => {
+  query: (...args: Array<{ path?: string[]; kind?: string; count?: number; ids?: string[] }>) => {
     const path = args.find((arg) => arg.path)?.path;
     const limit = args.find((arg) => arg.kind === "limit")?.count;
     if (path?.at(-1) === "clinical_records") {
       state.asoLimits.push(limit || 0);
       return { kind: "aso", limit: limit || 0 };
     }
-    return {};
+    return { path, ids: args.find((arg) => arg.ids)?.ids || [] };
   },
-  where: () => ({}),
+  documentId: () => "__name__",
+  where: (_field: string, _operator: string, ids: string[]) => ({ ids }),
+  onSnapshot: (
+    target: { ids: string[] },
+    next: (value: { docs: Array<{ id: string; data: () => { name: string } }> }) => void
+  ) => {
+    state.directoryScopes.push(target.ids);
+    next({ docs: target.ids.map((id) => ({ id, data: () => ({ name: id }) })) });
+    return () => {};
+  },
   orderBy: () => ({}),
   limit: (count: number) => ({ kind: "limit", count }),
 }));
@@ -110,6 +120,7 @@ beforeEach(() => {
   state.role = "ADMIN";
   state.targets.length = 0;
   state.asoLimits.length = 0;
+  state.directoryScopes.length = 0;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
@@ -183,6 +194,7 @@ describe("fila clínica: data e expansão disponíveis na interface", () => {
     expect(rows("scheduled")).toBe(50);
     expect(container.textContent).not.toContain("company-a active");
     expect(section("active").textContent).toContain("company-b active");
+    expect(state.directoryScopes.at(-1)).toEqual(["company-b"]);
   });
   it("preserva a retomada e não oferece conclusão clínica a perfil sem autorização", async () => {
     await act(async () => root.render(<HealthControl />));

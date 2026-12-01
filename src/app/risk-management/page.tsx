@@ -77,8 +77,26 @@ const INITIAL_FORM = {
 export default function RiskInventoryPGR() {
   return (
     <React.Suspense fallback={<div className="p-6">Carregando inventário…</div>}>
-      <RiskInventoryContent />
+      <RiskInventoryScope />
     </React.Suspense>
+  );
+}
+function RiskInventoryScope() {
+  const { user, role, companyId, tenantId, isUserLoading } = useUser();
+  const { activeClientId } = useSgi();
+  const params = useSearchParams();
+  return (
+    <RiskInventoryContent
+      key={JSON.stringify([
+        user?.uid,
+        role,
+        companyId,
+        tenantId,
+        isUserLoading,
+        activeClientId,
+        params.toString(),
+      ])}
+    />
   );
 }
 function RiskInventoryContent() {
@@ -90,6 +108,17 @@ function RiskInventoryContent() {
   const { toast } = useToast();
   const [isOpen, setIsOpen] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
+  const [pendingDelete, setPendingDelete] = React.useState<OccupationalRisk | null>(null);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+  const active = React.useRef(true);
+  const saving = React.useRef(false);
+  const deleting = React.useRef(false);
+  React.useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [form, setForm] = React.useState(INITIAL_FORM);
 
   const profileRef = useMemoFirebase(() => {
@@ -142,7 +171,7 @@ function RiskInventoryContent() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!risksRef || !user || !companyId) return;
+    if (!risksRef || !user || !companyId || !canManage || saving.current) return;
 
     if (
       !form.hazard.trim() ||
@@ -159,6 +188,23 @@ function RiskInventoryContent() {
       return;
     }
 
+    if (
+      ![form.probability, form.severity].every(
+        (value) => Number.isInteger(value) && value >= 1 && value <= 5
+      ) ||
+      !Number.isInteger(form.exposedPeople) ||
+      form.exposedPeople < 1
+    ) {
+      toast({
+        title: "Confira a avaliação do risco",
+        description:
+          "Probabilidade e severidade devem ser inteiras entre 1 e 5; informe ao menos uma pessoa exposta.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    saving.current = true;
     setIsSaving(true);
     try {
       await addDoc(risksRef, {
@@ -168,6 +214,7 @@ function RiskInventoryContent() {
         createdAt: serverTimestamp(),
         createdBy: user.uid,
       });
+      if (!active.current) return;
       setForm(INITIAL_FORM);
       setIsOpen(false);
       toast({
@@ -175,23 +222,40 @@ function RiskInventoryContent() {
         description: "O item já aparece no inventário e na matriz de priorização.",
       });
     } catch {
-      toast({
-        title: "Não foi possível salvar",
-        description: "Confira sua permissão e tente novamente.",
-        variant: "destructive",
-      });
+      if (active.current)
+        toast({
+          title: "Não foi possível salvar",
+          description: "Confira sua permissão e tente novamente.",
+          variant: "destructive",
+        });
     } finally {
-      setIsSaving(false);
+      saving.current = false;
+      if (active.current) setIsSaving(false);
     }
   }
 
   async function handleDelete(risk: OccupationalRisk) {
-    if (!db || !companyId || !canManage) return;
+    if (
+      !db ||
+      !companyId ||
+      !canManage ||
+      pgrSource ||
+      risk.sourceType === "pgr" ||
+      deleting.current
+    )
+      return;
+    deleting.current = true;
+    setIsDeleting(true);
     try {
       await deleteDoc(doc(db, "companies", companyId, "risks", risk.id));
+      if (!active.current) return;
+      setPendingDelete(null);
       toast({ title: "Risco removido", description: `${risk.hazard} foi retirado do inventário.` });
     } catch {
-      toast({ title: "Não foi possível remover", variant: "destructive" });
+      if (active.current) toast({ title: "Não foi possível remover", variant: "destructive" });
+    } finally {
+      deleting.current = false;
+      if (active.current) setIsDeleting(false);
     }
   }
 
@@ -211,7 +275,12 @@ function RiskInventoryContent() {
           </p>
         </div>
 
-        <Dialog open={isOpen} onOpenChange={setIsOpen}>
+        <Dialog
+          open={isOpen}
+          onOpenChange={(open) => {
+            if (!saving.current) setIsOpen(open);
+          }}
+        >
           <DialogTrigger asChild>
             <Button
               disabled={!canManage || !companyId || pgrSource}
@@ -231,113 +300,149 @@ function RiskInventoryContent() {
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-5">
-              <div className="grid gap-4 md:grid-cols-2">
-                <Field label="Perigo ou agente *">
-                  <Input
-                    value={form.hazard}
-                    onChange={(e) => setForm({ ...form, hazard: e.target.value })}
-                    placeholder="Ex.: ruído contínuo"
-                  />
-                </Field>
-                <Field label="Categoria *">
-                  <Select
-                    value={form.category}
-                    onValueChange={(value: RiskCategory) => setForm({ ...form, category: value })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {RISK_CATEGORIES.map((category) => (
-                        <SelectItem key={category} value={category}>
-                          {category}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field label="Fonte ou circunstância *">
-                  <Input
-                    value={form.source}
-                    onChange={(e) => setForm({ ...form, source: e.target.value })}
-                    placeholder="Ex.: serra circular"
-                  />
-                </Field>
-                <Field label="Setor / GHE *">
-                  <Input
-                    value={form.ghe}
-                    onChange={(e) => setForm({ ...form, ghe: e.target.value })}
-                    placeholder="Ex.: produção A"
-                  />
-                </Field>
-                <Field label="Pessoas expostas">
-                  <Input
-                    min={1}
-                    type="number"
-                    value={form.exposedPeople}
-                    onChange={(e) => setForm({ ...form, exposedPeople: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Responsável *">
-                  <Input
-                    value={form.owner}
-                    onChange={(e) => setForm({ ...form, owner: e.target.value })}
-                    placeholder="Nome ou função"
-                  />
-                </Field>
-                <Field label="Probabilidade (1–5)">
-                  <Input
-                    min={1}
-                    max={5}
-                    type="number"
-                    value={form.probability}
-                    onChange={(e) => setForm({ ...form, probability: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Severidade (1–5)">
-                  <Input
-                    min={1}
-                    max={5}
-                    type="number"
-                    value={form.severity}
-                    onChange={(e) => setForm({ ...form, severity: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Prazo da ação *">
-                  <Input
-                    type="date"
-                    value={form.dueDate}
-                    onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
-                  />
-                </Field>
-                <div className="flex items-end">
-                  <div className="w-full rounded-xl border bg-slate-50 p-3 text-sm">
-                    Escore <strong>{calculateRiskScore(form.probability, form.severity)}</strong> ·{" "}
-                    {getRiskLevelLabel(
-                      getRiskLevel(calculateRiskScore(form.probability, form.severity))
-                    )}
+              <fieldset disabled={isSaving} className="space-y-5">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field label="Perigo ou agente *">
+                    <Input
+                      value={form.hazard}
+                      onChange={(e) => setForm({ ...form, hazard: e.target.value })}
+                      placeholder="Ex.: ruído contínuo"
+                    />
+                  </Field>
+                  <Field label="Categoria *">
+                    <Select
+                      disabled={isSaving}
+                      value={form.category}
+                      onValueChange={(value: RiskCategory) => setForm({ ...form, category: value })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {RISK_CATEGORIES.map((category) => (
+                          <SelectItem key={category} value={category}>
+                            {category}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Fonte ou circunstância *">
+                    <Input
+                      value={form.source}
+                      onChange={(e) => setForm({ ...form, source: e.target.value })}
+                      placeholder="Ex.: serra circular"
+                    />
+                  </Field>
+                  <Field label="Setor / GHE *">
+                    <Input
+                      value={form.ghe}
+                      onChange={(e) => setForm({ ...form, ghe: e.target.value })}
+                      placeholder="Ex.: produção A"
+                    />
+                  </Field>
+                  <Field label="Pessoas expostas">
+                    <Input
+                      min={1}
+                      type="number"
+                      value={form.exposedPeople}
+                      onChange={(e) => setForm({ ...form, exposedPeople: Number(e.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Responsável *">
+                    <Input
+                      value={form.owner}
+                      onChange={(e) => setForm({ ...form, owner: e.target.value })}
+                      placeholder="Nome ou função"
+                    />
+                  </Field>
+                  <Field label="Probabilidade (1–5)">
+                    <Input
+                      min={1}
+                      max={5}
+                      type="number"
+                      value={form.probability}
+                      onChange={(e) => setForm({ ...form, probability: Number(e.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Severidade (1–5)">
+                    <Input
+                      min={1}
+                      max={5}
+                      type="number"
+                      value={form.severity}
+                      onChange={(e) => setForm({ ...form, severity: Number(e.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Prazo da ação *">
+                    <Input
+                      type="date"
+                      value={form.dueDate}
+                      onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+                    />
+                  </Field>
+                  <div className="flex items-end">
+                    <div className="w-full rounded-xl border bg-slate-50 p-3 text-sm">
+                      Escore <strong>{calculateRiskScore(form.probability, form.severity)}</strong>{" "}
+                      ·{" "}
+                      {getRiskLevelLabel(
+                        getRiskLevel(calculateRiskScore(form.probability, form.severity))
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <Field label="Controles existentes ou propostos">
-                <Textarea
-                  value={form.controls}
-                  onChange={(e) => setForm({ ...form, controls: e.target.value })}
-                  placeholder="Descreva medidas de eliminação, substituição, engenharia, administrativas ou EPI."
-                />
-              </Field>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={isSaving}>
-                  {isSaving && <Loader2 className="mr-2 size-4 animate-spin" />}Salvar no inventário
-                </Button>
-              </DialogFooter>
+                <Field label="Controles existentes ou propostos">
+                  <Textarea
+                    value={form.controls}
+                    onChange={(e) => setForm({ ...form, controls: e.target.value })}
+                    placeholder="Descreva medidas de eliminação, substituição, engenharia, administrativas ou EPI."
+                  />
+                </Field>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
+                    Cancelar
+                  </Button>
+                  <Button type="submit" disabled={isSaving}>
+                    {isSaving && <Loader2 className="mr-2 size-4 animate-spin" />}Salvar no
+                    inventário
+                  </Button>
+                </DialogFooter>
+              </fieldset>
             </form>
           </DialogContent>
         </Dialog>
       </header>
+
+      <Dialog
+        open={!!pendingDelete}
+        onOpenChange={(open) => {
+          if (!open && !deleting.current) setPendingDelete(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Excluir risco do inventário?</DialogTitle>
+            <DialogDescription>
+              O registro de {pendingDelete?.hazard} será removido da empresa selecionada. Confira
+              antes de confirmar.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={isDeleting} onClick={() => setPendingDelete(null)}>
+              Cancelar exclusão
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={isDeleting || !canManage}
+              onClick={() => {
+                if (pendingDelete) void handleDelete(pendingDelete);
+              }}
+            >
+              {isDeleting && <Loader2 className="mr-2 size-4 animate-spin" />}Confirmar exclusão
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {!canManage && profile && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
@@ -465,10 +570,10 @@ function RiskInventoryContent() {
                       <TableCell className="pr-6 text-right">
                         <Button
                           aria-label={`Excluir ${risk.hazard}`}
-                          disabled={!canManage || risk.sourceType === "pgr"}
+                          disabled={!canManage || pgrSource || risk.sourceType === "pgr"}
                           variant="ghost"
                           size="icon"
-                          onClick={() => handleDelete(risk)}
+                          onClick={() => setPendingDelete(risk)}
                         >
                           <Trash2 className="size-4 text-slate-400" />
                         </Button>

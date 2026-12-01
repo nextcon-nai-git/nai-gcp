@@ -8,9 +8,11 @@ const m = vi.hoisted(() => ({
   } | null,
   scope: { activeClientId: "all", isGlobalStaff: true, isAuthorizedProvider: false },
   fetch: vi.fn(),
+  add: vi.fn(),
   update: vi.fn(),
   toast: vi.fn(),
   extract: vi.fn(),
+  token: vi.fn(),
   draft: null as unknown,
   profile: { role: "ADMIN", companyId: null as string | null, tenantId: null as string | null },
 }));
@@ -30,8 +32,10 @@ vi.mock("@/firebase", () => ({
 vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => m.scope }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: m.toast }) }));
-vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: async () => "token" }));
-vi.mock("@/ai/flows/document-autofill-flow", () => ({ extractDocumentAutofillData: m.extract }));
+vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: m.token }));
+vi.mock("@/ai/flows/document-ocr-autofill-flow", () => ({
+  extractDocumentAutofillData: m.extract,
+}));
 vi.mock("@/components/employees/employee-create-dialog", () => ({
   EmployeeCreateDialog: (p: { open: boolean; initialValues: unknown }) => {
     m.draft = p.initialValues;
@@ -49,7 +53,7 @@ vi.mock("firebase/firestore", () => ({
   orderBy: vi.fn(),
   where: vi.fn(),
   serverTimestamp: () => "server-time",
-  addDoc: vi.fn(),
+  addDoc: m.add,
   updateDoc: m.update,
   arrayUnion: vi.fn(),
   arrayRemove: vi.fn(),
@@ -82,8 +86,11 @@ beforeEach(() => {
   m.profile = { role: "ADMIN", companyId: null, tenantId: null };
   m.fetch.mockReset().mockResolvedValue(res({ employees: rows, truncated: false }));
   m.update.mockReset().mockResolvedValue(undefined);
+  m.add.mockReset().mockResolvedValue({ id: "synthetic-exam" });
   m.toast.mockReset();
   m.extract.mockReset();
+  m.token.mockReset().mockResolvedValue("token");
+  m.draft = null;
   vi.stubGlobal("fetch", m.fetch);
   vi.stubGlobal(
     "ResizeObserver",
@@ -111,7 +118,110 @@ async function openEmployee(name: string) {
   expect(row).toBeDefined();
   await act(async () => row!.click());
 }
+async function openExam() {
+  await v.render(<Page />);
+  await openEmployee("Pessoa sintética A");
+  await act(async () =>
+    v.button("Histórico").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+  );
+  await v.click("Lançar Exame");
+  await v.input('[role="dialog"] input[type="number"]', "95");
+  await v.input('[role="dialog"] input[type="date"]', "2026-11-30");
+}
+async function openExtraction() {
+  await v.render(<Page />);
+  await v.click("Captura NAI");
+  await v.input("textarea", "Nome: Pessoa sintética\nCPF: 52998224725");
+}
 describe("employee directory", () => {
+  it("allows clinical history for a legacy internal administrator", async () => {
+    m.profile = { role: "ADMIN", companyId: "nextcon", tenantId: null };
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    expect(v.button("Histórico").disabled).toBe(false);
+  });
+  it.each(["OPERATIONS", "PROVIDER", "CLIENT_ADMIN"])(
+    "does not grant clinical history to %s",
+    async (role) => {
+      m.profile = { role, companyId: "a", tenantId: "a" };
+      m.scope = { activeClientId: "a", isGlobalStaff: false, isAuthorizedProvider: false };
+      await v.render(<Page />);
+      await openEmployee("Pessoa sintética A");
+      expect(v.button("Histórico").disabled).toBe(true);
+      expect(m.add).not.toHaveBeenCalled();
+    }
+  );
+  it("serializes clinical result writes and confirms only after persistence", async () => {
+    const pending = deferred<unknown>();
+    m.add.mockReturnValueOnce(pending.promise);
+    await openExam();
+    await v.click("Salvar no Histórico Analítico");
+    await v.click("Salvar no Histórico Analítico");
+    expect(m.add).toHaveBeenCalledTimes(1);
+    expect(m.toast).not.toHaveBeenCalled();
+    await act(async () => pending.resolve({ id: "confirmed" }));
+    expect(m.add).toHaveBeenCalledWith(
+      "companies/a/employees/shared/exams",
+      expect.objectContaining({ value: 95, date: "2026-11-30", createdBy: "a" })
+    );
+    expect(m.toast).toHaveBeenCalledTimes(1);
+    expect(m.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Exame Registrado" }));
+  });
+  it("rejects an empty collection date and preserves a failed result for retry", async () => {
+    await openExam();
+    await v.input('[role="dialog"] input[type="date"]', "");
+    await v.click("Salvar no Histórico Analítico");
+    expect(m.add).not.toHaveBeenCalled();
+    await v.input('[role="dialog"] input[type="date"]', "2026-11-30");
+    m.add.mockRejectedValueOnce(Error("permission-denied"));
+    await v.click("Salvar no Histórico Analítico");
+    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("95");
+    await v.click("Salvar no Histórico Analítico");
+    expect(m.add).toHaveBeenCalledTimes(2);
+    expect(m.toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Exame Registrado" })
+    );
+  });
+  it("does not announce a clinical result after the selected company changes", async () => {
+    const pending = deferred<unknown>();
+    m.add.mockReturnValueOnce(pending.promise);
+    await openExam();
+    await v.click("Salvar no Histórico Analítico");
+    m.scope.activeClientId = "b";
+    await v.render(<Page />);
+    await act(async () => pending.resolve({ id: "confirmed" }));
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("does not start cancelled document extraction after delayed credentials", async () => {
+    const pending = deferred<string>();
+    m.token.mockReturnValueOnce(pending.promise);
+    await openExtraction();
+    await v.click("Executar Pré-cadastro");
+    await v.click("Close");
+    await act(async () => pending.resolve("old-token"));
+    expect(m.extract).not.toHaveBeenCalled();
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it.each(["edit", "close", "session"])(
+    "discards an extracted draft after %s invalidates the request",
+    async (change) => {
+      const pending = deferred<unknown>();
+      m.extract.mockReturnValueOnce(pending.promise);
+      await openExtraction();
+      await v.click("Executar Pré-cadastro");
+      expect(m.extract).toHaveBeenCalledOnce();
+      if (change === "edit") await v.input("textarea", "Nome: Outra pessoa sintética");
+      else if (change === "close") await v.click("Close");
+      else {
+        m.scope.activeClientId = "b";
+        await v.render(<Page />);
+      }
+      await act(async () => pending.resolve({ nomeCompleto: "Pessoa antiga" }));
+      expect(m.draft).toBeNull();
+      expect(m.toast).not.toHaveBeenCalled();
+      expect(document.body.textContent).not.toContain("Revisar antes de salvar");
+    }
+  );
   it("opens an administrative edit form for the selected employee", async () => {
     await v.render(<Page />);
     await openEmployee("Pessoa sintética B");

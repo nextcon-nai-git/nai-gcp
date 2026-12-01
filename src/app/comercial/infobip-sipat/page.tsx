@@ -33,8 +33,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { useUser, useFirestore } from "@/firebase";
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
+import { useSgi } from "@/contexts/sgi-context";
+import { TemplateProposalActions } from "@/components/commercial/template-proposal-actions";
 import {
   Table,
   TableBody,
@@ -47,12 +47,19 @@ import { cn } from "@/lib/utils";
 
 export default function InfobipSipatProposalPage() {
   const { toast } = useToast();
-  const db = useFirestore();
-  const { user } = useUser();
-
-  const [isConfirming, setIsConfirming] = React.useState(false);
-  const [isConfirmed, setIsConfirmed] = React.useState(false);
+  const { activeClientId } = useSgi();
   const [copiedLink, setCopiedLink] = React.useState(false);
+  const [copyingLink, setCopyingLink] = React.useState(false);
+  const copyPending = React.useRef(false);
+  const mounted = React.useRef(true);
+  const copyTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   const PROPOSAL = {
     code: "PROP-INFOBIP-SIPAT-2026",
@@ -152,54 +159,32 @@ export default function InfobipSipatProposalPage() {
     ],
   };
 
-  const handleConfirmProposal = async () => {
-    setIsConfirming(true);
+  const handleCopyLink = async () => {
+    if (copyPending.current) return;
+    copyPending.current = true;
+    setCopyingLink(true);
+    setCopiedLink(false);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
     try {
-      if (db) {
-        const proposalRef = doc(db, "proposals", "infobip_sipat_2026");
-        await setDoc(
-          proposalRef,
-          {
-            ...PROPOSAL,
-            status: "APROVADA",
-            confirmedAt: serverTimestamp(),
-            confirmedBy: user?.email || "operacional@nextconsaude.com.br",
-          },
-          { merge: true }
-        );
-
-        const taskRef = doc(db, "tasks", "task_infobip_sipat_delivery");
-        await setDoc(
-          taskRef,
-          {
-            title: "Semana SIPAT Infobip 2026 - Execução 29 e 30/09",
-            companyId: "INFOBIP_CURITIBA",
-            companyName: "INFOBIP BRASIL SERVIÇOS DE TECNOLOGIA LTDA",
-            type: "sipat",
-            status: "approved",
-            priority: "high",
-            totalValue: PROPOSAL.totalValue,
-            scheduledDates: ["2026-09-29", "2026-09-30"],
-            createdAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-
-      setIsConfirmed(true);
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(window.location.href);
+      if (!mounted.current) return;
+      setCopiedLink(true);
       toast({
-        title: "Proposta Confirmada!",
-        description:
-          "A proposta da Infobip foi formalizada e as turmas de 29 e 30/09 foram reservadas na escala.",
+        title: "Link copiado",
+        description: "Link da proposta comercial copiado para a área de transferência.",
       });
-    } catch (err: any) {
-      toast({
-        title: "Erro ao confirmar",
-        description: err.message,
-        variant: "destructive",
-      });
+      copyTimer.current = setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      if (mounted.current)
+        toast({
+          variant: "destructive",
+          title: "Não foi possível copiar o link",
+          description: "Copie o endereço na barra do navegador.",
+        });
     } finally {
-      setIsConfirming(false);
+      copyPending.current = false;
+      if (mounted.current) setCopyingLink(false);
     }
   };
 
@@ -238,11 +223,9 @@ export default function InfobipSipatProposalPage() {
             <Badge className="bg-accent text-slate-950 font-black text-[10px] px-3.5 h-8 uppercase tracking-wider">
               Semana SIPAT • Setembro/2026
             </Badge>
-            {isConfirmed && (
-              <Badge className="bg-emerald-500 text-slate-950 font-black text-[10px] px-3.5 h-8 uppercase tracking-wider animate-pulse">
-                Proposta Aprovada
-              </Badge>
-            )}
+            <Badge className="bg-white/10 text-white font-black text-[10px] px-3.5 h-8 uppercase tracking-wider">
+              Modelo para revisão
+            </Badge>
           </div>
         </div>
 
@@ -579,31 +562,26 @@ export default function InfobipSipatProposalPage() {
             Vamos formalizar a Semana SIPAT da Infobip?
           </h3>
           <p className="text-xs text-slate-300 max-w-xl font-medium">
-            Clique no botão ao lado para aprovar a proposta técnica, bloquear a agenda dos
-            facilitadores para os dias <strong>29 e 30/09/2026</strong> e emitir o contrato de
-            prestação de serviços.
+            Revise o escopo, os valores e as datas de referência de <strong>29 e 30/09/2026</strong>
+            antes de gerar o card comercial da Infobip. A aprovação, a contratação e a reserva de
+            agenda dependem de validação posterior.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <Button
-            variant="outline"
-            onClick={() => window.print()}
-            className="bg-white/10 hover:bg-white/20 text-white border-white/20 font-black text-xs uppercase tracking-wider rounded-2xl h-12 px-5 gap-2"
-          >
-            <Printer size={16} /> Imprimir Proposta
-          </Button>
+          {activeClientId !== "INFOBIP_CURITIBA" && (
+            <Button
+              variant="outline"
+              onClick={() => window.print()}
+              className="bg-white/10 hover:bg-white/20 text-white border-white/20 font-black text-xs uppercase tracking-wider rounded-2xl h-12 px-5 gap-2"
+            >
+              <Printer size={16} /> Imprimir Proposta
+            </Button>
+          )}
 
           <Button
-            onClick={() => {
-              navigator.clipboard.writeText(window.location.href);
-              setCopiedLink(true);
-              toast({
-                title: "Link Copiado!",
-                description: "Link da proposta comercial copiado para a área de transferência.",
-              });
-              setTimeout(() => setCopiedLink(false), 2500);
-            }}
+            onClick={handleCopyLink}
+            disabled={copyingLink}
             variant="outline"
             className="bg-white/10 hover:bg-white/20 text-white border-white/20 font-black text-xs uppercase tracking-wider rounded-2xl h-12 px-5 gap-2"
           >
@@ -611,14 +589,52 @@ export default function InfobipSipatProposalPage() {
             {copiedLink ? "Copiado!" : "Copiar Link"}
           </Button>
 
-          <Button
-            onClick={handleConfirmProposal}
-            disabled={isConfirming || isConfirmed}
-            className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs uppercase tracking-widest rounded-2xl h-12 px-7 gap-2 shadow-xl hover:scale-105 transition-all"
-          >
-            {isConfirmed ? <CheckCircle2 size={18} /> : <ArrowRight size={18} />}
-            {isConfirmed ? "Proposta Formalizada" : "Aprovar & Confirmar SIPAT"}
-          </Button>
+          <div className="w-full rounded-2xl bg-white p-4 text-slate-900">
+            {activeClientId === "INFOBIP_CURITIBA" ? (
+              <TemplateProposalActions
+                proposal={{
+                  title: `${PROPOSAL.code}: ${PROPOSAL.title}`,
+                  priority: "high",
+                  totalValue: PROPOSAL.totalValue,
+                  metadata: {
+                    template: PROPOSAL.code,
+                    period: PROPOSAL.period,
+                    totalHours: PROPOSAL.totalHours,
+                  },
+                  checklist: [
+                    {
+                      id: "scope",
+                      text: "Revisar escopo e valores com a Infobip",
+                      checked: false,
+                      mandatory: true,
+                    },
+                    {
+                      id: "schedule",
+                      text: "Confirmar novas datas e disponibilidade dos facilitadores",
+                      checked: false,
+                      mandatory: true,
+                    },
+                    {
+                      id: "contract",
+                      text: "Validar aprovação e contrato antes da reserva",
+                      checked: false,
+                      mandatory: true,
+                    },
+                  ],
+                }}
+              />
+            ) : (
+              <div className="space-y-2">
+                <Button disabled aria-describedby="proposal-save-status">
+                  Gerar Proposta
+                </Button>
+                <p id="proposal-save-status" className="text-xs text-muted-foreground">
+                  Selecione a unidade Infobip Curitiba no cabeçalho para gerar o card desta
+                  proposta.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       </Card>
     </div>
