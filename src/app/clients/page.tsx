@@ -1035,30 +1035,90 @@ function SwipeableCompanyRow({
 }) {
   const [dragOffset, setDragOffset] = React.useState(0);
   const [isDragging, setIsDragging] = React.useState(false);
-  const startXRef = React.useRef(0);
+  const gesture = React.useRef<{
+    pointerId: number;
+    startX: number;
+    moved: boolean;
+    element: HTMLElement;
+  } | null>(null);
+  const suppressSwipeClick = React.useRef(false);
   const [activeAction, setActiveAction] = React.useState<"none" | "delete" | "toggle">("none");
 
-  const handlePointerDown = (e: React.PointerEvent) => {
-    if (disabled || e.button !== 0) return;
-    startXRef.current = e.clientX;
-    setIsDragging(true);
+  const isCardSurface = (target: EventTarget, card: HTMLElement) =>
+    target instanceof Element &&
+    card.contains(target) &&
+    !target.closest(
+      'button, a, input, select, textarea, label, summary, [role="button"], [role="link"], [contenteditable]'
+    );
+
+  const releaseGesture = () => {
+    const current = gesture.current;
+    // Releasing capture may dispatch lostpointercapture synchronously.
+    gesture.current = null;
+    setIsDragging(false);
+    if (current?.element.hasPointerCapture?.(current.pointerId)) {
+      current.element.releasePointerCapture(current.pointerId);
+    }
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!isDragging) return;
-    const diff = e.clientX - startXRef.current;
+  const cancelGesture = () => {
+    if (!gesture.current) return;
+    releaseGesture();
+    suppressSwipeClick.current = true;
+    setActiveAction("none");
+    setDragOffset(0);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      disabled ||
+      e.button !== 0 ||
+      e.isPrimary === false ||
+      e.defaultPrevented ||
+      gesture.current ||
+      !isCardSurface(e.target, e.currentTarget)
+    )
+      return;
+    gesture.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      moved: false,
+      element: e.currentTarget,
+    };
+    suppressSwipeClick.current = false;
+    setActiveAction("none");
+    setDragOffset(0);
+    setIsDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const current = gesture.current;
+    if (!current || e.pointerId !== current.pointerId) return;
+    if (disabled || (e.buttons & 1) === 0) {
+      cancelGesture();
+      return;
+    }
+    const diff = e.clientX - current.startX;
+    current.moved ||= Math.abs(diff) >= 5;
     const clamped = Math.max(-240, Math.min(260, diff));
     setDragOffset(clamped);
   };
 
-  const handlePointerUp = () => {
-    if (!isDragging) return;
-    setIsDragging(false);
-
-    if (dragOffset > 65) {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const current = gesture.current;
+    if (!current || e.pointerId !== current.pointerId) return;
+    if (disabled) {
+      cancelGesture();
+      return;
+    }
+    const offset = e.clientX - current.startX;
+    suppressSwipeClick.current = current.moved || Math.abs(offset) >= 5;
+    releaseGesture();
+    if (offset > 65) {
       setActiveAction("delete");
       setDragOffset(260);
-    } else if (dragOffset < -65) {
+    } else if (offset < -65) {
       setActiveAction("toggle");
       setDragOffset(-220);
     } else {
@@ -1067,7 +1127,13 @@ function SwipeableCompanyRow({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId === gesture.current?.pointerId) cancelGesture();
+  };
+
   const resetSwipe = () => {
+    releaseGesture();
+    suppressSwipeClick.current = false;
     setActiveAction("none");
     setDragOffset(0);
   };
@@ -1172,7 +1238,7 @@ function SwipeableCompanyRow({
 
       {/* CARD CONTEÚDO PRINCIPAL */}
       <div
-        style={{ transform: `translateX(${dragOffset}px)` }}
+        style={{ transform: `translateX(${dragOffset}px)`, touchAction: "pan-y" }}
         className={cn(
           "relative z-10 bg-white p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 cursor-grab active:cursor-grabbing transition-transform duration-150 border-none",
           isDragging && "transition-none",
@@ -1181,7 +1247,15 @@ function SwipeableCompanyRow({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onClick={() => {
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
+        onClick={(event) => {
+          if (!isCardSurface(event.target, event.currentTarget)) return;
+          if (suppressSwipeClick.current) {
+            suppressSwipeClick.current = false;
+            event.preventDefault();
+            return;
+          }
           if (activeAction === "none" && Math.abs(dragOffset) < 5) {
             onSelect();
           }

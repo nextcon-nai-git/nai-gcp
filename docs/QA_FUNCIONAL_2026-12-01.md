@@ -94,6 +94,31 @@ O mesmo bloqueio foi reproduzido na edição de clientes publicada, apenas abrin
 
 Durante a preparação desse complemento, o PR #311 foi integrado por trabalho concorrente no commit `cc666918d6a86624a135e32c80b9196c17683080`. Sua alteração de escopo do diretório para prestadores foi incorporada como base e preservada; o complemento de interface não altera as regras de acesso.
 
-A verificação local completa do complemento aprovou **5.238 testes em 430 arquivos**, incluindo 34 casos novos de regressão. Cobertura: 79,66% das linhas, 72,09% dos ramos, 77,85% das instruções e 74,57% das funções. TypeScript e formatação passaram; o lint manteve zero erros e os mesmos 1.171 avisos. A publicação depende também das validações e do build isolado no CI desse complemento.
+A verificação local completa do complemento aprovou **5.238 testes em 430 arquivos**, incluindo 34 casos novos de regressão. Cobertura: 79,66% das linhas, 72,09% dos ramos, 77,85% das instruções e 74,57% das funções. TypeScript e formatação passaram; o lint manteve zero erros e os mesmos 1.171 avisos.
 
 O acionamento da impressão foi verificado por testes automatizados e por clique na interface. O navegador da revisão não expôs uma prévia de impressão; portanto, a paginação visual do PDF final não foi certificada nesta execução.
+
+## Conferência após a segunda publicação
+
+O [PR #313](https://github.com/nextcon-nai-git/nai-gcp/pull/313) foi integrado no commit `72b89b6baf14e57a9efcba56e994043d64f88b7e`, com a mesma árvore revisada localmente. O [App Hosting](https://github.com/nextcon-nai-git/nai-gcp/runs/142506892781) confirmou o lançamento `2026-12-01-004` às 05h44min59s de 01/12/2026, no horário de Brasília.
+
+- [CI de main](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46608375595): 5.238 testes aprovados, 157 páginas compiladas e leitura de imagem/PDF sintéticos pelo pacote OCR.
+- [Validação Firebase](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46608375414): 316 testes de regras em 32 arquivos, além da suíte da aplicação, aprovados. A contagem inclui a alteração concorrente do PR #311.
+- [Segurança](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46608375533): CodeQL e auditoria aprovados. Os três jobs pulados correspondiam às condições previstas de revisão de dependências em PR e publicações manuais.
+- Os filtros de arquivos não acionaram nova publicação SST ou RD. A identidade de publicação SST continua sendo uma pendência separada.
+
+Na aplicação recarregada, a sequência **Novo → Ver Todas as Ações → buscar empresa autorizada → fechar** restituiu os cliques e o foco em Novo. O menu reabriu e o atalho NAI importa navegou corretamente. Ctrl+K nos menus Novo, conta e empresa abriu a busca, e Escape devolveu o foco ao acionador correspondente.
+
+Em prestadores, Editar Dados abriu e fechou, e o menu reabriu. Na equipe NXC, Editar e Ficha de Registro Oficial abriram e fecharam, com devolução de foco e liberação da página. Os três controles deslizantes do simulador foram encontrados pelos nomes acessíveis; folha zero apresentou resultado zero, sem valores inválidos. O diagnóstico real de IA continuou retornando `AUTHORIZATION`.
+
+Em clientes, o fechamento do editor também restituiu `pointer-events` e o foco. Entretanto, a repetição do clique revelou outro defeito: o cartão deslizava involuntariamente e exibia a ação de inativação. A abertura do menu iniciava também o gesto de arraste do cartão; a liberação do ponteiro no popup podia não chegar ao cartão, deixando o gesto ativo. Eventos de itens de menu renderizados fora do cartão também propagavam pela árvore React. A sequência foi reproduzida com componentes reais e dados sintéticos: o cartão terminava em `translateX(-220px)` após fechar o editor, embora nenhum arraste tivesse sido solicitado. Esse caso motivou um terceiro complemento específico para o gesto do cartão.
+
+Nenhum cadastro real foi alterado, inativado ou excluído nessas verificações.
+
+## Complemento do gesto do cartão de clientes
+
+O cartão agora inicia o gesto somente na própria superfície, excluindo botões, links, campos e eventos originados em conteúdo portado. Cada gesto acompanha o ponteiro que o iniciou, captura sua liberação e termina também em cancelamento, perda da captura ou retorno do mouse sem botão pressionado. A liberação da captura não desfaz uma ação lateral intencional. Um arraste curto não seleciona o cliente por acidente; o clique comum seguinte continua funcionando. O movimento vertical por toque permanece permitido.
+
+Foram acrescentados oito casos de regressão à suíte existente. Os **36 testes das duas suítes de clientes** passaram, incluindo a sequência real do menu, os dois sentidos do arraste, cancelamento, perda da captura, liberação fora do cartão, segundo ponteiro, edição direta e perfil somente leitura. O caso principal falhava antes com deslocamento de -220 px e passou depois com o cartão na posição original. TypeScript e formatação completa passaram; o lint dos arquivos alterados apresentou zero erros e 13 avisos anteriores.
+
+Esse complemento altera apenas a página de clientes, seus testes e este relatório. Regras de acesso, dependências e gravações permanecem fora do delta. A validação completa, o build isolado e a publicação correspondente devem ser conferidos no PR e no SHA integrado; a aprovação local dessas duas suítes não substitui essa evidência.
