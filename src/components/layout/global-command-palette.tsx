@@ -25,6 +25,7 @@ import {
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useSgi } from "@/contexts/sgi-context";
 import type { DirectoryCompany } from "@/hooks/use-company-directory";
+import { BRITANIA_ANCHOR } from "@/lib/britania-group";
 import { cn } from "@/lib/utils";
 
 interface CommandItem {
@@ -52,7 +53,7 @@ export function GlobalCommandPalette({
   companies?: readonly DirectoryCompany[];
 }) {
   const router = useRouter();
-  const { setActiveClientId } = useSgi();
+  const { setActiveClientId, isGlobalStaff } = useSgi();
   const [query, setQuery] = React.useState("");
   const [selectedIndex, setSelectedIndex] = React.useState(0);
 
@@ -114,7 +115,7 @@ export function GlobalCommandPalette({
     },
     {
       id: "action-epi",
-      title: "Entrega de EPI Digital e Biometria",
+      title: "Entrega de EPI Digital",
       subtitle: "Gestão de CA, fichas de EPI e conformidade NR-06",
       category: "actions",
       icon: HardHat,
@@ -151,10 +152,13 @@ export function GlobalCommandPalette({
     badge: "Cliente",
     action: () => {
       setActiveClientId(comp.id);
-      if (comp.id === "grupo_avp") {
-        router.push("/clients/grupo-avp");
-      } else if (comp.id === "cassi_matriz" || comp.id.includes("cassi")) {
+      const lower = comp.id.toLowerCase();
+      if (isGlobalStaff && comp.id === BRITANIA_ANCHOR) {
+        router.push("/clients/grupo-britania");
+      } else if (lower === "cassi_matriz" || lower.includes("cassi")) {
         router.push("/clients/cassi");
+      } else if (lower === "grupo_avp" || lower.includes("grupo-avp") || lower.includes("avp")) {
+        router.push("/clients/grupo-avp");
       } else {
         router.push(`/clients/${encodeURIComponent(comp.id)}`);
       }
@@ -206,7 +210,7 @@ export function GlobalCommandPalette({
     {
       id: "mod-providers",
       title: "Buscador Nacional de Clínicas",
-      subtitle: "Rede credenciada em mais de 100 municípios",
+      subtitle: "Consultar clínicas e prestadores cadastrados",
       category: "modules",
       icon: MapPin,
       href: "/providers",
