@@ -93,6 +93,23 @@ async function key(value: string) {
   );
 }
 
+function tapKey(value: string, modifiers: KeyboardEventInit = {}) {
+  const target = document.activeElement || document.body;
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...modifiers })
+  );
+  // A short press releases the key before Radix's scheduled focus callback.
+  target.dispatchEvent(new KeyboardEvent("keyup", { key: value, bubbles: true, ...modifiers }));
+}
+
+function expectSelectedAndFocused(value: number) {
+  expect(document.activeElement).toBe(stars()[value - 1]);
+  expect(stars()[value - 1].getAttribute("aria-checked")).toBe("true");
+  expect(stars().filter((button) => button.getAttribute("aria-checked") === "true")).toHaveLength(
+    1
+  );
+}
+
 beforeEach(() => {
   v = ui();
   m.user = { uid: "feedback-user-a", email: "feedback-a@example.test" };
@@ -153,6 +170,122 @@ describe("platform feedback rating and submission", () => {
     await key("ArrowLeft");
     expect(document.activeElement).toBe(stars()[4]);
     expect(stars()[4].getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps short and held arrow presses consistent and submits the final keyboard rating", async () => {
+    await open();
+    await selectRating(2);
+    await act(async () => stars()[1].focus());
+    await act(async () => tapKey("ArrowRight"));
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(3);
+    await key("ArrowRight");
+    expectSelectedAndFocused(4);
+    await act(async () => tapKey("ArrowLeft"));
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(3);
+    await act(async () => send().click());
+    expect(m.write).toHaveBeenCalledWith(
+      { path: "feedback" },
+      expect.objectContaining({ rating: 3 })
+    );
+  });
+
+  it.each([
+    ["ArrowRight", 5, 1],
+    ["ArrowLeft", 1, 5],
+    ["ArrowDown", 5, 1],
+    ["ArrowUp", 1, 5],
+  ] as const)("wraps a short %s press from %i to %i", async (arrow, initial, expected) => {
+    await open();
+    await selectRating(initial);
+    await act(async () => stars()[initial - 1].focus());
+    await act(async () => tapKey(arrow));
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(expected);
+  });
+
+  it("handles two short presses in one frame without losing a step or applying stale focus", async () => {
+    await open();
+    await selectRating(2);
+    await act(async () => stars()[1].focus());
+    await act(async () => {
+      tapKey("ArrowRight");
+      tapKey("ArrowRight");
+    });
+    expectSelectedAndFocused(4);
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(4);
+  });
+
+  it("does not move focus back after a later pointer selection", async () => {
+    await open();
+    await selectRating(2);
+    await act(async () => stars()[1].focus());
+    await act(async () => {
+      tapKey("ArrowRight");
+      stars()[4].focus();
+      stars()[4].click();
+    });
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(5);
+  });
+
+  it("clears a stationary pointer preview when the rating changes by keyboard", async () => {
+    await open();
+    await selectRating(2);
+    await act(async () => {
+      stars()[4].dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      stars()[1].focus();
+    });
+    expect(stars()[4].querySelector("svg")?.classList.contains("fill-accent")).toBe(true);
+    await act(async () => tapKey("ArrowRight"));
+    await finishFocusLifecycle();
+    expect(stars()[2].querySelector("svg")?.classList.contains("fill-accent")).toBe(true);
+    expect(stars()[3].querySelector("svg")?.classList.contains("fill-accent")).toBe(false);
+    expect(stars()[4].querySelector("svg")?.classList.contains("fill-accent")).toBe(false);
+  });
+
+  it("moves from the focused radio when focus and the selected rating differ", async () => {
+    await open();
+    await selectRating(5);
+    await act(async () => stars()[1].focus());
+    expect(stars()[4].getAttribute("aria-checked")).toBe("true");
+    await act(async () => tapKey("ArrowRight"));
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(3);
+  });
+
+  it.each(["shiftKey", "ctrlKey", "altKey", "metaKey"] as const)(
+    "leaves %s arrow shortcuts unchanged",
+    async (modifier) => {
+      await open();
+      await selectRating(2);
+      await act(async () => stars()[1].focus());
+      await act(async () => tapKey("ArrowRight", { [modifier]: true }));
+      await finishFocusLifecycle();
+      expectSelectedAndFocused(2);
+      expect(m.write).not.toHaveBeenCalled();
+    }
+  );
+
+  it("does not change rating or schedule focus after submission starts in the same frame", async () => {
+    const pending = deferred<{ id: string }>();
+    m.write.mockReturnValue(pending.promise);
+    await fill();
+    await act(async () => stars()[3].focus());
+    await act(async () => {
+      send().click();
+      tapKey("ArrowRight");
+    });
+    await finishFocusLifecycle();
+    expectSelectedAndFocused(4);
+    expect(m.write).toHaveBeenCalledOnce();
+    expect(m.write).toHaveBeenCalledWith(
+      { path: "feedback" },
+      expect.objectContaining({ rating: 4 })
+    );
+    await act(async () => pending.resolve({ id: "synthetic-feedback" }));
   });
 
   it("exposes the selection, rating meaning and comment through associated controls", async () => {

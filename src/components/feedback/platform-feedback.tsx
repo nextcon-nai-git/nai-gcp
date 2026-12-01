@@ -210,6 +210,45 @@ function PlatformFeedbackSession() {
                   aria-label={`${star} ${star === 1 ? "estrela" : "estrelas"}: ${ratingDescriptions[star - 1]}`}
                   onMouseEnter={() => setHoveredRating(star)}
                   onMouseLeave={() => setHoveredRating(0)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.defaultPrevented ||
+                      event.target !== event.currentTarget ||
+                      event.altKey ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    let step =
+                      event.key === "ArrowRight" || event.key === "ArrowDown"
+                        ? 1
+                        : event.key === "ArrowLeft" || event.key === "ArrowUp"
+                          ? -1
+                          : 0;
+                    if (!step) return;
+                    // Select and focus together: a short keyup can precede Radix's
+                    // deferred focus, leaving selection behind or moving focus later.
+                    event.preventDefault();
+                    if (submitting.current || !active.current) return;
+                    const group = event.currentTarget.closest('[role="radiogroup"]');
+                    if (
+                      group?.getAttribute("dir") === "rtl" &&
+                      event.key !== "ArrowDown" &&
+                      event.key !== "ArrowUp"
+                    )
+                      step *= -1;
+                    const next =
+                      ((star - 1 + step + ratingDescriptions.length) % ratingDescriptions.length) +
+                      1;
+                    const target = group?.querySelector<HTMLButtonElement>(
+                      `[role="radio"][value="${next}"]`
+                    );
+                    if (!target || target.disabled) return;
+                    setHoveredRating(0);
+                    setRating(next);
+                    target.focus();
+                  }}
                   className="rounded-full transition-all hover:scale-125 active:scale-95 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-4 disabled:pointer-events-none disabled:opacity-60"
                 >
                   <Star
