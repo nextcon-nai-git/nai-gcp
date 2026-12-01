@@ -11,14 +11,12 @@ import {
   Fingerprint,
   Search,
   Loader2,
-  Zap,
   Building2,
   CheckCircle2,
   Brain,
   Sparkles,
   FileText,
   Save,
-  Check,
   Award,
   RefreshCw,
   Clock,
@@ -530,7 +528,7 @@ function PpeManagementSession() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {/* Modal Nova Entrega com Assinatura Digital */}
+          {/* Modal Nova Entrega para conferência de aceite e assinatura */}
           <Dialog open={isNewDeliveryOpen} onOpenChange={setIsNewDeliveryOpen}>
             <DialogTrigger asChild>
               <Button className="bg-emerald-600 hover:bg-emerald-700 text-white h-11 px-5 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-lg gap-2">
@@ -551,10 +549,14 @@ function PpeManagementSession() {
               <form onSubmit={handleCreateDigitalDelivery} className="p-6 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-employee"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       Nome do Colaborador *
                     </label>
                     <Input
+                      id="ppe-delivery-employee"
                       required
                       placeholder="Ex: Carlos Eduardo Silva"
                       value={deliveryForm.employeeName}
@@ -565,10 +567,14 @@ function PpeManagementSession() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-document"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       CPF ou Matrícula *
                     </label>
                     <Input
+                      id="ppe-delivery-document"
                       required
                       placeholder="000.000.000-00"
                       value={deliveryForm.cpfMatricula}
@@ -582,10 +588,14 @@ function PpeManagementSession() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-role"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       Função / Cargo
                     </label>
                     <Input
+                      id="ppe-delivery-role"
                       placeholder="Ex: Soldador, Eletricista"
                       value={deliveryForm.roleName}
                       onChange={(e) =>
@@ -595,10 +605,14 @@ function PpeManagementSession() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-date"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       Data da Entrega
                     </label>
                     <Input
+                      id="ppe-delivery-date"
                       type="date"
                       value={deliveryForm.deliveryDate}
                       onChange={(e) =>
@@ -611,10 +625,14 @@ function PpeManagementSession() {
 
                 {/* Seleção do EPI a partir do Catálogo Estruturado */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-500">
+                  <label
+                    htmlFor="ppe-delivery-equipment"
+                    className="text-[10px] font-black uppercase text-slate-500"
+                  >
                     Selecione o EPI do catálogo de referência *
                   </label>
                   <select
+                    id="ppe-delivery-equipment"
                     className="w-full h-11 px-3 border rounded-xl text-xs font-bold bg-white text-slate-800"
                     value={deliveryForm.selectedPpeId}
                     onChange={(e) =>
@@ -671,10 +689,14 @@ function PpeManagementSession() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-quantity"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       Quantidade
                     </label>
                     <Input
+                      id="ppe-delivery-quantity"
                       type="number"
                       min={1}
                       max={50}
@@ -686,10 +708,14 @@ function PpeManagementSession() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-500">
+                    <label
+                      htmlFor="ppe-delivery-reason"
+                      className="text-[10px] font-black uppercase text-slate-500"
+                    >
                       Motivo do Fornecimento
                     </label>
                     <select
+                      id="ppe-delivery-reason"
                       className="w-full h-10 px-3 border rounded-xl text-xs font-bold bg-white"
                       value={deliveryForm.reason}
                       onChange={(e) =>
@@ -1021,7 +1047,10 @@ function PpeManagementSession() {
       {/* Tabs: Entregas vs Catálogo */}
       <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as any)} className="w-full">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-4">
-          <TabsList className="bg-slate-100 p-1 rounded-2xl h-12">
+          <TabsList
+            aria-label="Áreas do controle de EPI"
+            className="bg-slate-100 p-1 rounded-2xl h-12"
+          >
             <TabsTrigger
               value="deliveries"
               className="rounded-xl px-5 text-xs font-black uppercase data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-xs"
@@ -1040,6 +1069,7 @@ function PpeManagementSession() {
             <div className="relative w-full md:w-80">
               <Search className="absolute left-3 top-3 size-4 text-slate-300" />
               <Input
+                aria-label="Buscar colaborador, EPI ou C.A."
                 placeholder="Buscar colaborador, EPI ou C.A..."
                 className="pl-10 h-11 border-none bg-white shadow-xs text-xs rounded-xl font-bold"
                 value={searchTerm}
@@ -1049,6 +1079,7 @@ function PpeManagementSession() {
           ) : (
             <div className="flex gap-2">
               <Input
+                aria-label="Filtrar catálogo por função"
                 placeholder="Filtrar por função (ex: Soldador, Eletricista)..."
                 className="w-64 h-11 border-none bg-white shadow-xs text-xs rounded-xl font-bold"
                 value={catalogRoleFilter}
@@ -1071,10 +1102,14 @@ function PpeManagementSession() {
                   </DialogHeader>
                   <form onSubmit={handleAddNewPpe} className="space-y-4 pt-2">
                     <div className="space-y-1">
-                      <label className="text-[10px] font-black uppercase text-slate-500">
+                      <label
+                        htmlFor="ppe-catalog-description"
+                        className="text-[10px] font-black uppercase text-slate-500"
+                      >
                         Descrição do Equipamento *
                       </label>
                       <Input
+                        id="ppe-catalog-description"
                         required
                         placeholder="Ex: Óculos de Proteção Ampla Visão"
                         value={newPpeForm.name}
@@ -1084,10 +1119,14 @@ function PpeManagementSession() {
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-[10px] font-black uppercase text-slate-500">
+                        <label
+                          htmlFor="ppe-catalog-ca"
+                          className="text-[10px] font-black uppercase text-slate-500"
+                        >
                           Nº do C.A. (MTE) *
                         </label>
                         <Input
+                          id="ppe-catalog-ca"
                           required
                           placeholder="Ex: 45678"
                           value={newPpeForm.caNumber}
@@ -1098,10 +1137,14 @@ function PpeManagementSession() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[10px] font-black uppercase text-slate-500">
+                        <label
+                          htmlFor="ppe-catalog-expiration"
+                          className="text-[10px] font-black uppercase text-slate-500"
+                        >
                           Validade do C.A. *
                         </label>
                         <Input
+                          id="ppe-catalog-expiration"
                           required
                           type="date"
                           value={newPpeForm.caExpirationDate}
@@ -1114,10 +1157,14 @@ function PpeManagementSession() {
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-[10px] font-black uppercase text-slate-500">
+                        <label
+                          htmlFor="ppe-catalog-manufacturer"
+                          className="text-[10px] font-black uppercase text-slate-500"
+                        >
                           Fabricante
                         </label>
                         <Input
+                          id="ppe-catalog-manufacturer"
                           placeholder="Ex: 3M, Danny"
                           value={newPpeForm.manufacturer}
                           onChange={(e) =>
@@ -1127,10 +1174,14 @@ function PpeManagementSession() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[10px] font-black uppercase text-slate-500">
+                        <label
+                          htmlFor="ppe-catalog-category"
+                          className="text-[10px] font-black uppercase text-slate-500"
+                        >
                           Categoria
                         </label>
                         <select
+                          id="ppe-catalog-category"
                           className="w-full h-10 px-2 border rounded-xl text-xs font-bold bg-white"
                           value={newPpeForm.category}
                           onChange={(e) =>
@@ -1149,10 +1200,14 @@ function PpeManagementSession() {
                       </div>
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[10px] font-black uppercase text-slate-500">
+                      <label
+                        htmlFor="ppe-catalog-roles"
+                        className="text-[10px] font-black uppercase text-slate-500"
+                      >
                         Funções Compatíveis (separadas por vírgula)
                       </label>
                       <Input
+                        id="ppe-catalog-roles"
                         placeholder="Ex: Soldador, Caldeireiro, Mecânico"
                         value={newPpeForm.compatibleRoles}
                         onChange={(e) =>
@@ -1202,7 +1257,7 @@ function PpeManagementSession() {
                       <TableHead>Colaborador / Função</TableHead>
                       <TableHead>Equipamento / Marca</TableHead>
                       <TableHead className="text-center">C.A. (MTE) & Validade</TableHead>
-                      <TableHead className="pr-8 text-right">Autenticidade</TableHead>
+                      <TableHead className="pr-8 text-right">Assinatura e origem</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1247,25 +1302,41 @@ function PpeManagementSession() {
                         </TableCell>
                         <TableCell className="pr-8 text-right">
                           <div className="flex flex-col items-end gap-1">
-                            {del.createdVia === "NR06_DIGITAL_ENGINE" ? (
-                              <Badge className="bg-emerald-600 text-white border-none text-[8px] font-black uppercase gap-1 px-2 h-5">
-                                <Check className="size-3" /> Assinatura Digital NR-06
-                              </Badge>
-                            ) : del.createdVia === "NAI_VISION_AI" ? (
-                              <Badge className="bg-primary text-accent border-none text-[8px] font-black uppercase gap-1 px-2 h-5">
-                                <Brain className="size-3" /> NAI Vision AI
-                              </Badge>
-                            ) : (
-                              <Badge className="bg-blue-100 text-blue-800 border-none text-[8px] font-black uppercase gap-1 px-2 h-5">
-                                <Zap className="size-3" /> Biometria Digital
-                              </Badge>
+                            <Badge
+                              variant="outline"
+                              className="text-[8px] font-black uppercase gap-1 px-2 min-h-5"
+                            >
+                              <FileText className="size-3" />
+                              {del.signed === true
+                                ? "Assinatura informada no registro"
+                                : del.signed === false
+                                  ? "Assinatura pendente"
+                                  : "Assinatura não informada"}
+                            </Badge>
+                            {del.signed === true && (
+                              <span className="text-[9px] text-slate-500">
+                                Autenticidade não verificada nesta tela.
+                              </span>
                             )}
-                            {del.signatureHash && (
+                            {del.signatureDetectedByOcr === true && (
+                              <span className="text-[9px] text-slate-500">
+                                Indício apontado pelo OCR; confira a ficha.
+                              </span>
+                            )}
+                            <span className="text-[9px] text-slate-500">
+                              Origem:{" "}
+                              {del.createdVia === "NR06_DIGITAL_ENGINE"
+                                ? "formulário de entrega"
+                                : del.createdVia === "NAI_VISION_AI"
+                                  ? "leitura OCR"
+                                  : "não informada"}
+                            </span>
+                            {typeof del.signatureHash === "string" && del.signatureHash && (
                               <span
                                 className="text-[8px] font-mono text-slate-400"
                                 title={del.signatureHash}
                               >
-                                HASH: {del.signatureHash.substring(0, 12)}...
+                                Referência: {del.signatureHash.substring(0, 12)}...
                               </span>
                             )}
                           </div>
@@ -1362,6 +1433,7 @@ function PpeManagementSession() {
                         </TableCell>
                         <TableCell className="pr-8 text-right">
                           <Button
+                            aria-label={`Registrar entrega de ${item.name}, C.A. ${item.caNumber}`}
                             size="sm"
                             variant="outline"
                             onClick={() => {

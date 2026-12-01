@@ -32,13 +32,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Table,
   TableBody,
   TableCell,
@@ -302,62 +295,67 @@ function RiskInventoryContent() {
             <form onSubmit={handleSubmit} className="space-y-5">
               <fieldset disabled={isSaving} className="space-y-5">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <Field label="Perigo ou agente *">
+                  <Field label="Perigo ou agente *" htmlFor="risk-hazard">
                     <Input
+                      id="risk-hazard"
                       value={form.hazard}
                       onChange={(e) => setForm({ ...form, hazard: e.target.value })}
                       placeholder="Ex.: ruído contínuo"
                     />
                   </Field>
-                  <Field label="Categoria *">
-                    <Select
+                  <Field label="Categoria *" htmlFor="risk-category">
+                    <select
+                      id="risk-category"
+                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                       disabled={isSaving}
                       value={form.category}
-                      onValueChange={(value: RiskCategory) => setForm({ ...form, category: value })}
+                      onChange={(event) =>
+                        setForm({ ...form, category: event.target.value as RiskCategory })
+                      }
                     >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {RISK_CATEGORIES.map((category) => (
-                          <SelectItem key={category} value={category}>
-                            {category}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      {RISK_CATEGORIES.map((category) => (
+                        <option key={category} value={category}>
+                          {category}
+                        </option>
+                      ))}
+                    </select>
                   </Field>
-                  <Field label="Fonte ou circunstância *">
+                  <Field label="Fonte ou circunstância *" htmlFor="risk-source">
                     <Input
+                      id="risk-source"
                       value={form.source}
                       onChange={(e) => setForm({ ...form, source: e.target.value })}
                       placeholder="Ex.: serra circular"
                     />
                   </Field>
-                  <Field label="Setor / GHE *">
+                  <Field label="Setor / GHE *" htmlFor="risk-ghe">
                     <Input
+                      id="risk-ghe"
                       value={form.ghe}
                       onChange={(e) => setForm({ ...form, ghe: e.target.value })}
                       placeholder="Ex.: produção A"
                     />
                   </Field>
-                  <Field label="Pessoas expostas">
+                  <Field label="Pessoas expostas" htmlFor="risk-exposed-people">
                     <Input
+                      id="risk-exposed-people"
                       min={1}
                       type="number"
                       value={form.exposedPeople}
                       onChange={(e) => setForm({ ...form, exposedPeople: Number(e.target.value) })}
                     />
                   </Field>
-                  <Field label="Responsável *">
+                  <Field label="Responsável *" htmlFor="risk-owner">
                     <Input
+                      id="risk-owner"
                       value={form.owner}
                       onChange={(e) => setForm({ ...form, owner: e.target.value })}
                       placeholder="Nome ou função"
                     />
                   </Field>
-                  <Field label="Probabilidade (1–5)">
+                  <Field label="Probabilidade (1–5)" htmlFor="risk-probability">
                     <Input
+                      id="risk-probability"
                       min={1}
                       max={5}
                       type="number"
@@ -365,8 +363,9 @@ function RiskInventoryContent() {
                       onChange={(e) => setForm({ ...form, probability: Number(e.target.value) })}
                     />
                   </Field>
-                  <Field label="Severidade (1–5)">
+                  <Field label="Severidade (1–5)" htmlFor="risk-severity">
                     <Input
+                      id="risk-severity"
                       min={1}
                       max={5}
                       type="number"
@@ -374,8 +373,9 @@ function RiskInventoryContent() {
                       onChange={(e) => setForm({ ...form, severity: Number(e.target.value) })}
                     />
                   </Field>
-                  <Field label="Prazo da ação *">
+                  <Field label="Prazo da ação *" htmlFor="risk-due-date">
                     <Input
+                      id="risk-due-date"
                       type="date"
                       value={form.dueDate}
                       onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
@@ -391,8 +391,9 @@ function RiskInventoryContent() {
                     </div>
                   </div>
                 </div>
-                <Field label="Controles existentes ou propostos">
+                <Field label="Controles existentes ou propostos" htmlFor="risk-controls">
                   <Textarea
+                    id="risk-controls"
                     value={form.controls}
                     onChange={(e) => setForm({ ...form, controls: e.target.value })}
                     placeholder="Descreva medidas de eliminação, substituição, engenharia, administrativas ou EPI."
@@ -610,10 +611,18 @@ function RiskInventoryContent() {
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="space-y-2">
-      <Label>{label}</Label>
+      <Label htmlFor={htmlFor}>{label}</Label>
       {children}
     </div>
   );

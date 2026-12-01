@@ -82,16 +82,68 @@ afterEach(async () => {
   await v.cleanup();
   vi.unstubAllGlobals();
 });
+function field(labelText: string) {
+  const label = [...document.querySelectorAll("label")].find((item) =>
+    item.textContent?.trim().startsWith(labelText)
+  );
+  expect(label?.control, `Controle associado a ${labelText}`).toBeTruthy();
+  return label!.control!;
+}
+async function fillField(labelText: string, value: string) {
+  await v.input(`#${field(labelText).id}`, value);
+}
+const settleFocus = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+async function key(value: string) {
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })
+    );
+  });
+  await settleFocus();
+}
 async function fill() {
   await v.click("Registrar risco");
-  await v.input('input[placeholder="Ex.: ruído contínuo"]', "Perigo informado");
-  await v.input('input[placeholder="Ex.: serra circular"]', "Fonte informada");
-  await v.input('input[placeholder="Ex.: produção A"]', "GHE teste");
-  await v.input('input[placeholder="Nome ou função"]', "Responsável");
-  await v.input('input[type="date"]', "2026-12-01");
-  await v.input("textarea", "Medidas para revisão técnica");
+  await fillField("Perigo ou agente", "Perigo informado");
+  await fillField("Fonte ou circunstância", "Fonte informada");
+  await fillField("Setor / GHE", "GHE teste");
+  await fillField("Responsável", "Responsável");
+  await fillField("Prazo da ação", "2026-12-01");
+  await fillField("Controles existentes", "Medidas para revisão técnica");
 }
 describe("risk inventory workflows", () => {
+  it("retains a labeled category after Escape and restores focus before reopening the real dialog", async () => {
+    await v.render(<Page />);
+    const trigger = v.button("Registrar risco");
+    await fill();
+    const category = field("Categoria");
+    await act(async () => category.focus());
+    // JSDOM does not implement a native select's OS-level keyboard interaction;
+    // exercise its change event and the real dialog's Escape/focus lifecycle.
+    await fillField("Categoria", "fisico");
+    await fillField("Pessoas expostas", "3");
+    await fillField("Probabilidade", "4");
+    await fillField("Severidade", "2");
+    expect(document.activeElement === category).toBe(true);
+    await key("Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement === trigger).toBe(true);
+    expect(document.body.style.pointerEvents).not.toBe("none");
+    expect(m.add).not.toHaveBeenCalled();
+    await v.click("Registrar risco");
+    expect((field("Categoria") as HTMLSelectElement).value).toBe("fisico");
+    await v.submit();
+    expect(m.add).toHaveBeenCalledWith(
+      "companies/a/risks",
+      expect.objectContaining({
+        category: "fisico",
+        hazard: "Perigo informado",
+        controls: "Medidas para revisão técnica",
+        exposedPeople: 3,
+        probability: 4,
+        severity: 2,
+      })
+    );
+  });
   it("sorts documented risks by score and displays actual exposure", async () => {
     await v.render(<Page />);
     const rows = [...v.container.querySelectorAll("tbody tr")];
