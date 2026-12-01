@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { ui, deferred } from "../../../tests/ui/harness";
 const m = vi.hoisted(() => ({
   user: { uid: "a" } as { uid: string } | null,
+  role: "ADMIN",
   scope: "a",
   data: [] as Record<string, unknown>[],
   error: null as Error | null,
@@ -12,11 +13,12 @@ const m = vi.hoisted(() => ({
   classify: vi.fn(),
   token: vi.fn(),
   toast: vi.fn(),
+  blob: vi.fn(),
 }));
 const db = {},
-  storage = {};
+  storage = { app: { options: { storageBucket: "synthetic-bucket" } } };
 vi.mock("@/firebase", () => ({
-  useUser: () => ({ user: m.user }),
+  useUser: () => ({ user: m.user, role: m.role }),
   useFirestore: () => db,
   useStorage: () => storage,
   useMemoFirebase: (f: () => unknown) => f(),
@@ -38,12 +40,14 @@ vi.mock("firebase/storage", () => ({
   ref: (_s: unknown, path: string) => path,
   uploadBytes: m.upload,
   getDownloadURL: m.url,
+  getBlob: m.blob,
 }));
 import Page from "./page";
 let v: ReturnType<typeof ui>;
 beforeEach(() => {
   v = ui();
   m.user = { uid: "a" };
+  m.role = "ADMIN";
   m.scope = "a";
   m.data = [
     {
@@ -66,6 +70,7 @@ beforeEach(() => {
   m.classify.mockReset().mockResolvedValue({ docType: "pgr", companyName: "Empresa sintética" });
   m.token.mockReset().mockResolvedValue("token-a");
   m.toast.mockReset();
+  m.blob.mockReset().mockResolvedValue(new Blob(["synthetic-pdf"], { type: "application/pdf" }));
   vi.stubGlobal(
     "FileReader",
     class {
@@ -210,4 +215,67 @@ describe("report archive", () => {
     await act(async () => p.resolve("old-token"));
     expect(m.classify).not.toHaveBeenCalled();
   });
+  it("retains the authenticated storage path for a newly archived document", async () => {
+    await v.render(<Page />);
+    await upload();
+    await v.click("Confirmar armazenamento");
+    expect(m.add.mock.lastCall?.[1]).toMatchObject({ storagePath: m.upload.mock.lastCall?.[0] });
+  });
+  it("downloads a classified original without requiring an AI opinion or audit protocol", async () => {
+    m.data = [
+      {
+        id: "ordinary",
+        companyId: "a",
+        name: "original.pdf",
+        statusIA: "Classificado",
+        storagePath: "clientes/a/sst_nrs/pgr/original.pdf",
+      },
+    ];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: vi.fn().mockReturnValue("blob:report"),
+        revokeObjectURL: vi.fn(),
+      })
+    );
+    await v.render(<Page />);
+    await v.click("Baixar documento original");
+    expect(m.blob).toHaveBeenCalledWith("clientes/a/sst_nrs/pgr/original.pdf", 10 * 1024 * 1024);
+  });
+  it("does not enable a completed AI opinion when its content is missing", async () => {
+    m.data = [{ id: "incomplete", companyId: "a", name: "Sem parecer", statusIA: "Concluído" }];
+    await v.render(<Page />);
+    expect(viewOpinionButton().disabled).toBe(true);
+  });
+  it("does not deliver an in-flight document after the user profile changes", async () => {
+    m.data = [
+      {
+        id: "ordinary",
+        companyId: "a",
+        name: "original.pdf",
+        statusIA: "Classificado",
+        storagePath: "clientes/a/sst_nrs/pgr/original.pdf",
+      },
+    ];
+    const pending = deferred<Blob>();
+    m.blob.mockReturnValueOnce(pending.promise);
+    const createObjectURL = vi.fn().mockReturnValue("blob:stale-report");
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    await v.render(<Page />);
+    await v.click("Baixar documento original");
+    m.role = "PROVIDER";
+    await v.render(<Page />);
+    await act(async () =>
+      pending.resolve(new Blob(["synthetic-pdf"], { type: "application/pdf" }))
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(m.toast).not.toHaveBeenCalled();
+  });
 });
+
+function viewOpinionButton() {
+  return [...v.container.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+    /parecer/i.test(button.textContent || "")
+  )!;
+}

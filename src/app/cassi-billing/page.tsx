@@ -1,7 +1,7 @@
 "use client";
 
 import { getActionIdToken } from "@/lib/auth/action-token";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   FileText,
   Sparkles,
@@ -45,6 +45,21 @@ import {
 } from "@/lib/cassi-automation";
 import { REAL_PROVIDERS } from "@/lib/real-data";
 
+function procedureTotal(quantity: number, unitValue: number) {
+  const cents = Math.round(unitValue * 100);
+  if (
+    !Number.isSafeInteger(quantity) ||
+    quantity < 1 ||
+    !Number.isFinite(unitValue) ||
+    unitValue < 0 ||
+    !Number.isSafeInteger(cents * quantity) ||
+    Math.abs(unitValue - cents / 100) > Number.EPSILON * Math.max(1, Math.abs(unitValue)) * 4
+  )
+    return Number.NaN;
+  return (cents * quantity) / 100;
+}
+const displayMoney = (value: number) => (Number.isFinite(value) ? value.toFixed(2) : "—");
+
 export default function CassiBillingPage() {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("preenchimento");
@@ -87,6 +102,7 @@ export default function CassiBillingPage() {
 
   // Procedimentos
   const [procedures, setProcedures] = useState<CassiProcedureItem[]>([]);
+  const nextProcedureId = useRef(0);
 
   // Despesas adicionais
   const [expenses] = useState<CassiExpenseItem[]>([]);
@@ -135,7 +151,7 @@ export default function CassiBillingPage() {
 
   const handleAddProcedure = (proc: (typeof CASSI_COMMON_PROCEDURES)[0]) => {
     const newItem: CassiProcedureItem = {
-      id: `proc_${Date.now()}`,
+      id: `proc_${++nextProcedureId.current}`,
       code: proc.code,
       description: proc.description,
       isPackage: false,
@@ -144,7 +160,7 @@ export default function CassiBillingPage() {
       unitValue: proc.defaultPrice,
       totalValue: proc.defaultPrice,
     };
-    setProcedures([...procedures, newItem]);
+    setProcedures((list) => [...list, newItem]);
     toast({
       title: "Procedimento Adicionado!",
       description: `${proc.code} - ${proc.description}`,
@@ -152,14 +168,14 @@ export default function CassiBillingPage() {
   };
 
   const handleRemoveProcedure = (id: string) => {
-    setProcedures(procedures.filter((p) => p.id !== id));
+    setProcedures((list) => list.filter((p) => p.id !== id));
   };
 
   const handleQuantityChange = (id: string, qty: number) => {
-    setProcedures(
-      procedures.map((p) => {
+    setProcedures((list) =>
+      list.map((p) => {
         if (p.id === id) {
-          const total = qty * p.unitValue;
+          const total = procedureTotal(qty, p.unitValue);
           return { ...p, quantity: qty, totalValue: total };
         }
         return p;
@@ -218,16 +234,18 @@ export default function CassiBillingPage() {
       doctorName,
       councilNumber,
       councilUf,
+      cboCode,
     ].every((value) => value.trim()) &&
     procedures.length > 0 &&
     procedures.every(
       (item) =>
         item.code &&
         item.date &&
-        Number.isInteger(item.quantity) &&
+        Number.isSafeInteger(item.quantity) &&
         item.quantity > 0 &&
         Number.isFinite(item.unitValue) &&
-        item.unitValue >= 0
+        item.unitValue >= 0 &&
+        Number.isFinite(item.totalValue)
     );
   const rpaScript = guideReady ? generateCassiRpaScript(guidePayload) : "";
 
@@ -839,11 +857,13 @@ export default function CassiBillingPage() {
 
                             <td className="p-2.5 text-center">
                               <Input
+                                aria-label={`Quantidade de ${proc.code}`}
                                 type="number"
                                 min={1}
-                                value={proc.quantity}
+                                step={1}
+                                value={Number.isFinite(proc.quantity) ? proc.quantity : ""}
                                 onChange={(e) =>
-                                  handleQuantityChange(proc.id, parseInt(e.target.value) || 1)
+                                  handleQuantityChange(proc.id, e.target.valueAsNumber)
                                 }
                                 className="w-16 h-7 text-center mx-auto text-xs"
                               />
@@ -854,29 +874,29 @@ export default function CassiBillingPage() {
                                 type="number"
                                 min="0"
                                 step="0.01"
-                                value={proc.unitValue}
+                                value={Number.isFinite(proc.unitValue) ? proc.unitValue : ""}
                                 onChange={(e) => {
-                                  const v = Number(e.target.value);
-                                  if (Number.isFinite(v) && v >= 0)
-                                    setProcedures((list) =>
-                                      list.map((p) =>
-                                        p.id === proc.id
-                                          ? {
-                                              ...p,
-                                              unitValue: v,
-                                              totalValue: (Math.round(v * 100) * p.quantity) / 100,
-                                            }
-                                          : p
-                                      )
-                                    );
+                                  const value = e.target.valueAsNumber;
+                                  setProcedures((list) =>
+                                    list.map((p) =>
+                                      p.id === proc.id
+                                        ? {
+                                            ...p,
+                                            unitValue: value,
+                                            totalValue: procedureTotal(p.quantity, value),
+                                          }
+                                        : p
+                                    )
+                                  );
                                 }}
                               />
                             </td>
                             <td className="p-2.5 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
-                              R$ {proc.totalValue.toFixed(2)}
+                              R$ {displayMoney(proc.totalValue)}
                             </td>
                             <td className="p-2.5 text-center">
                               <Button
+                                aria-label={`Remover procedimento ${proc.code}`}
                                 variant="ghost"
                                 size="icon"
                                 onClick={() => handleRemoveProcedure(proc.id)}
@@ -891,6 +911,13 @@ export default function CassiBillingPage() {
                     </table>
                   </div>
 
+                  {procedures.some((item) => !Number.isFinite(item.totalValue)) && (
+                    <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">
+                      Confira as quantidades e os valores: use quantidades inteiras maiores que zero
+                      e valores não negativos com até duas casas decimais.
+                    </p>
+                  )}
+
                   <div className="flex justify-between items-center pt-2 px-2">
                     <span className="text-xs text-slate-500">
                       Total de procedimentos adicionados: <strong>{procedures.length}</strong>
@@ -898,7 +925,7 @@ export default function CassiBillingPage() {
                     <div className="text-right">
                       <span className="text-xs text-slate-500 block">Subtotal Procedimentos:</span>
                       <span className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono">
-                        R$ {procedures.reduce((acc, p) => acc + p.totalValue, 0).toFixed(2)}
+                        R$ {displayMoney(procedures.reduce((acc, p) => acc + p.totalValue, 0))}
                       </span>
                     </div>
                   </div>
@@ -990,7 +1017,7 @@ export default function CassiBillingPage() {
                       Valor Total da Guia:
                     </span>
                     <span className="text-2xl font-extrabold text-blue-600 dark:text-blue-400 font-mono">
-                      R$ {totalValue.toFixed(2)}
+                      R$ {displayMoney(totalValue)}
                     </span>
                   </div>
 

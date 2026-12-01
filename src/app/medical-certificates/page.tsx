@@ -367,12 +367,16 @@ function MedicalCertificatesSession() {
                 >
                   Nova Análise
                 </Button>
-                {result.authenticity !== "legitimate" && (
-                  <Button className="flex-1 h-14 rounded-2xl bg-red-600 font-black uppercase text-[10px] tracking-widest shadow-xl shadow-red-600/20">
-                    Bloquear Pagamento
-                  </Button>
-                )}
               </div>
+              {result.authenticity !== "legitimate" && (
+                <p
+                  role="status"
+                  className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl p-4"
+                >
+                  <strong>Revisão humana necessária.</strong> Esta tela não altera pagamentos.
+                  Encaminhe o resultado para avaliação do responsável antes de qualquer decisão.
+                </p>
+              )}
             </div>
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-center space-y-6 opacity-30 border-2 border-dashed rounded-[3rem] p-20">

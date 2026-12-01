@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useSgi } from "@/contexts/sgi-context";
-import { REAL_COMPANIES } from "@/lib/real-data";
+import type { DirectoryCompany } from "@/hooks/use-company-directory";
 import { cn } from "@/lib/utils";
 
 interface CommandItem {
@@ -38,12 +38,16 @@ interface CommandItem {
   badge?: string;
 }
 
+const EMPTY_COMPANIES: readonly DirectoryCompany[] = [];
+
 export function GlobalCommandPalette({
   open,
   onOpenChange,
+  companies = EMPTY_COMPANIES,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  companies?: readonly DirectoryCompany[];
 }) {
   const router = useRouter();
   const { setActiveClientId } = useSgi();
@@ -135,14 +139,14 @@ export function GlobalCommandPalette({
     },
   ];
 
-  // Empresas Cadastradas (Base Mestre)
-  const companyItems: CommandItem[] = REAL_COMPANIES.slice(0, 15).map((comp) => ({
+  // The header supplies the current authenticated directory, already scoped to access.
+  const companyItems: CommandItem[] = companies.map((comp) => ({
     id: `comp-${comp.id}`,
-    title: ("displayName" in comp ? comp.displayName : "") || comp.name,
+    title: comp.displayName || comp.name || comp.razaoSocial || comp.id,
     subtitle: `${comp.city ? `${comp.city} - ${comp.state || "BR"}` : "Unidade Operacional"} • CNPJ: ${comp.cnpj || "Cadastrado"}`,
     category: "companies",
     icon: Building2,
-    badge: comp.segment || "Cliente",
+    badge: "Cliente",
     action: () => {
       setActiveClientId(comp.id);
       if (comp.id === "grupo_avp") {
@@ -237,10 +241,10 @@ export function GlobalCommandPalette({
     );
   }, [query, allItems]);
 
-  // Reset selected index on query change
+  // Never keep a selection from a previous directory or search.
   React.useEffect(() => {
     setSelectedIndex(0);
-  }, [query]);
+  }, [query, companies]);
 
   const executeItem = (item: CommandItem) => {
     onOpenChange(false);

@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GrupoAvpAsoManager } from "@/components/clients/grupo-avp-aso-manager";
 import { countAvpQueueExams } from "@/lib/avp-queue-exam-counts";
+import { deferred } from "../../../../tests/ui/harness";
+const clipboard = vi.hoisted(() => ({ write: vi.fn(), toast: vi.fn() }));
 const manager = vi.hoisted(() =>
   vi.fn<(props: NonNullable<ComponentProps<typeof GrupoAvpAsoManager>>) => null>(() => null)
 );
@@ -13,7 +15,7 @@ const session = vi.hoisted(() => ({
   servedCompanies: [] as string[],
 }));
 vi.mock("@/firebase", () => ({ useUser: () => session }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: clipboard.toast }) }));
 vi.mock("@/components/clients/grupo-avp-aso-manager", () => ({ GrupoAvpAsoManager: manager }));
 vi.mock("@/components/clients/grupo-avp-credenciamento-hub", () => ({
   GrupoAvpCredenciamentoHub: () => null,
@@ -34,11 +36,19 @@ vi.mock("@/components/ui/tabs", () => {
 import GrupoAvpClientHubPage from "./page";
 let root: Root;
 let host: HTMLDivElement;
+let clipboardDescriptor: PropertyDescriptor | undefined;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   session.role = "SUPER_ADMIN";
   session.tenantId = undefined;
   session.servedCompanies = [];
+  clipboard.write.mockReset().mockResolvedValue(undefined);
+  clipboard.toast.mockReset();
+  clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: clipboard.write },
+  });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -46,9 +56,57 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  else Reflect.deleteProperty(navigator, "clipboard");
 });
 
+const copyButton = (channel: string) =>
+  host
+    .querySelector(channel === "WhatsApp" ? 'a[href^="https://wa.me/"]' : 'a[href^="mailto:"]')!
+    .parentElement!.querySelector<HTMLButtonElement>("button")!;
+
 describe("hub AVP: navegação e evidências", () => {
+  it.each(["WhatsApp", "E-mail"])(
+    "confirma a cópia de %s somente após a área de transferência resolver",
+    async (channel) => {
+      const pending = deferred<void>();
+      clipboard.write.mockReturnValueOnce(pending.promise);
+      await act(async () => root.render(<GrupoAvpClientHubPage />));
+      await act(async () => copyButton(channel).click());
+      expect(clipboard.write).toHaveBeenCalledOnce();
+      expect(clipboard.toast).not.toHaveBeenCalled();
+      await act(async () => pending.resolve(undefined));
+      expect(clipboard.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Copiado com Sucesso!" })
+      );
+    }
+  );
+  it.each(["WhatsApp", "E-mail"])(
+    "informa falha ao copiar %s e permite tentar novamente",
+    async (channel) => {
+      clipboard.write.mockRejectedValueOnce(new Error("Clipboard bloqueado"));
+      await act(async () => root.render(<GrupoAvpClientHubPage />));
+      await act(async () => copyButton(channel).click());
+      expect(clipboard.toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ variant: "destructive", title: "Não foi possível copiar" })
+      );
+      expect(copyButton(channel).disabled).toBe(false);
+      await act(async () => copyButton(channel).click());
+      expect(clipboard.write).toHaveBeenCalledTimes(2);
+      expect(clipboard.toast).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: "Copiado com Sucesso!" })
+      );
+    }
+  );
+  it("ignora confirmação de cópia concluída após sair da tela", async () => {
+    const pending = deferred<void>();
+    clipboard.write.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<GrupoAvpClientHubPage />));
+    await act(async () => copyButton("WhatsApp").click());
+    await act(async () => root.render(null));
+    await act(async () => pending.resolve(undefined));
+    expect(clipboard.toast).not.toHaveBeenCalled();
+  });
   it("mostra o total dos quatro tipos e os atualiza com a fila", async () => {
     await act(async () => root.render(<GrupoAvpClientHubPage />));
     const details = host.querySelector('dl[aria-label="ASOs por tipo de exame"]')!;

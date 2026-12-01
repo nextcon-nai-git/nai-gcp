@@ -508,9 +508,17 @@ export default function FinancialModule() {
                       <span>Rastreabilidade</span>
                       <span className="text-emerald-400">Evidências pendentes</span>
                     </div>
-                    <Button className="w-full h-16 bg-accent hover:opacity-90 text-primary font-black uppercase text-[11px] tracking-widest rounded-2xl shadow-2xl gap-3 btn-hover-effect">
+                    <Button
+                      disabled
+                      aria-describedby="fiscal-export-pending"
+                      className="w-full h-16 bg-accent hover:opacity-90 text-primary font-black uppercase text-[11px] tracking-widest rounded-2xl shadow-2xl gap-3 btn-hover-effect"
+                    >
                       <FileText className="size-5" /> Exportar p/ Fiscalização
                     </Button>
+                    <p id="fiscal-export-pending" className="text-sm text-slate-300">
+                      Exportação indisponível enquanto as rubricas e os documentos de origem
+                      aguardam conciliação.
+                    </p>
                   </div>
                 </div>
               </Card>
@@ -593,11 +601,18 @@ export default function FinancialModule() {
                         </TableCell>
                         <TableCell className="pr-10 text-right">
                           <Button
+                            asChild
                             variant="ghost"
                             size="icon"
                             className="size-12 rounded-2xl text-slate-300 hover:text-primary hover:bg-white hover:shadow-xl transition-all"
                           >
-                            <ChevronRight size={24} />
+                            <Link
+                              href="/contracts"
+                              aria-label="Abrir acervo de contratos"
+                              title="Abrir acervo de contratos"
+                            >
+                              <ChevronRight size={24} />
+                            </Link>
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -680,11 +695,18 @@ export default function FinancialModule() {
                       </TableCell>
                       <TableCell className="pr-10 text-right">
                         <Button
+                          asChild
                           variant="ghost"
                           size="icon"
                           className="size-10 rounded-xl text-slate-300 hover:text-primary"
                         >
-                          <MoreVertical size={20} />
+                          <Link
+                            href="/providers"
+                            aria-label="Abrir cadastro de prestadores"
+                            title="Abrir cadastro de prestadores"
+                          >
+                            <MoreVertical size={20} />
+                          </Link>
                         </Button>
                       </TableCell>
                     </TableRow>

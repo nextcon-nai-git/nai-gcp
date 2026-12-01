@@ -116,6 +116,13 @@ function SchedulingSession() {
     null
   );
   const [analyzingAi, setAnalyzingAi] = useState(false);
+  const triageVersion = React.useRef(0);
+  function updateFormData(next: typeof formData) {
+    // A simulated recommendation belongs only to the exact form revision reviewed.
+    triageVersion.current++;
+    setAiAnalysisResult(null);
+    setFormData(next);
+  }
 
   useEffect(() => {
     if (!user) return;
@@ -179,9 +186,11 @@ function SchedulingSession() {
   }
 
   const handleRunAiTriage = () => {
+    const version = triageVersion.current;
     setAnalyzingAi(true);
     setAiAnalysisResult(null);
     return perform("triage", async (token) => {
+      if (triageVersion.current !== version) return;
       const res = await runAsoOrchestratorAnalysisAction(
         formData.userPrompt,
         formData.companyName,
@@ -190,8 +199,9 @@ function SchedulingSession() {
         formData.examType,
         token
       );
+      if (!mounted.current || triageVersion.current !== version) return;
       if (!res.success || !res.data) throw new Error(res.error || "Erro na análise de triagem.");
-      if (mounted.current) setAiAnalysisResult(res.data);
+      setAiAnalysisResult(res.data);
     });
   };
 
@@ -219,7 +229,7 @@ function SchedulingSession() {
       boardRevision.current++;
       setRequests((prev) => [res.data!, ...prev.filter((r) => r.id !== res.data!.id)]);
       setSelectedRequest(res.data);
-      setFormData({
+      updateFormData({
         companyName: "",
         cnpj: "",
         employeeName: "",
@@ -466,7 +476,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.companyName}
-                    onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, companyName: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                     required
                   />
@@ -477,7 +487,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.cnpj}
-                    onChange={(e) => setFormData({ ...formData, cnpj: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, cnpj: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                     required
                   />
@@ -490,7 +500,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.employeeName}
-                    onChange={(e) => setFormData({ ...formData, employeeName: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, employeeName: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                     required
                   />
@@ -501,7 +511,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.cpf}
-                    onChange={(e) => setFormData({ ...formData, cpf: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, cpf: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                     required
                   />
@@ -512,7 +522,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.roleTitle}
-                    onChange={(e) => setFormData({ ...formData, roleTitle: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, roleTitle: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                     required
                   />
@@ -523,7 +533,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="text"
                     value={formData.department}
-                    onChange={(e) => setFormData({ ...formData, department: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, department: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500"
                   />
                 </div>
@@ -535,7 +545,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <select
                     value={formData.examType}
                     onChange={(e) =>
-                      setFormData({
+                      updateFormData({
                         ...formData,
                         examType: e.target.value as ExamType,
                       })
@@ -558,7 +568,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                     type="text"
                     value={formData.declaredRisks}
                     onChange={(e) =>
-                      setFormData({
+                      updateFormData({
                         ...formData,
                         declaredRisks: e.target.value,
                       })
@@ -574,7 +584,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   </label>
                   <textarea
                     value={formData.userPrompt}
-                    onChange={(e) => setFormData({ ...formData, userPrompt: e.target.value })}
+                    onChange={(e) => updateFormData({ ...formData, userPrompt: e.target.value })}
                     rows={3}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white outline-hidden focus:border-cyan-500 resize-none"
                   />
@@ -586,7 +596,9 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                   <input
                     type="checkbox"
                     checked={formData.manualReview}
-                    onChange={(e) => setFormData({ ...formData, manualReview: e.target.checked })}
+                    onChange={(e) =>
+                      updateFormData({ ...formData, manualReview: e.target.checked })
+                    }
                   />
                   Registrar para revisão manual, sem depender da IA
                 </label>
@@ -602,7 +614,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                       rows={3}
                       value={formData.manualExamNames}
                       onChange={(e) =>
-                        setFormData({ ...formData, manualExamNames: e.target.value })
+                        updateFormData({ ...formData, manualExamNames: e.target.value })
                       }
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white"
                     />

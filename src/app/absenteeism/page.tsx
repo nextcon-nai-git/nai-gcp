@@ -160,9 +160,12 @@ interface MedicalLeaveRecord {
 }
 
 export default function AbsenteeismScope() {
-  const { user } = useUser();
+  const { user, role, tenantId, companyId } = useUser();
   const { activeClientId } = useSgi();
-  return <AbsenteeismPage key={JSON.stringify([user?.uid, activeClientId])} />;
+  if (!user) return null;
+  return (
+    <AbsenteeismPage key={JSON.stringify([user.uid, role, tenantId, companyId, activeClientId])} />
+  );
 }
 
 function AbsenteeismPage() {
@@ -174,6 +177,7 @@ function AbsenteeismPage() {
   const isGlobalAdmin = isGlobalStaff;
 
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [activeWorkflowRecord, setActiveWorkflowRecord] = React.useState<any>(null);
   const [isClient, setIsClient] = React.useState(false);
@@ -345,6 +349,7 @@ function AbsenteeismPage() {
         <div className="flex gap-2">
           <Button
             variant="outline"
+            onClick={() => setIsHistoryOpen(true)}
             className="gap-2 h-11 border-primary text-primary font-bold uppercase text-[10px]"
           >
             <History className="size-4" /> Histórico
@@ -608,6 +613,50 @@ function AbsenteeismPage() {
           </Dialog>
         </div>
       </div>
+
+      <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
+        <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Histórico de afastamentos</DialogTitle>
+            <DialogDescription>
+              Registros disponíveis na consulta atual, com a situação registrada de cada
+              afastamento.
+            </DialogDescription>
+          </DialogHeader>
+          {isLoading ? (
+            <p role="status">Carregando registros…</p>
+          ) : expertises?.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Registro</TableHead>
+                  <TableHead>Colaborador</TableHead>
+                  <TableHead>Unidade</TableHead>
+                  <TableHead>Situação</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {expertises.map((record) => (
+                  <TableRow key={JSON.stringify([record.companyId, record.id])}>
+                    <TableCell>{formatDate(record.createdAt)}</TableCell>
+                    <TableCell>{record.employeeName || "Não informado"}</TableCell>
+                    <TableCell>
+                      {companies?.find((company) => company.id === record.companyId)?.name ||
+                        "Unidade não informada"}
+                    </TableCell>
+                    <TableCell>{record.status || "Não informada"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <p>Nenhum afastamento disponível nesta consulta.</p>
+          )}
+          <Button variant="outline" onClick={() => setIsHistoryOpen(false)}>
+            Fechar histórico
+          </Button>
+        </DialogContent>
+      </Dialog>
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         <Card className="lg:col-span-3 card-shadow border-none bg-white rounded-[2.5rem] overflow-hidden text-left">

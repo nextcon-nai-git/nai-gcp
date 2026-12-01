@@ -272,7 +272,7 @@ export function TopNav() {
         <button
           type="button"
           onClick={() => setCommandOpen(true)}
-          className="relative group flex-1 hidden md:flex items-center justify-between h-10 px-3.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 rounded-xl transition-all cursor-pointer text-left shadow-inner"
+          className="relative group flex-1 min-w-0 hidden md:flex items-center justify-between gap-2 h-10 px-3.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 rounded-xl transition-all cursor-pointer text-left shadow-inner"
           title="Abrir busca global e comandos rápidos (⌘K)"
         >
           <div className="flex items-center gap-2.5 text-slate-400 group-hover:text-primary transition-colors min-w-0">
@@ -281,7 +281,7 @@ export function TopNav() {
               Buscar ações, clientes, documentos (ASO, PGR)...
             </span>
           </div>
-          <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[9px] font-black uppercase tracking-wider text-slate-400 group-hover:text-primary bg-white px-2 py-0.5 rounded-md border border-slate-200 shadow-2xs shrink-0">
+          <kbd className="hidden 2xl:inline-flex items-center gap-0.5 text-[9px] font-black uppercase tracking-wider text-slate-400 group-hover:text-primary bg-white px-2 py-0.5 rounded-md border border-slate-200 shadow-2xs shrink-0">
             <Command className="size-2.5 mr-0.5" /> K
           </kbd>
         </button>
@@ -291,7 +291,7 @@ export function TopNav() {
           <DropdownMenuTrigger asChild>
             <Button
               size="sm"
-              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3.5 bg-[#001F3F] hover:bg-slate-900 text-white rounded-xl font-bold uppercase text-[10px] tracking-wider shadow-xs transition-all hover:scale-[1.02]"
+              className="hidden sm:inline-flex shrink-0 items-center gap-1.5 h-10 px-3.5 bg-[#001F3F] hover:bg-slate-900 text-white rounded-xl font-bold uppercase text-[10px] tracking-wider shadow-xs transition-all hover:scale-[1.02]"
             >
               <Plus className="size-3.5 text-amber-400" />
               <span>Novo</span>
@@ -348,7 +348,7 @@ export function TopNav() {
         </DropdownMenu>
       </div>
 
-      <div className="flex items-center gap-1.5 md:gap-4 shrink-0">
+      <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
         {isGlobalStaff && (
           <Button
             variant="ghost"
@@ -367,7 +367,7 @@ export function TopNav() {
 
         {/* Mensagem de Boas-vindas + Avatar Foto no Canto Superior Direito */}
         <div className="flex items-center gap-3 pl-2 border-l border-slate-100">
-          <div className="hidden lg:flex flex-col text-right">
+          <div className="hidden 2xl:flex flex-col text-right">
             <span className="text-[9px] font-black uppercase text-slate-400 tracking-widest leading-none">
               Bem-vindo(a),
             </span>
@@ -433,7 +433,11 @@ export function TopNav() {
       </div>
 
       {/* Modal de Busca Global e Ações Rápidas (Cmd+K) */}
-      <GlobalCommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
+      <GlobalCommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        companies={directoryLoading || directoryError || isSgiLoading ? [] : filteredCompanies}
+      />
     </header>
   );
 }

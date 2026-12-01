@@ -18,6 +18,48 @@ afterEach(async () => {
 const key = async (k: string) =>
   act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
 describe("global command navigation", () => {
+  it("finds authenticated directory companies beyond the first fifteen and opens the client", async () => {
+    const companies = Array.from({ length: 18 }, (_, i) => ({
+      id: `unit-${i}`,
+      name: `Cliente sintético ${i}`,
+      cnpj: `0000000000${String(i).padStart(4, "0")}`,
+    }));
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} companies={companies} />);
+    await v.input('input[placeholder^="O que"]', companies[17].cnpj);
+    expect(document.body.textContent).toContain("Cliente sintético 17");
+    await key("Enter");
+    expect(m.setClient).toHaveBeenCalledWith("unit-17");
+    expect(m.push).toHaveBeenCalledWith("/clients/unit-17");
+  });
+  it("removes a previous directory immediately and searches the new scope", async () => {
+    await v.render(
+      <GlobalCommandPalette
+        open
+        onOpenChange={m.close}
+        companies={[
+          { id: "a", name: "Cliente troca A" },
+          { id: "b", name: "Cliente troca B" },
+        ]}
+      />
+    );
+    await v.input('input[placeholder^="O que"]', "Cliente troca");
+    await key("ArrowDown");
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} companies={[]} />);
+    expect(document.body.textContent).not.toContain("Cliente troca A");
+    expect(document.body.textContent).not.toContain("Cliente troca B");
+    await key("Enter");
+    expect(m.setClient).not.toHaveBeenCalled();
+    await v.render(
+      <GlobalCommandPalette
+        open
+        onOpenChange={m.close}
+        companies={[{ id: "c", name: "Cliente troca C" }]}
+      />
+    );
+    await key("Enter");
+    expect(m.setClient).toHaveBeenCalledWith("c");
+    expect(m.push).toHaveBeenCalledWith("/clients/c");
+  });
   it("searches by name and navigates the selected action", async () => {
     await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
     await v.input('input[placeholder^="O que"]', "NAI importa");

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Auth, User } from "firebase/auth";
 import type { Firestore } from "firebase/firestore";
 import { ensureUserProfile, subscribeToUserSession, type UserAuthState } from "./user-session";
@@ -47,6 +47,10 @@ beforeEach(() => {
   mocks.onSnapshot.mockImplementation(() => vi.fn());
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("safe profile bootstrap", () => {
   it("creates only basic fields without assigning role or tenant privileges", async () => {
     await ensureUserProfile(db, user());
@@ -80,6 +84,125 @@ describe("safe profile bootstrap", () => {
 });
 
 describe("session lifecycle", () => {
+  it("offers recovery when the initial authentication callback never arrives", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user: null,
+        role: null,
+        isUserLoading: false,
+        userError: expect.any(Error),
+      })
+    );
+    stop();
+  });
+
+  it("leaves the loading screen when profile preparation does not respond", async () => {
+    vi.useFakeTimers();
+    mocks.runTransaction.mockReturnValueOnce(new Promise(() => {}));
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    void authChange()(user());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({ uid: "alice" }),
+        role: null,
+        companyId: null,
+        isUserLoading: false,
+        userError: expect.any(Error),
+      })
+    );
+    stop();
+  });
+
+  it("recovers only from a verified profile after its first snapshot is delayed", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    await authChange()(user());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ role: null, isUserLoading: false, userError: expect.any(Error) })
+    );
+    profileChange()(profile({ role: "ENGINEER", companyId: "clinic" }));
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ role: "ENGINEER", companyId: "clinic", userError: null })
+    );
+    stop();
+  });
+
+  it("does not turn a successful or disposed session into a timeout error", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    await authChange()(user());
+    profileChange()(profile({ role: "ENGINEER", companyId: "clinic" }));
+    const count = publish.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(publish).toHaveBeenCalledTimes(count);
+    stop();
+    const anotherPublish = vi.fn();
+    subscribeToUserSession(auth, db, anotherPublish)();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(anotherPublish).not.toHaveBeenCalled();
+  });
+
+  it("keeps the new identity deadline when old profile callbacks arrive", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    await authChange()(user("alice"));
+    const oldProfile = profileChange();
+    const oldFailure = mocks.onSnapshot.mock.calls[0][2];
+    await vi.advanceTimersByTimeAsync(19_999);
+    await authChange()(user("bob"));
+    oldProfile(profile({ role: "SUPER_ADMIN", companyId: "alice-company" }));
+    oldFailure(new Error("late listener failure"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({ uid: "bob" }),
+        role: null,
+        isUserLoading: true,
+        userError: null,
+      })
+    );
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({ uid: "bob" }),
+        role: null,
+        companyId: null,
+        isUserLoading: false,
+        userError: expect.any(Error),
+      })
+    );
+    stop();
+  });
+
+  it("clears recovery when a delayed signed-out callback arrives", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const stop = subscribeToUserSession(auth, db, publish);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await authChange()(null);
+    const count = publish.mock.calls.length;
+    expect(publish).toHaveBeenLastCalledWith({
+      user: null,
+      role: null,
+      companyId: null,
+      isUserLoading: false,
+      userError: null,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(publish).toHaveBeenCalledTimes(count);
+    stop();
+  });
+
   it("clears access while loading and uses the current profile instead of old token claims", async () => {
     const publish = vi.fn<(state: UserAuthState) => void>();
     subscribeToUserSession(auth, db, publish);
