@@ -73,3 +73,27 @@ As regressões principais foram reproduzidas antes da correção e verificadas d
 Uma aba do navegador apresentou falha de renderer após percorrer as áreas AVP. O recarregamento recuperou a sessão e a navegação; a causa dessa ocorrência isolada não foi determinada. Nenhuma alteração de dados reais foi necessária para recuperar a página.
 
 Este relatório não contém dados de colaboradores, documentos clínicos, credenciais ou cópias de registros operacionais.
+
+## Conferência após a primeira publicação
+
+O [PR #312](https://github.com/nextcon-nai-git/nai-gcp/pull/312) foi integrado no commit `59e5e923c1758f99c64fc5d671b906dbef223b6d`. O Firebase App Hosting concluiu o lançamento `build-2026-12-01-002` às 04h52 de 01/12/2026, no horário de Brasília. O console confirmou esse commit como lançamento em tempo real.
+
+- [CI da versão integrada](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46600477942): aprovado, incluindo 5.204 testes e leitura de ASO pelo pacote OCR compilado.
+- [Validação Firebase](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46600477946): aprovada, com 313 testes de regras em 32 arquivos e build concluído. Essa aprovação resolve a falta de evidência da execução local dos emuladores; não significa publicação das regras ativas.
+- [Segurança](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46600478066): auditoria de dependências e CodeQL aprovados.
+- A [publicação separada da função SST](https://github.com/nextcon-nai-git/nai-gcp/actions/runs/46600478037/job/142480158635) falhou na conferência da identidade de implantação. O job exige `GCP_WORKLOAD_IDENTITY_PROVIDER` e `GCP_SST_DEPLOY_SERVICE_ACCOUNT` no ambiente `production`, ou uma credencial de implantação existente. Compilação e manifesto passaram, mas a função e as métricas não foram publicadas. Nenhuma permissão ou credencial foi criada para contornar esse bloqueio.
+- Os jobs manuais de publicação/comparação de regras e configuração do worker eSocial não foram executados.
+
+Na aplicação publicada, os cinco atalhos de navegação do menu Novo abriram ASO, NAI importa, relatórios, atestados e ordens de serviço. Em uma largura de 1.363 px, Novo terminou em 1.057,98 px e Auditoria iniciou em 1.081,98 px: a sobreposição anterior deixou de ocorrer. A busca encontrou a empresa autorizada consultada.
+
+O formulário Nova RNC abriu os campos de descrição e 5W2H, recebeu um rascunho sintético e reabriu vazio após o cancelamento. Nenhum registro foi gravado. O simulador, operado pelo teclado com folha salarial zero, exibiu valores zerados sem `NaN` ou infinito.
+
+Essa conferência revelou um defeito adicional na sequência **Novo → Ver Todas as Ações → fechar a busca**: o diálogo desaparecia, mas o corpo da página conservava `pointer-events: none`, impedindo novos cliques. A sequência foi reproduzida em teste com os componentes reais de menu e diálogo. A correção complementar coordena o encerramento do menu antes de abrir a busca, preservando a devolução de foco; não altera diretamente o estilo global do corpo da página. Os rótulos dos três controles deslizantes do simulador também são encaminhados ao elemento que recebe o foco.
+
+O mesmo bloqueio foi reproduzido na edição de clientes publicada, apenas abrindo e fechando a janela, sem alterar campos. Os menus de edição e consulta de clientes, prestadores e equipe NXC passaram a usar uma transição que espera a liberação do menu de origem, descarta aberturas se o acionador sair da tela e devolve o foco ao acionador após fechar o diálogo. Os testes desses fluxos usam os componentes reais de interface e registros sintéticos. A busca global também respeita janelas de outras telas, inclusive durante a animação de saída, e cancela aberturas pendentes por Escape, novo atalho ou desmontagem.
+
+Durante a preparação desse complemento, o PR #311 foi integrado por trabalho concorrente no commit `cc666918d6a86624a135e32c80b9196c17683080`. Sua alteração de escopo do diretório para prestadores foi incorporada como base e preservada; o complemento de interface não altera as regras de acesso.
+
+A verificação local completa do complemento aprovou **5.238 testes em 430 arquivos**, incluindo 34 casos novos de regressão. Cobertura: 79,66% das linhas, 72,09% dos ramos, 77,85% das instruções e 74,57% das funções. TypeScript e formatação passaram; o lint manteve zero erros e os mesmos 1.171 avisos. A publicação depende também das validações e do build isolado no CI desse complemento.
+
+O acionamento da impressão foi verificado por testes automatizados e por clique na interface. O navegador da revisão não expôs uma prévia de impressão; portanto, a paginação visual do PDF final não foi certificada nesta execução.

@@ -87,7 +87,10 @@ export default function FapRatSimulator() {
             <CardContent className="p-10 space-y-12">
               <div className="space-y-6">
                 <div className="flex justify-between items-end mb-4">
-                  <label className="text-[10px] font-black uppercase text-slate-500 tracking-widest">
+                  <label
+                    id="simulator-payroll-label"
+                    className="text-[10px] font-black uppercase text-slate-500 tracking-widest"
+                  >
                     Folha Salarial Anual (R$)
                   </label>
                   <span className="text-2xl font-black text-primary tabular-nums">
@@ -95,6 +98,7 @@ export default function FapRatSimulator() {
                   </span>
                 </div>
                 <Slider
+                  aria-labelledby="simulator-payroll-label"
                   value={[payrollAnual]}
                   onValueChange={([v]) => setPayrollAnual(v)}
                   max={200000000}
@@ -105,18 +109,31 @@ export default function FapRatSimulator() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
                 <div className="space-y-6">
                   <div className="flex justify-between items-end mb-4">
-                    <label className="text-[10px] font-black uppercase text-slate-500 tracking-widest">
+                    <label
+                      id="simulator-rat-label"
+                      className="text-[10px] font-black uppercase text-slate-500 tracking-widest"
+                    >
                       Alíquota RAT (%)
                     </label>
                     <span className="text-xl font-black text-blue-600">{ratValue[0]}%</span>
                   </div>
-                  <Slider value={ratValue} onValueChange={setRatValue} min={1} max={3} step={1} />
+                  <Slider
+                    aria-labelledby="simulator-rat-label"
+                    value={ratValue}
+                    onValueChange={setRatValue}
+                    min={1}
+                    max={3}
+                    step={1}
+                  />
                   <p className="text-[9px] text-slate-400 italic">Grau de Risco 1, 2 ou 3.</p>
                 </div>
 
                 <div className="space-y-6">
                   <div className="flex justify-between items-end mb-4">
-                    <label className="text-[10px] font-black uppercase text-slate-500 tracking-widest">
+                    <label
+                      id="simulator-fap-label"
+                      className="text-[10px] font-black uppercase text-slate-500 tracking-widest"
+                    >
                       Fator FAP Atual
                     </label>
                     <span
@@ -131,6 +148,7 @@ export default function FapRatSimulator() {
                     </span>
                   </div>
                   <Slider
+                    aria-labelledby="simulator-fap-label"
                     value={fapValue}
                     onValueChange={setFapValue}
                     min={0.5}

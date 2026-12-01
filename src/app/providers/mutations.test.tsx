@@ -214,7 +214,7 @@ describe("provider operator writes", () => {
   it("preserves verified identity on edit and increments the optimistic revision", async () => {
     m.providers = [provider()];
     await v.render(<Page />);
-    await v.click("Editar Dados");
+    await v.click("Profissional sintético");
     await v.input('input[name="phone"]', "41999999999");
     await v.submit();
     expect(m.update).toHaveBeenCalledWith(
@@ -232,7 +232,7 @@ describe("provider operator writes", () => {
   it("changing a verified name makes verification and activation pending", async () => {
     m.providers = [provider()];
     await v.render(<Page />);
-    await v.click("Editar Dados");
+    await v.click("Profissional sintético");
     await v.input('input[name="name"]', "Nome alterado sintético");
     await v.submit();
     expect(m.update.mock.calls[0][0].update).toMatchObject({
@@ -243,7 +243,7 @@ describe("provider operator writes", () => {
   it("does not change the tax identity of an existing record", async () => {
     m.providers = [provider()];
     await v.render(<Page />);
-    await v.click("Editar Dados");
+    await v.click("Profissional sintético");
     await v.input('input[name="cnpj"]', "52998224725");
     await v.submit();
     expect(m.update).not.toHaveBeenCalled();

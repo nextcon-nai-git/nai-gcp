@@ -42,6 +42,8 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { GlobalCommandPalette } from "@/components/layout/global-command-palette";
 import { isBritaniaSite, BRITANIA_ANCHOR, BRITANIA_GROUP_NAME } from "@/lib/britania-group";
 
+type HeaderMenu = "new" | "account" | "company";
+
 /**
  * TOPNAV v3.1 - GESTÃO MESTRE MULTI-TENANT & CLIENT SELECTION
  * Consulta as unidades cadastradas dentro do escopo autorizado da sessão.
@@ -85,19 +87,86 @@ export function TopNav() {
   } = useSgi();
   const { toggleSidebar } = useSidebar();
   const [commandOpen, setCommandOpen] = React.useState(false);
+  const [openMenu, setOpenMenu] = React.useState<HeaderMenu | null>(null);
+  const activeMenu = React.useRef<HeaderMenu | null>(null);
+  const pendingCommand = React.useRef<HeaderMenu | null>(null);
+  const newTrigger = React.useRef<HTMLButtonElement>(null);
+  const accountTrigger = React.useRef<HTMLButtonElement>(null);
+  const companyTrigger = React.useRef<HTMLButtonElement>(null);
+  const commandReturnFocus = React.useRef<HTMLElement | null>(null);
   const [isOnline, setIsOnline] = React.useState(true);
+
+  const handleMenuOpenChange = (menu: HeaderMenu, open: boolean) => {
+    if (open) activeMenu.current = menu;
+    setOpenMenu((current) => (open ? menu : current === menu ? null : current));
+  };
+  const openCommand = React.useCallback((trigger?: HTMLElement) => {
+    if (pendingCommand.current) return;
+    const menu = activeMenu.current;
+    // A popup owned by another page must finish its close lifecycle, including
+    // exit animation. Do not interrupt it or queue a dialog for after it closes.
+    if (
+      !menu &&
+      document.querySelector(
+        '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]'
+      )
+    )
+      return;
+    commandReturnFocus.current =
+      menu === "new"
+        ? newTrigger.current
+        : menu === "account"
+          ? accountTrigger.current
+          : menu === "company"
+            ? companyTrigger.current
+            : trigger ||
+              (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (menu) {
+      // Different Radix modal primitives must finish releasing their layer before
+      // the command dialog captures pointer/focus state. Its close lifecycle is the gate.
+      pendingCommand.current = menu;
+      setOpenMenu(null);
+    } else {
+      setCommandOpen(true);
+    }
+  }, []);
+  const handleMenuCloseAutoFocus = (menu: HeaderMenu, event: Event) => {
+    if (activeMenu.current === menu) activeMenu.current = null;
+    if (pendingCommand.current !== menu) return;
+    pendingCommand.current = null;
+    event.preventDefault();
+    setCommandOpen(true);
+  };
+  React.useEffect(
+    () => () => {
+      pendingCommand.current = null;
+      activeMenu.current = null;
+    },
+    []
+  );
 
   // Atalho de Teclado Global: Cmd + K / Ctrl + K para abrir o Command Palette
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (e.key === "Escape" && pendingCommand.current) {
         e.preventDefault();
-        setCommandOpen((prev) => !prev);
+        pendingCommand.current = null;
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        if (commandOpen || pendingCommand.current) {
+          pendingCommand.current = null;
+          setCommandOpen(false);
+        } else {
+          openCommand();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [commandOpen, openCommand]);
 
   React.useEffect(() => {
     setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -217,10 +286,13 @@ export function TopNav() {
         <div className="flex-1 sm:w-72 md:w-80 min-w-0 animate-in fade-in zoom-in-95">
           <Select
             value={activeClientId}
+            open={openMenu === "company"}
+            onOpenChange={(open) => handleMenuOpenChange("company", open)}
             onValueChange={handleClientChange}
             disabled={isSgiLoading || directoryLoading || !!directoryError}
           >
             <SelectTrigger
+              ref={companyTrigger}
               aria-label="Selecionar empresa"
               className="h-10 min-w-0 max-w-[280px] bg-slate-50 border border-slate-200/70 rounded-xl font-black uppercase text-[9px] tracking-wider shadow-inner focus:ring-primary/10 flex items-center justify-between w-full"
             >
@@ -229,7 +301,10 @@ export function TopNav() {
                 <span className="truncate">{activeCompanyName}</span>
               </div>
             </SelectTrigger>
-            <SelectContent className="rounded-xl border border-slate-200 shadow-2xl max-h-96 overflow-y-auto w-80">
+            <SelectContent
+              onCloseAutoFocus={(event) => handleMenuCloseAutoFocus("company", event)}
+              className="rounded-xl border border-slate-200 shadow-2xl max-h-96 overflow-y-auto w-80"
+            >
               {canBrowseAllCompanies && (
                 <SelectItem
                   value="all"
@@ -271,7 +346,7 @@ export function TopNav() {
         {/* Barra de Pesquisa Rápida / Command Palette Trigger (Cmd+K) */}
         <button
           type="button"
-          onClick={() => setCommandOpen(true)}
+          onClick={(event) => openCommand(event.currentTarget)}
           className="relative group flex-1 min-w-0 hidden md:flex items-center justify-between gap-2 h-10 px-3.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 rounded-xl transition-all cursor-pointer text-left shadow-inner"
           title="Abrir busca global e comandos rápidos (⌘K)"
         >
@@ -287,9 +362,13 @@ export function TopNav() {
         </button>
 
         {/* Botão de Ação Rápida: Novo Documento */}
-        <DropdownMenu>
+        <DropdownMenu
+          open={openMenu === "new"}
+          onOpenChange={(open) => handleMenuOpenChange("new", open)}
+        >
           <DropdownMenuTrigger asChild>
             <Button
+              ref={newTrigger}
               size="sm"
               className="hidden sm:inline-flex shrink-0 items-center gap-1.5 h-10 px-3.5 bg-[#001F3F] hover:bg-slate-900 text-white rounded-xl font-bold uppercase text-[10px] tracking-wider shadow-xs transition-all hover:scale-[1.02]"
             >
@@ -300,6 +379,7 @@ export function TopNav() {
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
+            onCloseAutoFocus={(event) => handleMenuCloseAutoFocus("new", event)}
             className="w-64 rounded-2xl p-2 shadow-2xl border-slate-200 bg-white"
           >
             <div className="px-3 py-2 border-b mb-1">
@@ -340,7 +420,7 @@ export function TopNav() {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               className="gap-2.5 py-2.5 text-xs font-bold uppercase cursor-pointer rounded-xl text-primary font-black"
-              onClick={() => setCommandOpen(true)}
+              onSelect={() => openCommand()}
             >
               <Command className="size-4" /> Ver Todas as Ações (⌘K)
             </DropdownMenuItem>
@@ -376,10 +456,15 @@ export function TopNav() {
             </span>
           </div>
 
-          <DropdownMenu>
+          <DropdownMenu
+            open={openMenu === "account"}
+            onOpenChange={(open) => handleMenuOpenChange("account", open)}
+          >
             <DropdownMenuTrigger asChild>
               <Button
+                ref={accountTrigger}
                 variant="ghost"
+                aria-label="Abrir menu da conta"
                 className="hover:bg-slate-50 gap-2 p-1.5 h-11 rounded-2xl transition-all border border-slate-100 shadow-xs"
               >
                 <div className="relative size-8 rounded-xl overflow-hidden bg-[#001F3F] text-white flex items-center justify-center font-black text-xs uppercase shadow-xs shrink-0 border border-primary/10">
@@ -401,6 +486,7 @@ export function TopNav() {
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
+              onCloseAutoFocus={(event) => handleMenuCloseAutoFocus("account", event)}
               className="w-56 mt-2 rounded-2xl border-none shadow-2xl p-2"
             >
               <div className="px-3 py-2 border-b mb-1">
@@ -436,6 +522,10 @@ export function TopNav() {
       <GlobalCommandPalette
         open={commandOpen}
         onOpenChange={setCommandOpen}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (commandReturnFocus.current?.isConnected) commandReturnFocus.current.focus();
+        }}
         companies={directoryLoading || directoryError || isSgiLoading ? [] : filteredCompanies}
       />
     </header>

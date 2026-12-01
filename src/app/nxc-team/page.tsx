@@ -85,6 +85,7 @@ import {
   arrayRemove,
 } from "firebase/firestore";
 import { useToast } from "@/hooks/use-toast";
+import { useDropdownDialogTransition } from "@/hooks/use-dropdown-dialog-transition";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod/v3";
@@ -126,6 +127,7 @@ export default function NcxTeamPage() {
 function NcxTeamSession() {
   const { toast } = useToast();
   const db = useFirestore();
+  const dialogTransition = useDropdownDialogTransition();
 
   const mounted = React.useRef(true);
   const saving = React.useRef(false);
@@ -498,6 +500,7 @@ function NcxTeamSession() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`Ações de ${emp.name}`}
                           className="size-8 text-slate-400 hover:text-white"
                         >
                           <MoreVertical size={16} />
@@ -505,19 +508,26 @@ function NcxTeamSession() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent
                         align="end"
+                        onCloseAutoFocus={dialogTransition.onMenuCloseAutoFocus}
                         className="bg-slate-900 border-slate-800 text-white rounded-xl"
                       >
                         <DropdownMenuItem
-                          onClick={() => setViewDossierEmployee(emp)}
+                          onSelect={(event) =>
+                            dialogTransition.deferOpen(event, "dossier", () =>
+                              setViewDossierEmployee(emp)
+                            )
+                          }
                           className="gap-2 cursor-pointer text-xs font-bold uppercase text-accent"
                         >
                           <FileText size={14} /> Ficha de Registro Oficial
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onClick={() => {
-                            setEditingEmployee(emp);
-                            setIsDialogOpen(true);
-                          }}
+                          onSelect={(event) =>
+                            dialogTransition.deferOpen(event, "edit", () => {
+                              setEditingEmployee(emp);
+                              setIsDialogOpen(true);
+                            })
+                          }
                           className="gap-2 cursor-pointer text-xs font-bold uppercase"
                         >
                           <Pencil size={14} /> Editar
@@ -567,7 +577,10 @@ function NcxTeamSession() {
           if (!isAttachmentBusy && !form.formState.isSubmitting) setIsDialogOpen(open);
         }}
       >
-        <DialogContent className="sm:max-w-[600px] bg-slate-950 border-slate-800 text-white rounded-3xl p-6">
+        <DialogContent
+          onCloseAutoFocus={(event) => dialogTransition.onDialogCloseAutoFocus("edit", event)}
+          className="sm:max-w-[600px] bg-slate-950 border-slate-800 text-white rounded-3xl p-6"
+        >
           <DialogHeader>
             <DialogTitle className="text-xl font-black uppercase tracking-tight flex items-center gap-2">
               <UserCheck className="text-accent size-5" />
@@ -776,7 +789,10 @@ function NcxTeamSession() {
           if (!open && !isDossierBusy) setViewDossierEmployee(null);
         }}
       >
-        <DialogContent className="max-w-4xl bg-slate-950 border-slate-800 text-white rounded-3xl p-6 md:p-8 max-h-[90vh] overflow-y-auto">
+        <DialogContent
+          onCloseAutoFocus={(event) => dialogTransition.onDialogCloseAutoFocus("dossier", event)}
+          className="max-w-4xl bg-slate-950 border-slate-800 text-white rounded-3xl p-6 md:p-8 max-h-[90vh] overflow-y-auto"
+        >
           {viewDossierEmployee && (
             <div className="space-y-6 text-left font-sans">
               {/* HEADER BAR & PRINT */}
