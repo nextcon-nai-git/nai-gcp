@@ -51,6 +51,12 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit
       - run: npm run build:s2220-function
+      - name: Usar o runtime declarado da função
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: functions/audit-s2220/package-lock.json
       - name: Instalar as dependências isoladas da Cloud Function
         run: npm ci --prefix functions/audit-s2220 --prefer-offline --no-audit
       - name: Conferir o manifesto local da função v2
@@ -71,6 +77,11 @@ jobs:
           name: sst-release-dependency-audit
           path: sst-release-dependency-audit.json
           if-no-files-found: ignore
+      - name: Restaurar o runtime das ferramentas de implantação
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
       - name: Conferir identidade para publicação em produção
         if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SST_DEPLOY_SERVICE_ACCOUNT == ''
         env:

@@ -84,6 +84,14 @@ lançamentos, não transmitem eventos e não enviam mensagens a terceiros.
   o mesmo bloqueio de achados altos ou críticos sem correção, preservando o
   relatório bruto como artefato. Não autentica nem publica recursos. O workflow
   SST repete a auditoria antes da autenticação para publicar a função.
+- A instalação com Node 22/npm 10 reproduziu uma entrada ausente no lock da
+  função: o peer opcional Zod 3 do adaptador OpenAI. A entrada exata exigida foi
+  acrescentada no caminho já contemplado pelos backports de segurança. Não foi
+  necessário ignorar a resolução de peers nem mudar o runtime de verificação.
+- A publicação SST usa Node 22 para instalar, verificar o manifesto e auditar a
+  função, alinhada ao job de segurança. Node 24 permanece no empacotamento e nas
+  ferramentas de implantação. As duas versões do npm resolvem o peer opcional
+  de modo diferente; os gates operacionais da função usam a mesma versão.
 
 ## Verificações no sistema publicado antes da atualização
 
@@ -121,11 +129,16 @@ verificados; também conserva os avisos de menor gravidade. Isso não equivale a
 um relatório bruto sem vulnerabilidades.
 
 A função SST também passou por instalação limpa, verificação dos backports e
-quatro testes de importação e comunicação local com dados sintéticos. Após
-corrigir `cross-spawn`, sua auditoria isolada aprovou o gate: zero críticos,
-quatro pacotes altos cobertos pelos backports verificados e 66 moderados no
-relatório bruto. Essa verificação local usou Node 24; o novo job do CI verifica
-o pacote e seu manifesto com Node 22, runtime declarado da função.
+quatro testes de importação e comunicação local com dados sintéticos. A falha
+de instalação foi reproduzida com Node 22.23.5/npm 10.9.9 e deixou de ocorrer
+após completar a entrada do peer opcional. Nesse runtime, os quatro testes e a
+auditoria isolada passaram: zero críticos, seis pacotes altos cobertos pelos
+backports verificados e 65 moderados no relatório bruto. Registrar o peer Zod 3
+torna visível sua propagação para o adaptador OpenAI; a cópia instalada também
+teve os backports verificados. O CI confere ainda o manifesto callable empacotado
+com Node 22, runtime declarado da função.
+A instalação, a verificação dos backports e os quatro testes funcionais também
+passaram sob Node 24/npm 11, sem exigir o layout opcional específico do npm 10.
 
 O CI executa formatação, lint, tipos, cobertura, segurança de dependências,
 proteção de infraestrutura, recuperação, build e leitura de imagem e PDF

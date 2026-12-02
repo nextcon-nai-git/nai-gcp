@@ -28,6 +28,9 @@ Esse job não autentica no Google Cloud, não publica recursos nem chama provedo
 O workflow de publicação repete a auditoria do pacote isolado antes da
 autenticação de implantação e conserva seu próprio relatório bruto. Uma falha
 dessa auditoria também impede a publicação da função.
+O empacotamento e as ferramentas de implantação usam Node 24. A instalação,
+o manifesto e a auditoria da função usam Node 22, como o novo job de segurança,
+para conferir a mesma resolução de dependências do runtime declarado.
 
 ## Publicação com identidade federada
 
