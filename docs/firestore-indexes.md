@@ -10,6 +10,7 @@ coleção, o escopo e a ordem dos campos exigidos pela consulta antes de publica
 O workflow [`deploy-indexes.yml`](../.github/workflows/deploy-indexes.yml), **Publish required
 Firestore indexes**, publica somente índices no projeto `studio-8439299034-125c7`. Ele executa na
 `main`, por despacho manual ou por um push que altere o manifesto de índices ou o próprio workflow.
+Mudanças no script de conferência do commit também acionam esse workflow.
 O job usa o ambiente GitHub `production` e segue esta sequência:
 
 1. Confere o formato do provider WIF e o e-mail exato da conta de implantação.
@@ -18,7 +19,8 @@ O job usa o ambiente GitHub `production` e segue esta sequência:
 3. Gera `$RUNNER_TEMP/nai-firestore-indexes.json`, contendo somente a configuração Firestore de
    índices. Remove `rules` de cada entrada e não inclui a configuração de Storage.
 4. Autentica a conta de índices por GitHub OIDC/WIF, com credenciais Google temporárias.
-5. Executa Firebase CLI `15.33.0` com `--only firestore:indexes`, a configuração temporária e
+5. Confere pelo GitHub que `main` ainda aponta para o `GITHUB_SHA` fixado no início da execução.
+6. Executa Firebase CLI `15.33.0` com `--only firestore:indexes`, a configuração temporária e
    `--non-interactive`, sem `--force`.
 
 A configuração temporária evita incluir regras na preparação remota da implantação. Publicação de
@@ -34,6 +36,18 @@ gh workflow run deploy-indexes.yml --repo nextcon-nai-git/nai-gcp --ref main
 Esse workflow publica o manifesto completo. Ele não possui modo de consulta ou de teste isolado da
 autenticação. Conferir as definições já instaladas antes da execução; comparar somente a quantidade
 de índices não comprova que as definições sejam iguais.
+
+Imediatamente antes do comando de publicação, `scripts/check-deployment-head.mjs` faz uma consulta
+somente de leitura à referência de `main`. Falha de consulta, resposta inválida ou diferença de SHA
+bloqueiam a publicação. O script não atualiza o checkout, não altera refs e não concede permissões.
+Se `main` mudou, iniciar uma **nova** execução na `main` atual; repetir uma execução antiga preserva
+o commit antigo. Uma mudança somente em documentos também pode invalidar a execução anterior sem
+acionar outra publicação, devido ao filtro de arquivos.
+
+Esse controle confirma o SHA no início da etapa; não trava a branch durante a operação. Seus testes
+usam respostas simuladas e comandos de publicação substituídos, dentro da suíte
+`scripts/setup-esocial-infrastructure.test.mjs` executada pelos gates existentes. Não substituem a
+conferência dos recursos e das permissões reais abaixo.
 
 ## Pré-requisitos efetivos de WIF
 

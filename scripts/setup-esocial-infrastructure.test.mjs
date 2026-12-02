@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { verifyDeploymentHead } from "./check-deployment-head.mjs";
 import {
   expectedJob,
   parseOptions,
@@ -451,4 +457,296 @@ test("late vault changes fail without accessing any payload", async () => {
     stage: "verification",
   });
   assert.equal(f.writes.length, 0);
+});
+
+function deploymentStep(workflow, name) {
+  const source = readFileSync(new URL(`../.github/workflows/${workflow}`, import.meta.url), "utf8");
+  const step = source
+    .split(/(?=^      - )/m)
+    .find((block) => block.startsWith(`      - name: ${name}\n`));
+  assert.ok(step, `Missing deployment step: ${name}`);
+  return step;
+}
+
+function deploymentCommands(step) {
+  const block = step.match(/^        run: \|\n((?:          [^\n]*(?:\n|$))+)/m);
+  if (block) return block[1].replace(/^          /gm, "");
+  const inline = step.match(/^        run: ([^\n]+)$/m);
+  assert.ok(inline, "Deployment command must remain inspectable");
+  return inline[1];
+}
+
+test("SST publication requires successful metrics and all preceding checks", () => {
+  const step = deploymentStep("sst-release.yml", "Publicar somente a função de auditoria S-2220");
+  const condition = step.match(/^        if: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.ok(condition, "Missing SST publication condition");
+  // These workflow conditions use only boolean operators and equality between
+  // lower-case outcome strings, whose evaluation also applies in JavaScript.
+  for (const authentication of ["federated", "credentials"]) {
+    for (const [metrics, precedingSuccess, cancelled, expected] of [
+      ["success", true, false, true],
+      ["failure", false, false, false],
+      ["failure", true, false, false],
+      ["skipped", false, false, false],
+      ["skipped", true, false, false],
+      ["cancelled", false, true, false],
+      ["success", false, false, false],
+    ]) {
+      const steps = {
+        metrics: { outcome: metrics },
+        federated: { outcome: "skipped" },
+        credentials: { outcome: "skipped" },
+      };
+      steps[authentication].outcome = "success";
+      assert.equal(
+        runInNewContext(
+          condition,
+          { success: () => precedingSuccess, cancelled: () => cancelled, steps },
+          { timeout: 500 }
+        ),
+        expected,
+        `${authentication}: metrics=${metrics}, success=${precedingSuccess}, cancelled=${cancelled}`
+      );
+    }
+  }
+  assert.equal(
+    runInNewContext(condition, {
+      success: () => true,
+      cancelled: () => false,
+      steps: {
+        metrics: { outcome: "success" },
+        federated: { outcome: "skipped" },
+        credentials: { outcome: "skipped" },
+      },
+    }),
+    false,
+    "Verified metrics do not replace successful authentication"
+  );
+});
+
+for (const [workflow, name, writer] of [
+  ["sst-release.yml", "Provisionar métricas de resiliência", "npm"],
+  ["sst-release.yml", "Publicar somente a função de auditoria S-2220", "npx"],
+  ["deploy-indexes.yml", "Publish indexes without changing rules", "npx"],
+]) {
+  test(`${name}: the actual workflow command stops before writes when main cannot be verified`, (t) => {
+    const step = deploymentStep(workflow, name);
+    const directory = mkdtempSync(join(tmpdir(), "nai-deployment-guard-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const commandLog = join(directory, "commands.log");
+    writeFileSync(
+      join(directory, "node"),
+      '#!/bin/sh\n[ "$1" = "scripts/check-deployment-head.mjs" ] || exit 97\nprintf "guard\\n" >> "$NAI_TEST_COMMAND_LOG"\nexit "$NAI_TEST_GUARD_EXIT"\n',
+      { mode: 0o700 }
+    );
+    for (const command of ["npm", "npx"])
+      writeFileSync(
+        join(directory, command),
+        `#!/bin/sh\nprintf '${command}\\n' >> "$NAI_TEST_COMMAND_LOG"\n`,
+        { mode: 0o700 }
+      );
+    for (const exit of [1, 0]) {
+      writeFileSync(commandLog, "");
+      const result = spawnSync(
+        "/bin/bash",
+        ["--noprofile", "--norc", "-eo", "pipefail", "-c", deploymentCommands(step)],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${directory}:${process.env.PATH}`,
+            RUNNER_TEMP: directory,
+            NAI_TEST_COMMAND_LOG: commandLog,
+            NAI_TEST_GUARD_EXIT: String(exit),
+          },
+        }
+      );
+      assert.equal(result.status, exit, result.stderr);
+      assert.deepEqual(
+        readFileSync(commandLog, "utf8").trim().split("\n"),
+        exit ? ["guard"] : ["guard", writer]
+      );
+    }
+    assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  });
+}
+
+const deploymentSha = "a".repeat(40);
+const deploymentEnv = (overrides = {}) => ({
+  GITHUB_REPOSITORY: "nextcon-nai-git/nai-gcp",
+  GITHUB_REF: "refs/heads/main",
+  GITHUB_EVENT_NAME: "push",
+  GITHUB_SHA: deploymentSha,
+  GH_TOKEN: "synthetic-read-token",
+  ...overrides,
+});
+const mainRef = (sha = deploymentSha) => ({
+  ref: "refs/heads/main",
+  object: { type: "commit", sha },
+});
+const refResponse = (data = mainRef()) => ({ status: 200, json: async () => data });
+
+test("deployment guard reads only the fixed main ref for push and pinned manual executions", async () => {
+  for (const event of ["push", "workflow_dispatch"]) {
+    const env = deploymentEnv({ GITHUB_EVENT_NAME: event });
+    const requests = [];
+    const result = await verifyDeploymentHead({
+      env,
+      fetchImpl: async (url, options) => {
+        requests.push({ url, options });
+        return refResponse();
+      },
+    });
+    assert.deepEqual(result, {
+      repository: "nextcon-nai-git/nai-gcp",
+      ref: "refs/heads/main",
+      sha: deploymentSha,
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(
+      requests[0].url,
+      "https://api.github.com/repos/nextcon-nai-git/nai-gcp/git/ref/heads/main"
+    );
+    assert.equal(requests[0].options.method, "GET");
+    assert.equal(requests[0].options.redirect, "error");
+    assert.equal(requests[0].options.cache, "no-store");
+    assert.equal(requests[0].options.headers.Authorization, "Bearer synthetic-read-token");
+    assert.ok(requests[0].options.signal instanceof AbortSignal);
+    assert.equal(JSON.stringify(result).includes(env.GH_TOKEN), false);
+    assert.equal(env.GITHUB_SHA, deploymentSha);
+  }
+});
+
+test("deployment guard rejects other repositories, refs, events and invalid SHAs before reading", async () => {
+  for (const overrides of [
+    { GITHUB_REPOSITORY: "synthetic-fork/nai-gcp" },
+    { GITHUB_REF: "refs/heads/feature" },
+    { GITHUB_REF: "refs/tags/main" },
+    { GITHUB_REF: "refs/pull/315/merge" },
+    { GITHUB_EVENT_NAME: "pull_request" },
+    { GITHUB_EVENT_NAME: "pull_request_target" },
+    { GITHUB_EVENT_NAME: "schedule" },
+    { GITHUB_SHA: "main" },
+    { GITHUB_SHA: "a".repeat(39) },
+    { GITHUB_SHA: "z".repeat(40) },
+    { GITHUB_SHA: undefined },
+  ]) {
+    let reads = 0;
+    await assert.rejects(
+      verifyDeploymentHead({
+        env: deploymentEnv(overrides),
+        fetchImpl: async () => {
+          reads++;
+          return refResponse();
+        },
+      }),
+      { code: "invalid_context" }
+    );
+    assert.equal(reads, 0);
+  }
+});
+
+test("deployment guard refuses an absent token without attempting anonymous publication checks", async () => {
+  for (const token of [undefined, "", "  "]) {
+    let reads = 0;
+    await assert.rejects(
+      verifyDeploymentHead({
+        env: deploymentEnv({ GH_TOKEN: token }),
+        fetchImpl: async () => {
+          reads++;
+          return refResponse();
+        },
+      }),
+      { code: "missing_token" }
+    );
+    assert.equal(reads, 0);
+  }
+});
+
+test("deployment guard blocks outdated push and manual SHAs without replacing the pinned commit", async () => {
+  for (const event of ["push", "workflow_dispatch"]) {
+    const env = deploymentEnv({ GITHUB_EVENT_NAME: event });
+    await assert.rejects(
+      verifyDeploymentHead({ env, fetchImpl: async () => refResponse(mainRef("b".repeat(40))) }),
+      { code: "stale_deployment" }
+    );
+    assert.equal(env.GITHUB_SHA, deploymentSha);
+  }
+});
+
+test("deployment guard rereads main before each production operation", async () => {
+  let reads = 0;
+  const options = {
+    env: deploymentEnv(),
+    fetchImpl: async () => refResponse(mainRef(++reads === 1 ? deploymentSha : "b".repeat(40))),
+  };
+  await verifyDeploymentHead(options);
+  await assert.rejects(verifyDeploymentHead(options), { code: "stale_deployment" });
+  assert.equal(reads, 2);
+});
+
+test("deployment guard refuses incomplete or incorrect GitHub ref responses", async () => {
+  for (const data of [
+    null,
+    [],
+    {},
+    { ...mainRef(), ref: "refs/heads/other" },
+    { ...mainRef(), object: { type: "tag", sha: deploymentSha } },
+    { ...mainRef(), object: { type: "commit" } },
+    { ...mainRef(), object: { type: "commit", sha: "not-a-commit" } },
+  ]) {
+    await assert.rejects(
+      verifyDeploymentHead({ env: deploymentEnv(), fetchImpl: async () => refResponse(data) }),
+      { code: "invalid_main_ref" }
+    );
+  }
+});
+
+test("deployment guard fails closed on redirects, access failures, invalid JSON, network errors and timeouts", async () => {
+  const failures = [
+    ...[301, 302, 403, 404, 429, 500].map((status) => async () => ({
+      status,
+      json: async () => {
+        throw new Error("sensitive-provider-response");
+      },
+    })),
+    async () => ({
+      status: 200,
+      json: async () => {
+        throw new Error("sensitive-invalid-json");
+      },
+    }),
+    async () => {
+      throw new Error("sensitive-network-response");
+    },
+    async () => {
+      throw new DOMException("sensitive-timeout-response", "TimeoutError");
+    },
+  ];
+  for (const fetchImpl of failures) {
+    await assert.rejects(verifyDeploymentHead({ env: deploymentEnv(), fetchImpl }), (error) => {
+      assert.equal(error.code, "main_ref_unavailable");
+      assert.equal(error.message.includes("sensitive"), false);
+      assert.equal(error.message.includes("synthetic-read-token"), false);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
+});
+
+test("deployment guard CLI exits unsuccessfully without leaking context or accepting bypass arguments", () => {
+  for (const args of [[], ["--force"]]) {
+    const result = spawnSync(
+      process.execPath,
+      [new URL("./check-deployment-head.mjs", import.meta.url).pathname, ...args],
+      {
+        encoding: "utf8",
+        env: deploymentEnv({ GH_TOKEN: "" }),
+      }
+    );
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr.includes("synthetic-read-token"), false);
+    assert.equal(result.stderr.includes("https://"), false);
+  }
 });

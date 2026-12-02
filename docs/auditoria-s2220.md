@@ -8,7 +8,7 @@ O NAI confere os procedimentos e a vigência nas tabelas oficiais incluídas no 
 
 O Vertex usa as credenciais de aplicação da identidade de execução e o projeto do ambiente. O modelo Argon usa o endpoint multirregional `us`. O App Hosting precisa disponibilizar `OPENAI_API_KEY` e `ANTHROPIC_API_KEY` no ambiente de execução para habilitar os provedores correspondentes. Use referências aos segredos no ambiente publicado. A callable usa os segredos Firebase com esses mesmos nomes. A equipe de implantação deve conceder à identidade do serviço acesso aos segredos utilizados e ao Vertex AI.
 
-A função `auditS2220` aceita `{companyId, evento}` em uma chamada Firebase autenticada. O código de validação e o controle de acesso são compartilhados com a server action do Next.js. Para preparar e verificar a função isolada, execute na raiz:
+A função `auditS2220` aceita `{companyId, evento}` em uma chamada Firebase autenticada. O código de validação e o controle de acesso são compartilhados com a server action do Next.js. Para preparar e verificar a função em um ambiente de CI isolado, execute na raiz:
 
 ```sh
 npm ci
@@ -17,6 +17,20 @@ npm ci --prefix functions/audit-s2220
 ```
 
 O predeploy prepara o pacote para `firebase deploy --only functions:s2220-audit`. O ambiente usa o projeto configurado em `.firebaserc`. Um teste automatizado utiliza dados sintéticos e modelos simulados.
+
+O workflow de segurança também verifica a árvore de dependências própria da
+função. O job `SST dependency audit` empacota o código no runner isolado, instala
+o lock da função e confere o manifesto callable com Node 22, seu runtime declarado.
+Executa `scripts/security/check-audit.mjs` a partir da pasta da função e preserva
+o relatório bruto. Achados críticos ou altos sem um backport revisado e verificado
+bloqueiam esse job. A aprovação da auditoria da raiz não substitui essa verificação.
+Esse job não autentica no Google Cloud, não publica recursos nem chama provedores.
+O workflow de publicação repete a auditoria do pacote isolado antes da
+autenticação de implantação e conserva seu próprio relatório bruto. Uma falha
+dessa auditoria também impede a publicação da função.
+O empacotamento e as ferramentas de implantação usam Node 24. A instalação,
+o manifesto e a auditoria da função usam Node 22, como o novo job de segurança,
+para conferir a mesma resolução de dependências do runtime declarado.
 
 ## Publicação com identidade federada
 
@@ -101,6 +115,31 @@ Na execução, confira separadamente o login federado, a releitura das três mé
 a publicação de `auditS2220`. Confirme no projeto a função e a revisão publicada antes
 do teste autenticado com evento sintético em empresa de teste. Esses passos
 não exigem disparar a mensageria do eSocial.
+
+### Commit e pré-requisitos da publicação
+
+O workflow exige sucesso das etapas anteriores, autenticação concluída e métricas verificadas
+antes de publicar a função. Uma falha ou interrupção das métricas bloqueia o deploy, mesmo se a
+autenticação já tiver passado.
+
+Imediatamente antes do comando que configura as métricas e novamente antes do comando de deploy,
+`scripts/check-deployment-head.mjs` consulta a referência de `main` pelo GitHub, somente em leitura.
+O SHA deve ser igual ao `GITHUB_SHA` fixado no início daquela execução. A conferência aceita apenas
+`push` ou `workflow_dispatch` da `main` deste repositório, não troca o checkout nem amplia
+permissões no GitHub ou no Google Cloud. Falha de leitura, resposta inválida ou SHA
+desatualizado bloqueiam a etapa correspondente.
+
+Se `main` avançar durante uma execução, inicie uma **nova** execução de `sst-release.yml` na `main`
+atual, depois de conferir os pré-requisitos. Repetir o job antigo mantém seu SHA antigo. Isso vale
+também quando a mudança posterior é somente documental: os filtros de arquivos podem não iniciar
+outra publicação automaticamente. A consulta confirma o SHA no início de cada etapa; ela não trava
+a branch durante um comando já iniciado nem desfaz uma etapa anterior concluída.
+
+As regressões desse controle fazem parte de
+`node --test scripts/setup-esocial-infrastructure.test.mjs`, já executado pelo CI e pela validação
+Firebase. Usam respostas GitHub simuladas e substitutos locais dos comandos de publicação; não
+autenticam no Google Cloud nem modificam recursos. Aprovar esses testes não comprova que o provider,
+a conta ou as variáveis de produção estejam configurados.
 
 ## Cloud Logging
 

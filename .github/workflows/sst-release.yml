@@ -15,6 +15,7 @@ on:
       - "src/services/esocial/s2220-audit-access.ts"
       - "scripts/setup-ai-resilience-metrics.mjs"
       - "scripts/build-s2220-function.mjs"
+      - "scripts/check-deployment-head.mjs"
       - "scripts/security/**"
       - "src/lib/auth/claims.ts"
       - "src/lib/esocial-official-tables.json"
@@ -50,6 +51,12 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit
       - run: npm run build:s2220-function
+      - name: Usar o runtime declarado da função
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: functions/audit-s2220/package-lock.json
       - name: Instalar as dependências isoladas da Cloud Function
         run: npm ci --prefix functions/audit-s2220 --prefer-offline --no-audit
       - name: Conferir o manifesto local da função v2
@@ -60,6 +67,21 @@ jobs:
           assert.equal(auditS2220.__endpoint.platform, 'gcfv2');
           assert.ok(auditS2220.__endpoint.callableTrigger);
           NODE
+      - name: Auditar as dependências isoladas antes da publicação
+        working-directory: functions/audit-s2220
+        run: node scripts/security/check-audit.mjs ../../sst-release-dependency-audit.json
+      - name: Preservar a auditoria bruta da função
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sst-release-dependency-audit
+          path: sst-release-dependency-audit.json
+          if-no-files-found: ignore
+      - name: Restaurar o runtime das ferramentas de implantação
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
       - name: Conferir identidade para publicação em produção
         if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SST_DEPLOY_SERVICE_ACCOUNT == ''
         env:
@@ -86,7 +108,15 @@ jobs:
           project_id: studio-8439299034-125c7
       - name: Provisionar métricas de resiliência
         id: metrics
-        run: npm run infra:ai-metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check-deployment-head.mjs
+          npm run infra:ai-metrics
       - name: Publicar somente a função de auditoria S-2220
-        if: ${{ !cancelled() && (steps.credentials.outcome == 'success' || steps.federated.outcome == 'success') }}
-        run: npx --yes firebase-tools@15.33.0 deploy --only functions:s2220-audit --project studio-8439299034-125c7 --non-interactive
+        if: ${{ success() && steps.metrics.outcome == 'success' && (steps.credentials.outcome == 'success' || steps.federated.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check-deployment-head.mjs
+          npx --yes firebase-tools@15.33.0 deploy --only functions:s2220-audit --project studio-8439299034-125c7 --non-interactive

@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Building2, Clock3, FileClock, ListChecks, RefreshCw, Upload } from "lucide-react";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,8 @@ import {
 } from "@/lib/integrations/soc-dashboard";
 
 import { SocConvocationPanel } from "./soc-convocation-panel";
+import { SocSessionBoundary } from "./soc-session";
+import { SocHttpError, useSocRequests, type SocRequest } from "./use-soc-requests";
 
 const date = (value: string) =>
   new Date(`${value}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
@@ -37,11 +39,17 @@ const categories = {
 };
 
 export function SocDashboard() {
+  return (
+    <SocSessionBoundary>
+      <SocDashboardSession />
+    </SocSessionBoundary>
+  );
+}
+function SocDashboardSession() {
   const { user } = useUser();
-  const identity = useRef(user?.uid);
-  useLayoutEffect(() => {
-    identity.current = user?.uid;
-  }, [user?.uid]);
+  const startRequest = useSocRequests();
+  const publishingRef = useRef(false);
+  const importRequest = useRef<SocRequest | null>(null);
   const [data, setData] = useState<SocDashboardResponse | null>(null);
   const [owner, setOwner] = useState<string | null>(null);
   const [draft, setDraft] = useState<SocDashboardSnapshot | null>(null);
@@ -49,6 +57,7 @@ export function SocDashboard() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -56,6 +65,9 @@ export function SocDashboard() {
   const [status, setStatus] = useState("");
 
   useEffect(() => {
+    importRequest.current?.cancel();
+    importRequest.current = null;
+    setImporting(false);
     setData(null);
     setOwner(null);
     setDraft(null);
@@ -64,52 +76,55 @@ export function SocDashboard() {
     setSearch("");
     setPage(0);
     if (!user) return;
-    const controller = new AbortController();
+    const request = startRequest();
+    if (!request) return;
     setLoading(true);
     (async () => {
       try {
-        const token = await user.getIdToken();
-        const response = await fetch("/api/integrations/soc/dashboard", {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        const result = await response.json();
-        if (!response.ok) throw Error(result.error || "Falha ao carregar o painel.");
-        if (!controller.signal.aborted && identity.current === user.uid) {
+        const result = await request.json<SocDashboardResponse>(
+          "/api/integrations/soc/dashboard",
+          user
+        );
+        if (request.isCurrent()) {
           setData(result);
           setOwner(user.uid);
         }
       } catch (error) {
-        if (!controller.signal.aborted)
+        if (request.isCurrent())
           setError(error instanceof Error ? error.message : "Falha ao carregar o painel.");
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (request.isCurrent()) setLoading(false);
+        request.finish();
       }
     })();
-    return () => controller.abort();
-  }, [user, reload]);
+    return request.cancel;
+  }, [user, reload, startRequest]);
 
   async function importFile(file: File | undefined) {
-    if (!file || !user) return;
-    const uid = user.uid;
+    if (!file || !user || !data?.canPublish || publishingRef.current) return;
+    importRequest.current?.cancel();
+    const request = startRequest();
+    if (!request) return;
+    importRequest.current = request;
+    setImporting(true);
     setError("");
     setNotice("");
     try {
       if (file.size > SOC_DASHBOARD_MAX_BYTES - 1000)
         throw Error("Arquivo maior que o limite permitido.");
-      const parsed = socDashboardSchema.safeParse(JSON.parse(await file.text()));
+      const parsed = socDashboardSchema.safeParse(
+        JSON.parse(await request.wait(() => file.text()))
+      );
       if (!parsed.success)
         throw Error(
           "Arquivo fora do formato de levantamento SOC. Confira campos, datas e códigos únicos."
         );
-      const consolidated = consolidateSocSnapshot(
-        parsed.data,
-        draft ?? data?.snapshot ?? undefined
-      );
-      if (identity.current === uid) setDraft(consolidated);
+      if (request.isCurrent())
+        setDraft((previous) =>
+          consolidateSocSnapshot(parsed.data, previous ?? data.snapshot ?? undefined)
+        );
     } catch (error) {
-      if (identity.current === uid)
+      if (request.isCurrent())
         setError(
           error instanceof SyntaxError
             ? "Arquivo JSON inválido."
@@ -117,34 +132,68 @@ export function SocDashboard() {
               ? error.message
               : "Falha ao ler arquivo."
         );
+    } finally {
+      if (request.isCurrent() && importRequest.current === request) {
+        importRequest.current = null;
+        setImporting(false);
+      }
+      request.finish();
     }
   }
 
   async function publish() {
-    if (!user || !draft || !data?.canPublish || publishing || owner !== user.uid) return;
-    const uid = user.uid;
+    if (
+      !user ||
+      !draft ||
+      !data?.canPublish ||
+      publishingRef.current ||
+      importRequest.current ||
+      owner !== user.uid
+    )
+      return;
+    const request = startRequest();
+    if (!request) return;
+    publishingRef.current = true;
     setPublishing(true);
     setError("");
     setNotice("");
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/integrations/soc/dashboard", {
-        method: "PUT",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ snapshot: draft, expectedVersion: data.version }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error || "Falha ao publicar levantamento.");
-      if (identity.current !== uid) return;
+      const result = await request.json<SocDashboardResponse>(
+        "/api/integrations/soc/dashboard",
+        user,
+        {
+          method: "PUT",
+          body: JSON.stringify({ snapshot: draft, expectedVersion: data.version }),
+        }
+      );
+      if (!request.isCurrent()) return;
       setData(result);
       setDraft(null);
       setPage(0);
       setNotice("Levantamento publicado no painel interno.");
     } catch (error) {
-      if (identity.current === uid)
-        setError(error instanceof Error ? error.message : "Falha ao publicar.");
+      if (request.isCurrent()) {
+        if (error instanceof SocHttpError && (error.status === 401 || error.status === 403)) {
+          setData(null);
+          setOwner(null);
+          setDraft(null);
+        }
+        const uncertain =
+          request.dispatched && (!(error instanceof SocHttpError) || error.status >= 500);
+        setError(
+          uncertain
+            ? "Resposta da publicação não confirmada. Sua prévia foi preservada. Recarregue o painel e confira a versão publicada antes de tentar novamente."
+            : error instanceof Error
+              ? error.message
+              : "Falha ao publicar."
+        );
+      }
     } finally {
-      setPublishing(false);
+      if (request.isCurrent()) {
+        publishingRef.current = false;
+        setPublishing(false);
+      }
+      request.finish();
     }
   }
 
@@ -172,13 +221,16 @@ export function SocDashboard() {
         </div>
         <Button
           variant="outline"
-          disabled={!user || loading || publishing}
-          onClick={() => setReload((value) => value + 1)}
+          disabled={!user || loading || publishing || importing}
+          onClick={() => {
+            if (!publishingRef.current && !importRequest.current) setReload((value) => value + 1);
+          }}
         >
           <RefreshCw className="mr-2 size-4" /> Recarregar painel
         </Button>
       </div>
       {loading && <p role="status">Carregando levantamento protegido…</p>}
+      {importing && <p role="status">Lendo levantamento…</p>}
       {!user && <p>Entre no NAI com uma conta interna autorizada para consultar o painel.</p>}
       {error && (
         <p role="alert" className="rounded-lg border border-destructive p-4 text-destructive">
@@ -263,7 +315,7 @@ export function SocDashboard() {
             snapshot={draft ?? snapshot}
             isDraft={!!draft}
             canPublish={visibleData.canPublish}
-            busy={publishing}
+            busy={publishing || importing}
             onDraft={(value) => {
               setDraft(value);
               setError("");
@@ -495,7 +547,7 @@ export function SocDashboard() {
                   Convocação: {draft.examSummaries?.length ?? 0} empresas com resumo de exames.
                   Confira as datas de referência por empresa.
                 </p>
-                <Button onClick={publish} disabled={publishing}>
+                <Button onClick={publish} disabled={publishing || importing}>
                   <Upload className="mr-2 size-4" />
                   {publishing ? "Publicando…" : "Publicar levantamento"}
                 </Button>

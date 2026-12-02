@@ -23,6 +23,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 async function render() {
@@ -32,6 +33,66 @@ function button(text: string) {
   return [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
 }
 describe("financial operations UI", () => {
+  it.each(["fetch", "body"])("releases a stalled %s and ignores its late data", async (stage) => {
+    vi.useFakeTimers();
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise((done) => {
+      resolve = done;
+    });
+    mocks.fetch.mockReturnValueOnce(
+      stage === "fetch" ? pending : Promise.resolve({ ok: true, status: 200, json: () => pending })
+    );
+    await render();
+    await act(async () => button("Abrir controle").click());
+    await act(async () => vi.advanceTimersByTimeAsync(45001));
+    expect(button("Abrir controle")?.disabled).toBe(false);
+    expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () =>
+      resolve(
+        stage === "fetch" ? new Response(JSON.stringify(emptyFinanceBook())) : emptyFinanceBook()
+      )
+    );
+    expect(container.textContent).not.toContain("Resultado gerencial registrado");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Tempo limite");
+  });
+  it("releases the control after a token timeout and never dispatches the abandoned request", async () => {
+    vi.useFakeTimers();
+    let resolveToken!: (token: string) => void;
+    const token = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveToken = resolve;
+          })
+      )
+      .mockResolvedValue("retry-token");
+    mocks.user = { uid: "admin", getIdToken: token };
+    mocks.fetch.mockResolvedValue(new Response(JSON.stringify(emptyFinanceBook())));
+    await render();
+    await act(async () => button("Abrir controle").click());
+    await act(async () => vi.advanceTimersByTimeAsync(45001));
+    expect(button("Abrir controle")?.disabled).toBe(false);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Tempo limite");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    await act(async () => resolveToken("abandoned-token"));
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    await act(async () => button("Abrir controle").click());
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer retry-token");
+    expect(container.textContent).toContain("Resultado gerencial registrado");
+  });
+  it("starts only one request for two clicks before React renders the busy state", async () => {
+    const token = vi.fn().mockReturnValue(new Promise(() => {}));
+    mocks.user = { uid: "admin", getIdToken: token };
+    await render();
+    const open = button("Abrir controle");
+    await act(async () => {
+      open.click();
+      open.click();
+    });
+    expect(token).toHaveBeenCalledTimes(1);
+  });
   it("does not invent balances before reading the authenticated book", async () => {
     await render();
     expect(mocks.fetch).not.toHaveBeenCalled();

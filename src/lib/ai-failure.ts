@@ -1,3 +1,30 @@
+import { ProviderFailureReasonSchema, type ProviderFailureReason } from "./ai-diagnostic";
+
+/** Extract only allowlisted ErrorInfo reasons. Never return provider metadata or free text. */
+export function aiFailureReason(error: unknown): ProviderFailureReason | null {
+  const seen = new Set<object>();
+  const queue: { value: unknown; depth: number }[] = [{ value: error, depth: 0 }];
+  for (let index = 0; index < queue.length && index < 40; index++) {
+    const { value, depth } = queue[index];
+    if (!value || typeof value !== "object" || seen.has(value) || depth > 6) continue;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      queue.push(...value.slice(0, 16).map((entry) => ({ value: entry, depth: depth + 1 })));
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    if (record["@type"] === "type.googleapis.com/google.rpc.ErrorInfo") {
+      const parsed = ProviderFailureReasonSchema.safeParse(record.reason);
+      if (parsed.success) return parsed.data;
+    }
+    // Genkit preserves the response JSON in detail; Gaxios uses response.data.
+    for (const key of ["cause", "detail", "error", "details", "response", "data"])
+      if (record[key] && typeof record[key] === "object")
+        queue.push({ value: record[key], depth: depth + 1 });
+  }
+  return null;
+}
+
 /** Classify provider failures without exposing request bodies, credentials or document text. */
 export function aiFailureCode(error: unknown): string {
   const value =

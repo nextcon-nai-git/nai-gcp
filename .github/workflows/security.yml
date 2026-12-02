@@ -55,6 +55,47 @@ jobs:
           path: dependency-audit.json
           if-no-files-found: ignore
 
+  sst-npm-audit:
+    name: SST dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit
+      - name: Package the isolated SST function in CI
+        run: npm run build:s2220-function
+      - name: Use the function runtime
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: functions/audit-s2220/package-lock.json
+      - name: Install isolated SST dependencies
+        run: npm ci --prefix functions/audit-s2220 --prefer-offline --no-audit
+      - name: Verify the callable manifest under Node 22
+        working-directory: functions/audit-s2220
+        run: |
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const { auditS2220 } = require('./');
+          assert.equal(auditS2220.__endpoint.platform, 'gcfv2');
+          assert.ok(auditS2220.__endpoint.callableTrigger);
+          NODE
+      - name: Block unpatched high and critical SST vulnerabilities
+        working-directory: functions/audit-s2220
+        run: node scripts/security/check-audit.mjs ../../sst-dependency-audit.json
+      - name: Preserve raw SST dependency audit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sst-dependency-audit
+          path: sst-dependency-audit.json
+          if-no-files-found: ignore
+
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
