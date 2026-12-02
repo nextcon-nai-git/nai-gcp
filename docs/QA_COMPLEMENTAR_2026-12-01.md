@@ -65,6 +65,18 @@ lançamentos, não transmitem eventos e não enviam mensagens a terceiros.
 - Se `main` avançar, a recuperação é iniciar uma nova execução na versão atual;
   repetir uma execução antiga mantém o commit antigo.
 
+### Dependências de comunicação
+
+- A auditoria inicial do PR bloqueou a entrega ao encontrar avisos novos de
+  segurança nas dependências WebSocket. O bloqueio foi mantido.
+- Os locks da aplicação e da função S-2220 passaram a resolver
+  `websocket-driver` 0.8.3, `websocket-extensions` 0.3.0 e `ws` 8.23.1.
+  A atualização respeita os ranges existentes e altera somente esses três nós
+  em cada lock, sem mudar dependências diretas ou ampliar a árvore.
+- A revisão independente confirmou que os gates de segurança e os backports
+  existentes permanecem intactos. O resultado da nova auditoria, com os locks
+  corrigidos, integra os checks do commit final.
+
 ## Verificações no sistema publicado antes da atualização
 
 As 13 áreas do ERP financeiro foram abertas: visão geral, contrato ao recebimento,
@@ -91,6 +103,14 @@ foi de **81,23% das linhas**, 73,30% dos ramos, 79,39% das instruções e 76,03%
 funções. Formatação e tipos passaram. O lint apresentou zero erros e 1.190 avisos.
 As suítes adicionais aprovaram 57 testes de segurança das dependências, 32 de
 infraestrutura e 32 de recuperação. Não foi executado build de produção local.
+
+Após atualizar os locks WebSocket, a instalação limpa, os tipos, a formatação,
+290 testes dos módulos afetados e os 57 testes de segurança passaram novamente.
+A auditoria local registrou zero achados críticos e aprovou a verificação de
+correção dos achados altos. O relatório bruto conserva sete pacotes classificados
+como altos por versão, cobertos pelos backports previamente revisados e
+verificados; também conserva os avisos de menor gravidade. Isso não equivale a
+um relatório bruto sem vulnerabilidades.
 
 O CI executa formatação, lint, tipos, cobertura, segurança de dependências,
 proteção de infraestrutura, recuperação, build e leitura de imagem e PDF
