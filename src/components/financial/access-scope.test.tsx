@@ -6,6 +6,8 @@ import { FiscalWorkspace } from "./fiscal-workspace";
 import { OmieConnectorsWorkspace } from "./omie-connectors-workspace";
 import { OmieDreWorkspace } from "./omie-dre-workspace";
 import OmieFinancialPage from "@/app/financial/omie/page";
+import { FinanceOperationsWorkspace } from "./operations-workspace";
+import { emptyFinanceBook } from "@/lib/financial/operations";
 
 const m = vi.hoisted(() => {
   const token = vi.fn();
@@ -45,6 +47,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 const pages = [
+  {
+    name: "operações",
+    Component: FinanceOperationsWorkspace,
+    start: async () => v.click("Abrir controle financeiro"),
+  },
   { name: "relatórios", Component: FinancialReportsWorkspace, start: async () => {} },
   { name: "Omie", Component: OmieFinancialPage, start: async () => {} },
   {
@@ -116,3 +123,21 @@ it("revoga o PDF já aberto e limpa o acervo quando muda o tenant do mesmo usuá
   expect(v.container.textContent).not.toContain(report.title);
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:old-tenant");
 });
+
+it.each(["role", "companyId", "tenantId", "loading", "error"])(
+  "limpa o livro e a exportação financeira ao alterar %s no mesmo usuário",
+  async (context) => {
+    m.fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => emptyFinanceBook() });
+    await v.render(<FinanceOperationsWorkspace />);
+    await v.click("Abrir controle financeiro");
+    expect(v.container.textContent).toContain("Resultado gerencial registrado");
+    if (context === "role") m.session.role = "CLIENTE";
+    if (context === "companyId") m.session.companyId = "company-b";
+    if (context === "tenantId") m.session.tenantId = "tenant-b";
+    if (context === "loading") m.session.isUserLoading = true;
+    if (context === "error") m.session.userError = new Error("Perfil indisponível");
+    await v.render(<FinanceOperationsWorkspace />);
+    expect(v.container.textContent).not.toContain("Resultado gerencial registrado");
+    expect(v.container.textContent).not.toContain("Exportar acervo");
+  }
+);

@@ -15,6 +15,7 @@ on:
       - "src/services/esocial/s2220-audit-access.ts"
       - "scripts/setup-ai-resilience-metrics.mjs"
       - "scripts/build-s2220-function.mjs"
+      - "scripts/check-deployment-head.mjs"
       - "scripts/security/**"
       - "src/lib/auth/claims.ts"
       - "src/lib/esocial-official-tables.json"
@@ -86,7 +87,15 @@ jobs:
           project_id: studio-8439299034-125c7
       - name: Provisionar métricas de resiliência
         id: metrics
-        run: npm run infra:ai-metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check-deployment-head.mjs
+          npm run infra:ai-metrics
       - name: Publicar somente a função de auditoria S-2220
-        if: ${{ !cancelled() && (steps.credentials.outcome == 'success' || steps.federated.outcome == 'success') }}
-        run: npx --yes firebase-tools@15.33.0 deploy --only functions:s2220-audit --project studio-8439299034-125c7 --non-interactive
+        if: ${{ success() && steps.metrics.outcome == 'success' && (steps.credentials.outcome == 'success' || steps.federated.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check-deployment-head.mjs
+          npx --yes firebase-tools@15.33.0 deploy --only functions:s2220-audit --project studio-8439299034-125c7 --non-interactive

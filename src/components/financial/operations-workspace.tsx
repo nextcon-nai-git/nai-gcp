@@ -28,6 +28,7 @@ import {
   type FinanceCommand,
 } from "@/lib/financial/operations";
 import { brazilToday } from "@/lib/financial/treasury";
+import { abortable } from "@/lib/abortable";
 
 type Choice = { value: string; label: string };
 type Field = {
@@ -88,6 +89,13 @@ function download(content: string, name: string, type: string) {
   URL.revokeObjectURL(url);
 }
 export function FinanceOperationsWorkspace() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso ao controle financeiro…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar seu acesso. Atualize a página.</p>;
+  return <FinanceOperationsSession key={JSON.stringify([user?.uid, role, companyId, tenantId])} />;
+}
+function FinanceOperationsSession() {
   const { user } = useUser();
   const [book, setBook] = useState<FinanceBook | null>(null),
     [error, setError] = useState(""),
@@ -107,12 +115,14 @@ export function FinanceOperationsWorkspace() {
     }> | null>(null);
   const bankImportVersion = useRef(0);
   const active = useRef(0),
+    running = useRef(false),
     controller = useRef<AbortController | null>(null),
     pending = useRef<FinanceCommand | null>(null);
   useEffect(() => {
     active.current++;
     bankImportVersion.current++;
     controller.current?.abort();
+    running.current = false;
     setBook(null);
     setError("");
     setNotice("");
@@ -126,16 +136,30 @@ export function FinanceOperationsWorkspace() {
     };
   }, [user]);
   async function request(command?: Record<string, unknown>) {
-    if (!user || busy) return false;
+    if (!user || running.current) return false;
     const seq = ++active.current,
       abort = new AbortController();
     controller.current = abort;
+    running.current = true;
+    let dispatched = false;
+    const timeout = setTimeout(
+      () =>
+        abort.abort(
+          new Error(
+            command && dispatched
+              ? "Tempo limite excedido. O resultado do registro não foi confirmado. Atualize os dados para conferir antes de iniciar outra operação."
+              : "Tempo limite da solicitação excedido. Tente novamente."
+          )
+        ),
+      45000
+    );
     setBusy(true);
     setError("");
     setFormError("");
     setNotice("");
     try {
-      const token = await user.getIdToken();
+      const token = await abortable(user.getIdToken(), abort.signal);
+      abort.signal.throwIfAborted();
       if (seq !== active.current) return false;
       let payload: FinanceCommand | undefined;
       if (command) {
@@ -156,16 +180,20 @@ export function FinanceOperationsWorkspace() {
         payload = candidate;
         pending.current = payload;
       }
-      const response = await fetch("/api/financial/operations", {
-        method: command ? "POST" : "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          ...(command ? { "Content-Type": "application/json" } : {}),
-        },
-        cache: "no-store",
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(45000)]),
-        ...(payload ? { body: JSON.stringify(payload) } : {}),
-      });
+      dispatched = true;
+      const response = await abortable(
+        fetch("/api/financial/operations", {
+          method: command ? "POST" : "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(command ? { "Content-Type": "application/json" } : {}),
+          },
+          cache: "no-store",
+          signal: abort.signal,
+          ...(payload ? { body: JSON.stringify(payload) } : {}),
+        }),
+        abort.signal
+      );
       if (seq !== active.current) return false;
       // A proxy or middleware can reject access without returning JSON.
       if (response.status === 401 || response.status === 403) {
@@ -174,7 +202,10 @@ export function FinanceOperationsWorkspace() {
         setForm(null);
         setBankPreview(null);
       }
-      const data = await response.json().catch(() => ({}));
+      const data = await abortable(
+        response.json().catch(() => ({})),
+        abort.signal
+      );
       if (seq !== active.current) return false;
       if (!response.ok) {
         if (response.status < 500) pending.current = null;
@@ -197,7 +228,12 @@ export function FinanceOperationsWorkspace() {
       }
       return false;
     } finally {
-      if (seq === active.current) setBusy(false);
+      clearTimeout(timeout);
+      if (seq === active.current) {
+        running.current = false;
+        controller.current = null;
+        setBusy(false);
+      }
     }
   }
   const today = brazilToday();

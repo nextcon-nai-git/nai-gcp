@@ -6,9 +6,16 @@ const m = vi.hoisted(() => ({
     uid: string;
     getIdToken: ReturnType<typeof vi.fn>;
   } | null,
+  profile: {
+    role: "ADMIN",
+    companyId: "nextcon" as string | null,
+    tenantId: null as string | null,
+    isUserLoading: false,
+    userError: null as Error | null,
+  },
   fetch: vi.fn(),
 }));
-vi.mock("@/firebase", () => ({ useUser: () => ({ user: m.user }) }));
+vi.mock("@/firebase", () => ({ useUser: () => ({ user: m.user, ...m.profile }) }));
 vi.mock("./soc-dashboard", () => ({ SocDashboard: () => null }));
 import Page from "./page";
 let v: ReturnType<typeof ui>;
@@ -32,14 +39,148 @@ const data = {
 beforeEach(() => {
   v = ui();
   m.user = { uid: "a", getIdToken: vi.fn().mockResolvedValue("token-a") };
+  m.profile = {
+    role: "ADMIN",
+    companyId: "nextcon",
+    tenantId: null,
+    isUserLoading: false,
+    userError: null,
+  };
   m.fetch.mockReset().mockImplementation(async (u: string) => res(u.includes("?") ? data : config));
   vi.stubGlobal("fetch", m.fetch);
 });
 afterEach(async () => {
   await v.cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 describe("SOC direct consultation", () => {
+  it("hides prior consultation data when the same account loses its authorized profile", async () => {
+    await v.render(<Page />);
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).toContain("Pessoa sintética A");
+    m.profile.role = "DOCTOR";
+    await v.render(<Page />);
+    expect(v.container.textContent).not.toContain("Pessoa sintética A");
+    expect(v.container.textContent).not.toContain("Central de operação");
+    expect(v.container.querySelector('[role="alert"]')).not.toBeNull();
+  });
+  it("releases configuration loading when the identity token never resolves", async () => {
+    vi.useFakeTimers();
+    m.user!.getIdToken.mockReturnValueOnce(deferred<string>().promise);
+    await v.render(<Page />);
+    await act(async () => vi.advanceTimersByTimeAsync(45000));
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toMatch(/tempo limite/i);
+    expect(v.button("Verificar configuração").disabled).toBe(false);
+    expect(m.fetch).not.toHaveBeenCalled();
+  });
+  it.each(["company", "role", "tenant", "loading", "error"])(
+    "removes prior rows and authorization while the profile changes: %s",
+    async (change) => {
+      await v.render(<Page />);
+      await v.click("Consultar SOC");
+      expect(v.container.textContent).toContain("Pessoa sintética A");
+      m.fetch.mockReturnValueOnce(deferred<unknown>().promise);
+      if (change === "company") m.profile.companyId = "new-company";
+      if (change === "role") m.profile.role = "OPERATIONS";
+      if (change === "tenant") m.profile.tenantId = "company-tenant";
+      if (change === "loading") m.profile.isUserLoading = true;
+      if (change === "error") m.profile.userError = Error("profile-unavailable");
+      await v.render(<Page />);
+      expect(v.container.textContent).not.toContain("Pessoa sintética A");
+      expect(v.container.textContent).not.toContain("Central de operação");
+    }
+  );
+  it.each(["token", "fetch", "body"])(
+    "bounds every consultation stage, ignores a late %s result and permits retry",
+    async (stage) => {
+      vi.useFakeTimers();
+      await v.render(<Page />);
+      const pending = deferred<unknown>();
+      if (stage === "token") m.user!.getIdToken.mockReturnValueOnce(pending.promise);
+      if (stage === "fetch") m.fetch.mockReturnValueOnce(pending.promise);
+      if (stage === "body")
+        m.fetch.mockResolvedValueOnce({ ok: true, json: () => pending.promise });
+      await v.click("Consultar SOC");
+      const sent = m.fetch.mock.calls.length;
+      const signal = stage === "token" ? null : m.fetch.mock.lastCall![1].signal;
+      await act(async () => vi.advanceTimersByTimeAsync(45000));
+      expect(v.container.querySelector('[role="alert"]')?.textContent).toMatch(/tempo limite/i);
+      expect(v.button("Consultar SOC").disabled).toBe(false);
+      if (signal) expect(signal.aborted).toBe(true);
+      await act(async () =>
+        pending.resolve(stage === "token" ? "late-token" : stage === "fetch" ? res(data) : data)
+      );
+      expect(m.fetch.mock.calls.length).toBe(sent);
+      expect(v.container.textContent).not.toContain("Pessoa sintética A");
+      await v.click("Consultar SOC");
+      expect(v.container.textContent).toContain("Pessoa sintética A");
+    }
+  );
+  it("does not send a pending consultation after a same-account context change", async () => {
+    await v.render(<Page />);
+    const token = deferred<string>();
+    m.user!.getIdToken.mockReturnValueOnce(token.promise);
+    await v.click("Consultar SOC");
+    m.profile.companyId = "new-company";
+    await v.render(<Page />);
+    await act(async () => token.resolve("previous-context-token"));
+    expect(m.fetch.mock.calls.filter(([url]) => String(url).includes("?"))).toHaveLength(0);
+    expect(v.container.textContent).not.toContain("Pessoa sintética A");
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+  });
+  it("starts only one consultation for repeated clicks before React commits the busy state", async () => {
+    await v.render(<Page />);
+    m.fetch.mockReturnValueOnce(deferred<unknown>().promise);
+    const button = v.button("Consultar SOC");
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(m.fetch.mock.calls.filter(([url]) => String(url).includes("?"))).toHaveLength(1);
+  });
+  it("retries configuration after a bounded failure without requiring a page refresh", async () => {
+    vi.useFakeTimers();
+    m.fetch.mockReturnValueOnce(deferred<unknown>().promise);
+    await v.render(<Page />);
+    await act(async () => vi.advanceTimersByTimeAsync(45000));
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toMatch(/tempo limite/i);
+    await v.click("Verificar configuração");
+    expect(v.container.textContent).toContain("Central de operação");
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+    expect(v.container.querySelector('[role="alert"]')).toBeNull();
+  });
+  it("removes configuration on forbidden access without waiting for an error body", async () => {
+    await v.render(<Page />);
+    await v.click("Consultar SOC");
+    const json = vi.fn().mockReturnValue(deferred<unknown>().promise);
+    m.fetch.mockResolvedValueOnce({ ok: false, status: 403, json });
+    await v.click("Consultar SOC");
+    expect(json).not.toHaveBeenCalled();
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "equipe interna autorizada"
+    );
+    expect(v.container.textContent).not.toContain("Central de operação");
+    expect(v.container.textContent).not.toContain("Pessoa sintética A");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+  });
+  it("reports a safe error for malformed JSON and allows another consultation", async () => {
+    await v.render(<Page />);
+    m.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError("upstream-private-diagnostic");
+      },
+    });
+    await v.click("Consultar SOC");
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Resposta do SOC inválida"
+    );
+    expect(v.container.textContent).not.toContain("upstream-private-diagnostic");
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).toContain("Pessoa sintética A");
+  });
   it("does not query before login", async () => {
     m.user = null;
     await v.render(<Page />);

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/deploy-indexes.yml, firestore.indexes.json]
+    paths: [.github/workflows/deploy-indexes.yml, firestore.indexes.json, scripts/check-deployment-head.mjs]
 
 permissions:
   contents: read
@@ -78,5 +78,9 @@ jobs:
           create_credentials_file: true
           export_environment_variables: true
       - name: Publish indexes without changing rules
-        run: npx --yes firebase-tools@15.33.0 deploy --only firestore:indexes --config "$RUNNER_TEMP/nai-firestore-indexes.json" --project studio-8439299034-125c7 --non-interactive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check-deployment-head.mjs
+          npx --yes firebase-tools@15.33.0 deploy --only firestore:indexes --config "$RUNNER_TEMP/nai-firestore-indexes.json" --project studio-8439299034-125c7 --non-interactive
 

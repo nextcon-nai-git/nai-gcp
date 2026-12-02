@@ -52,6 +52,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await v.cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -89,6 +90,28 @@ async function csv(text: string, size?: number) {
   await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
 }
 describe("financial forms and confirmed writes", () => {
+  it("preserves the exact operation ID and draft when a submitted request times out", async () => {
+    await open();
+    await titleForm();
+    vi.useFakeTimers();
+    const p = deferred<Response>();
+    m.fetch.mockReturnValueOnce(p.promise);
+    await confirm();
+    const first = lastPost();
+    const signal = m.fetch.mock.calls.at(-1)![1].signal;
+    await act(async () => vi.advanceTimersByTimeAsync(45001));
+    expect(signal.aborted).toBe(true);
+    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain(
+      "O resultado do registro não foi confirmado"
+    );
+    expect(v.button("Confirmar registro").disabled).toBe(false);
+    await act(async () => p.resolve(json(book)));
+    expect(v.container.textContent).not.toContain("Registro salvo e conferido");
+    await confirm();
+    expect(lastPost()).toEqual(first);
+    expect(book.titles).toHaveLength(1);
+    expect(v.container.textContent).toContain("Registro salvo e conferido");
+  });
   it("creates one title with exact cents, credentials and expected version", async () => {
     await open();
     const version = book.version;

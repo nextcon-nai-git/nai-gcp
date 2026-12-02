@@ -1,62 +1,141 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { z } from "zod/v3";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
+import { abortable } from "@/lib/abortable";
+import {
+  AiDiagnosticResponseSchema,
+  providerFailureReasonMessages,
+  type AiDiagnosticResponse,
+} from "@/lib/ai-diagnostic";
 
-export default function AuditSetupPage() {
-  const { user, role } = useUser();
-  const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState("");
-  async function inspect() {
-    if (!user || loading) return;
-    setLoading(true);
-    setStatus("");
+class DiagnosticRequestError extends Error {}
+const overviewSchema = z.object({ issues: z.array(z.unknown()) });
+
+function useDiagnosticTask<T>(failureMessage: string, timeoutMs: number) {
+  const current = useRef<AbortController | null>(null);
+  const [state, setState] = useState<{ loading: boolean; result: T | null; error: string }>({
+    loading: false,
+    result: null,
+    error: "",
+  });
+  useEffect(
+    () => () => {
+      const request = current.current;
+      current.current = null;
+      request?.abort();
+    },
+    []
+  );
+  async function run(task: (signal: AbortSignal) => Promise<T>) {
+    if (current.current) return;
+    const controller = new AbortController();
+    current.current = controller;
+    setState({ loading: true, result: null, error: "" });
+    const timer = setTimeout(
+      () => controller.abort(new DOMException("Timeout", "TimeoutError")),
+      timeoutMs
+    );
     try {
-      const response = await fetch("/api/dashboard/overview?company=all", {
-        headers: { Authorization: `Bearer ${await user.getIdToken()}` },
-        cache: "no-store",
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!response.ok) throw new Error("unavailable");
-      const result = await response.json();
-      if (!result || typeof result !== "object" || !Array.isArray(result.issues)) {
-        throw new Error("invalid response");
-      }
-      setStatus(
-        result.issues.length
-          ? `Consulta concluída com ${result.issues.length} pendência(s) de fonte. Confira o painel executivo.`
-          : "Consulta do painel executivo concluída. Este resultado não certifica os demais módulos, integrações ou conformidade normativa."
-      );
-    } catch {
-      setStatus(
-        "Não foi possível concluir a consulta. Confira seu acesso e tente novamente. Nenhum cadastro foi alterado."
-      );
+      const result = await abortable(task(controller.signal), controller.signal);
+      if (current.current === controller) setState({ loading: false, result, error: "" });
+    } catch (error) {
+      if (current.current === controller)
+        setState({
+          loading: false,
+          result: null,
+          error:
+            error instanceof DiagnosticRequestError
+              ? error.message
+              : controller.signal.reason?.name === "TimeoutError"
+                ? "A consulta excedeu o tempo limite. Tente novamente."
+                : failureMessage,
+        });
     } finally {
-      setLoading(false);
+      clearTimeout(timer);
+      if (current.current === controller) current.current = null;
     }
   }
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiStatus, setAiStatus] = useState("");
-  async function inspectAi() {
-    if (!user || aiLoading) return;
-    setAiLoading(true);
-    setAiStatus("");
+  return { ...state, run };
+}
+
+export default function AuditSetupPage() {
+  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
+  const ready = Boolean(user) && !isUserLoading && !userError;
+  return (
+    <AuditSetupSession
+      key={JSON.stringify([user?.uid, role, companyId, tenantId, ready])}
+      user={ready ? user : null}
+      isAdmin={ready && role === "SUPER_ADMIN"}
+    />
+  );
+}
+
+function AuditSetupSession({
+  user,
+  isAdmin,
+}: {
+  user: ReturnType<typeof useUser>["user"];
+  isAdmin: boolean;
+}) {
+  const overview = useDiagnosticTask<string>(
+    "Não foi possível concluir a consulta. Confira seu acesso e tente novamente. Nenhum cadastro foi alterado.",
+    30000
+  );
+  const ai = useDiagnosticTask<AiDiagnosticResponse>(
+    "Não foi possível concluir o diagnóstico da IA. Tente novamente.",
+    45000
+  );
+  async function authenticatedJson(path: string, signal: AbortSignal, method = "GET") {
+    if (!user) throw new DiagnosticRequestError("Entre novamente para realizar a consulta.");
+    let token: string;
     try {
-      const response = await fetch("/api/admin/ai-diagnostic", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${await user.getIdToken()}` },
-        signal: AbortSignal.timeout(45000),
-      });
-      if (!response.ok) throw new Error("unavailable");
-      const result = await response.json();
-      setAiStatus(`${result.message} Código: ${result.code}.`);
-    } catch {
-      setAiStatus("Não foi possível concluir o diagnóstico da IA. Tente novamente.");
-    } finally {
-      setAiLoading(false);
+      token = await abortable(user.getIdToken(), signal);
+      if (!token.trim()) throw new Error("missing token");
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new DiagnosticRequestError(
+        "Não foi possível validar sua sessão. Entre novamente e tente a consulta."
+      );
     }
+    signal.throwIfAborted();
+    const response = await abortable(
+      fetch(path, {
+        method,
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal,
+      }),
+      signal
+    );
+    if (response.status === 401)
+      throw new DiagnosticRequestError("Sua sessão expirou. Entre novamente para consultar.");
+    if (response.status === 403)
+      throw new DiagnosticRequestError("Seu perfil não está autorizado a realizar esta consulta.");
+    if (!response.ok) throw new Error("diagnostic unavailable");
+    return abortable(response.json() as Promise<unknown>, signal);
+  }
+  function inspect() {
+    if (!user) return;
+    void overview.run(async (signal) => {
+      const result = overviewSchema.parse(
+        await authenticatedJson("/api/dashboard/overview?company=all", signal)
+      );
+      return result.issues.length
+        ? `Consulta concluída com ${result.issues.length} pendência(s) de fonte. Confira o painel executivo.`
+        : "Consulta do painel executivo concluída. Este resultado não certifica os demais módulos, integrações ou conformidade normativa.";
+    });
+  }
+  function inspectAi() {
+    if (!user || !isAdmin) return;
+    void ai.run(async (signal) =>
+      AiDiagnosticResponseSchema.parse(
+        await authenticatedJson("/api/admin/ai-diagnostic", signal, "POST")
+      )
+    );
   }
   return (
     <main className="mx-auto max-w-3xl space-y-6 p-6 text-white">
@@ -69,24 +148,73 @@ export default function AuditSetupPage() {
       </p>
       <Button
         onClick={inspect}
-        disabled={!user || loading}
+        disabled={!user || overview.loading}
         className="bg-cyan-800 text-white hover:bg-cyan-700"
       >
-        {loading ? "Consultando…" : "Consultar disponibilidade"}
+        {overview.loading ? "Consultando…" : "Consultar disponibilidade"}
       </Button>
-      {status && (
-        <p role="status" className="rounded-xl border border-white/20 p-4">
-          {status}
-        </p>
-      )}
-      {role === "SUPER_ADMIN" && (
-        <section className="space-y-3 rounded-xl border border-white/20 p-5">
-          <h2 className="text-xl font-semibold">Disponibilidade da IA</h2>
-          <p>Envia uma solicitação curta ao provedor, sem documentos ou dados pessoais.</p>
-          <Button onClick={inspectAi} disabled={aiLoading}>
-            {aiLoading ? "Testando IA…" : "Testar provedor de IA"}
+      {!user && <p>Entre com uma sessão válida para realizar as consultas.</p>}
+      <p role="status" aria-live="polite">
+        {overview.loading ? "Consultando o painel executivo…" : overview.error || overview.result}
+      </p>
+      {isAdmin && (
+        <section className="space-y-3 rounded-xl border border-white/20 p-5" aria-busy={ai.loading}>
+          <h2 className="text-xl font-semibold">Disponibilidade da IA documental</h2>
+          <p>
+            Testa o provedor usado na leitura documental e nas revisões PGR, com uma solicitação
+            curta sem documentos ou dados pessoais. Os demais motores de IA exigem verificação
+            própria.
+          </p>
+          <Button onClick={inspectAi} disabled={ai.loading}>
+            {ai.loading ? "Testando IA…" : "Testar provedor de IA"}
           </Button>
-          {aiStatus && <p role="status">{aiStatus}</p>}
+          <p role="status" aria-live="polite">
+            {ai.loading
+              ? "Testando a resposta do provedor documental…"
+              : ai.error || (ai.result && `${ai.result.message} Código: ${ai.result.code}.`)}
+          </p>
+          {ai.result && (
+            <dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+              <dt className="font-semibold">Provedor efetivo</dt>
+              <dd>
+                {
+                  {
+                    vertex: "Vertex AI",
+                    googleai: "Google AI (API Gemini)",
+                    disabled: "Desativado",
+                    unconfigured: "Não configurado",
+                  }[ai.result.configuration.provider]
+                }
+              </dd>
+              <dt className="font-semibold">Modelo</dt>
+              <dd className="break-all">{ai.result.configuration.model || "Não se aplica"}</dd>
+              <dt className="font-semibold">Região</dt>
+              <dd>{ai.result.configuration.location || "Não se aplica"}</dd>
+              <dt className="font-semibold">Autenticação do provedor</dt>
+              <dd>
+                {
+                  {
+                    application_default: "Credenciais do ambiente (ADC)",
+                    api_key: "Chave de API configurada no servidor",
+                    none: "Não configurada",
+                  }[ai.result.configuration.authentication]
+                }
+              </dd>
+              <dt className="font-semibold">Seleção do provedor</dt>
+              <dd>
+                {ai.result.configuration.selection === "explicit" ? "Explícita" : "Automática"}
+              </dd>
+              {ai.result.providerReason && (
+                <>
+                  <dt className="font-semibold">Motivo informado pelo provedor</dt>
+                  <dd>
+                    {providerFailureReasonMessages[ai.result.providerReason]} Código:{" "}
+                    {ai.result.providerReason}.
+                  </dd>
+                </>
+              )}
+            </dl>
+          )}
         </section>
       )}
       <section className="space-y-3 rounded-xl border border-white/20 p-5">

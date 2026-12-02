@@ -2,6 +2,8 @@
 
 Rota `/financial/operacoes`, acessível pela central `/financial`. Esta entrega adiciona um controle gerencial persistente à consulta Omie existente. Não substitui o ERP fiscal, a contabilidade oficial ou os bancos.
 
+A consulta e a gravação têm prazo total de 45 segundos, incluindo a obtenção da credencial da sessão e a leitura da resposta. Cliques simultâneos iniciam uma única solicitação. Se uma gravação enviada ficar sem confirmação, a interface preserva a prévia, o identificador da operação e a versão esperada; a próxima tentativa idêntica usa os mesmos valores. Uma operação diferente exige atualizar e conferir o livro. Interromper a espera não desfaz uma gravação no servidor. Mudanças de usuário, perfil, empresa ou tenant descartam dados, formulários e respostas pendentes do contexto anterior.
+
 ## Fluxos implementados
 
 - Títulos a pagar e receber, origem única, evidências, correção de rascunhos e cancelamento sem apagar histórico.

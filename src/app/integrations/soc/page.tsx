@@ -1,7 +1,7 @@
 "use client";
 
 import { SstAnalysisLink } from "@/components/sst/analysis-link";
-import { useLayoutEffect, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { SocDashboard } from "./soc-dashboard";
 import { SocOperations } from "./soc-operations";
 import type { SocWebAccess } from "@/lib/integrations/soc-access";
+import { SocSessionBoundary } from "./soc-session";
+import { SocHttpError, useSocRequests } from "./use-soc-requests";
 
 type Resource = "companies" | "employees" | "asos" | "runs";
 type Row = Record<string, string | number | null>;
@@ -70,24 +72,19 @@ const today = () =>
   }).format(new Date());
 
 export default function SocPage() {
-  const { user } = useUser();
-  if (!user) return <p>Entre no NAI para consultar.</p>;
-  return <Session key={user.uid} />;
+  return (
+    <SocSessionBoundary>
+      <Session />
+    </SocSessionBoundary>
+  );
 }
 function Session() {
   const { user } = useUser();
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const identity = useRef(user?.uid);
-  useLayoutEffect(() => {
-    identity.current = user?.uid;
-  }, [user?.uid]);
+  const startRequest = useSocRequests();
+  const querying = useRef(false);
   const [config, setConfig] = useState<Configuration | null>(null);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configReload, setConfigReload] = useState(0);
   const [resource, setResource] = useState<Resource>("employees");
   const [companyId, setCompanyId] = useState("");
   const [employeeIds, setEmployeeIds] = useState("");
@@ -110,29 +107,26 @@ function Session() {
     setVerified({});
     setUnitFilter("");
     if (!user) return;
-    let cancelled = false;
+    const request = startRequest();
+    if (!request) return;
+    setConfigLoading(true);
     (async () => {
       try {
-        const token = await user.getIdToken();
-        if (!mounted.current) throw new Error("Sessão encerrada.");
-        const response = await fetch("/api/integrations/soc", {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await response.json();
-        if (!response.ok) throw Error(data.error || "Não foi possível verificar a configuração.");
-        if (!cancelled) {
+        const data = await request.json<Configuration>("/api/integrations/soc", user);
+        if (request.isCurrent()) {
           setConfig(data);
           setCompanyId(data.companyIds[0] || "");
         }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Falha de configuração.");
+        if (request.isCurrent())
+          setError(e instanceof Error ? e.message : "Falha de configuração.");
+      } finally {
+        if (request.isCurrent()) setConfigLoading(false);
+        request.finish();
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
+    return request.cancel;
+  }, [user, configReload, startRequest]);
 
   function clear() {
     setUnitFilter("");
@@ -142,24 +136,19 @@ function Session() {
     setPage(0);
   }
   async function query() {
-    if (!user || busy) return;
-    const uid = user.uid;
+    if (!user || querying.current || configLoading) return;
+    const request = startRequest();
+    if (!request) return;
+    querying.current = true;
     clear();
     setBusy(true);
     try {
-      const token = await user.getIdToken();
-      if (!mounted.current) throw new Error("Sessão encerrada.");
       const params = new URLSearchParams({ resource, companyId, start, end, employeeIds });
-      const response = await fetch(`/api/integrations/soc?${params}`, {
-        cache: "no-store",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await response.json();
-      if (!response.ok)
-        throw Error(
-          (data.code ? `${data.code}: ` : "") + (data.error || "Consulta não concluída.")
-        );
-      if (!mounted.current || identity.current !== uid) return;
+      const data = await request.json<{ data: Row[]; checkedAt: string; recorded: boolean }>(
+        `/api/integrations/soc?${params}`,
+        user
+      );
+      if (!request.isCurrent()) return;
       setRows(data.data);
       if (resource !== "runs")
         setVerified((previous) => ({ ...previous, [resource]: data.checkedAt }));
@@ -169,10 +158,19 @@ function Session() {
           : `Consulta respondida pelo SOC em ${new Date(data.checkedAt).toLocaleString("pt-BR")}. ${data.recorded ? "Resumo registrado." : "O resumo não pôde ser registrado no monitoramento."}`
       );
     } catch (e) {
-      if (mounted.current && identity.current === uid)
+      if (request.isCurrent()) {
+        if (e instanceof SocHttpError && (e.status === 401 || e.status === 403)) {
+          setConfig(null);
+          setVerified({});
+        }
         setError(e instanceof Error ? e.message : "Consulta não concluída.");
+      }
     } finally {
-      if (mounted.current) setBusy(false);
+      if (request.isCurrent()) {
+        querying.current = false;
+        setBusy(false);
+      }
+      request.finish();
     }
   }
   const ready = resource === "runs" || !!config?.resources[resource]?.configured;
@@ -225,9 +223,7 @@ function Session() {
                 </p>
               ))
             ) : (
-              <p>
-                {user ? "Aguardando verificação da configuração." : "Entre no NAI para consultar."}
-              </p>
+              <p>{configLoading ? "Verificando configuração…" : "Configuração não confirmada."}</p>
             )}
             {config && (
               <p>
@@ -236,12 +232,19 @@ function Session() {
               </p>
             )}
             <p>A credencial de login no SOC é diferente da chave de cada Exporta Dados.</p>
+            <Button
+              variant="outline"
+              disabled={configLoading || busy}
+              onClick={() => setConfigReload((value) => value + 1)}
+            >
+              Verificar configuração
+            </Button>
           </CardContent>
         </Card>
         <nav aria-label="Consultas SOC" className="flex flex-wrap gap-2">
           {Object.entries(labels).map(([key, label]) => (
             <Button
-              disabled={busy}
+              disabled={busy || configLoading}
               key={key}
               variant={resource === key ? "default" : "outline"}
               onClick={() => {
@@ -255,7 +258,7 @@ function Session() {
         </nav>
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <fieldset disabled={busy} className="flex flex-wrap items-end gap-4">
+            <fieldset disabled={busy || configLoading} className="flex flex-wrap items-end gap-4">
               {["employees", "asos"].includes(resource) && (
                 <label className="space-y-2 text-sm">
                   Empresa SOC
@@ -313,7 +316,7 @@ function Session() {
                   </label>
                 </>
               )}
-              <Button disabled={!user || !ready || busy} onClick={query}>
+              <Button disabled={!user || !ready || busy || configLoading} onClick={query}>
                 {busy
                   ? "Consultando…"
                   : resource === "runs"
