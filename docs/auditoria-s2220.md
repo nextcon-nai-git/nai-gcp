@@ -8,7 +8,7 @@ O NAI confere os procedimentos e a vigência nas tabelas oficiais incluídas no 
 
 O Vertex usa as credenciais de aplicação da identidade de execução e o projeto do ambiente. O modelo Argon usa o endpoint multirregional `us`. O App Hosting precisa disponibilizar `OPENAI_API_KEY` e `ANTHROPIC_API_KEY` no ambiente de execução para habilitar os provedores correspondentes. Use referências aos segredos no ambiente publicado. A callable usa os segredos Firebase com esses mesmos nomes. A equipe de implantação deve conceder à identidade do serviço acesso aos segredos utilizados e ao Vertex AI.
 
-A função `auditS2220` aceita `{companyId, evento}` em uma chamada Firebase autenticada. O código de validação e o controle de acesso são compartilhados com a server action do Next.js. Para preparar e verificar a função isolada, execute na raiz:
+A função `auditS2220` aceita `{companyId, evento}` em uma chamada Firebase autenticada. O código de validação e o controle de acesso são compartilhados com a server action do Next.js. Para preparar e verificar a função em um ambiente de CI isolado, execute na raiz:
 
 ```sh
 npm ci
@@ -17,6 +17,17 @@ npm ci --prefix functions/audit-s2220
 ```
 
 O predeploy prepara o pacote para `firebase deploy --only functions:s2220-audit`. O ambiente usa o projeto configurado em `.firebaserc`. Um teste automatizado utiliza dados sintéticos e modelos simulados.
+
+O workflow de segurança também verifica a árvore de dependências própria da
+função. O job `SST dependency audit` empacota o código no runner isolado, instala
+o lock da função e confere o manifesto callable com Node 22, seu runtime declarado.
+Executa `scripts/security/check-audit.mjs` a partir da pasta da função e preserva
+o relatório bruto. Achados críticos ou altos sem um backport revisado e verificado
+bloqueiam esse job. A aprovação da auditoria da raiz não substitui essa verificação.
+Esse job não autentica no Google Cloud, não publica recursos nem chama provedores.
+O workflow de publicação repete a auditoria do pacote isolado antes da
+autenticação de implantação e conserva seu próprio relatório bruto. Uma falha
+dessa auditoria também impede a publicação da função.
 
 ## Publicação com identidade federada
 

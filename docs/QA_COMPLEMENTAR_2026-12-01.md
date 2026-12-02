@@ -76,6 +76,14 @@ lançamentos, não transmitem eventos e não enviam mensagens a terceiros.
 - A revisão independente confirmou que os gates de segurança e os backports
   existentes permanecem intactos. O resultado da nova auditoria, com os locks
   corrigidos, integra os checks do commit final.
+- A instalação isolada da função revelou também uma cópia antiga de
+  `cross-spawn`, ausente da árvore já corrigida da aplicação. A função acompanha
+  a resolução 7.1.2 usada na raiz.
+- O CI passa a auditar a árvore própria da função SST, além da árvore da aplicação.
+  O novo job empacota no runner isolado, confere o manifesto com Node 22 e aplica
+  o mesmo bloqueio de achados altos ou críticos sem correção, preservando o
+  relatório bruto como artefato. Não autentica nem publica recursos. O workflow
+  SST repete a auditoria antes da autenticação para publicar a função.
 
 ## Verificações no sistema publicado antes da atualização
 
@@ -111,6 +119,13 @@ correção dos achados altos. O relatório bruto conserva sete pacotes classific
 como altos por versão, cobertos pelos backports previamente revisados e
 verificados; também conserva os avisos de menor gravidade. Isso não equivale a
 um relatório bruto sem vulnerabilidades.
+
+A função SST também passou por instalação limpa, verificação dos backports e
+quatro testes de importação e comunicação local com dados sintéticos. Após
+corrigir `cross-spawn`, sua auditoria isolada aprovou o gate: zero críticos,
+quatro pacotes altos cobertos pelos backports verificados e 66 moderados no
+relatório bruto. Essa verificação local usou Node 24; o novo job do CI verifica
+o pacote e seu manifesto com Node 22, runtime declarado da função.
 
 O CI executa formatação, lint, tipos, cobertura, segurança de dependências,
 proteção de infraestrutura, recuperação, build e leitura de imagem e PDF

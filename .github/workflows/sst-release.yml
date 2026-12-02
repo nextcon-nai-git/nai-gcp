@@ -61,6 +61,16 @@ jobs:
           assert.equal(auditS2220.__endpoint.platform, 'gcfv2');
           assert.ok(auditS2220.__endpoint.callableTrigger);
           NODE
+      - name: Auditar as dependências isoladas antes da publicação
+        working-directory: functions/audit-s2220
+        run: node scripts/security/check-audit.mjs ../../sst-release-dependency-audit.json
+      - name: Preservar a auditoria bruta da função
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sst-release-dependency-audit
+          path: sst-release-dependency-audit.json
+          if-no-files-found: ignore
       - name: Conferir identidade para publicação em produção
         if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SST_DEPLOY_SERVICE_ACCOUNT == ''
         env:
