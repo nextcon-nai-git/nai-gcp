@@ -12,12 +12,10 @@ it("oferece o cadastro central e aguarda o número sem enviar mensagens", async 
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement("div");
   const root = createRoot(host);
-  const fetcher = vi
-    .fn()
-    .mockResolvedValue({
-      ok: true,
-      json: async () => ({ config: null, canConfigure: true, events: [], lastIncoming: 0 }),
-    });
+  const fetcher = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ config: null, canConfigure: true, events: [], lastIncoming: 0 }),
+  });
   vi.stubGlobal("fetch", fetcher);
   try {
     await act(async () => root.render(<Page />));
