@@ -20,6 +20,13 @@ const availableModules = [
     action: "Abrir central SOC",
   },
   {
+    name: "WhatsApp do NAI",
+    description:
+      "Cadastre o número da Meta, consulte a conversa de teste e acesse a lista de contatos da NEXTCON.",
+    href: "/integrations/whatsapp-meta",
+    action: "Abrir piloto",
+  },
+  {
     name: "RD Conversas · Tallos",
     description:
       "Consulte contatos, operadores, atendimentos e a operação de ASOs. Revise e autorize cada mensagem antes do envio.",
