@@ -39,3 +39,20 @@ export const MSG_TEMPLATES = {
   SOLICITAR_GRADE_CLINICA: (clinica: string) =>
     `Olá equipe ${clinica}! 🏥\n\nAqui é da Nextcon Saúde Empresarial. Poderiam nos fornecer os horários disponíveis para exames Admissionais e Periódicos para esta semana? Estamos com demanda de rede ativa. Obrigado!`,
 };
+
+// RD exports contain international numbers and unqualified digit strings. Only
+// infer Brazil for an explicitly formatted DDD; preserve legacy WhatsApp IDs.
+export function rdWhatsAppLink(phone: string): string | null {
+  const raw = phone.trim();
+  if (!/^\+?[\d ().-]+$/.test(raw)) return null;
+  let digits = raw.replace(/\D/g, "");
+  const international = raw.startsWith("+") || raw.startsWith("00");
+  if (raw.startsWith("00")) digits = digits.slice(2);
+  if (/^\(\d{2}\)/.test(raw)) digits = "55" + digits;
+  if (digits.startsWith("55")) {
+    const ddd = /^(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])$/;
+    if (!ddd.test(digits.slice(2, 4)) || !/^(?:[2-9]\d{7}|9\d{8})$/.test(digits.slice(4)))
+      return null;
+  } else if (!international || !/^[1-9]\d{7,14}$/.test(digits)) return null;
+  return "https://wa.me/" + digits;
+}

@@ -6,10 +6,14 @@ const state = vi.hoisted(() => ({
   user: { uid: "staff", role: "OPERATIONS", tenantId: null as string | null },
   draft: null as Record<string, unknown> | null,
   send: vi.fn(),
+  download: vi.fn(),
   auth: vi.fn(),
   afterReservation: vi.fn(),
   links: vi.fn(),
   queries: [] as string[],
+}));
+vi.mock("firebase-admin/storage", () => ({
+  getStorage: () => ({ bucket: () => ({ file: () => ({ download: state.download }) }) }),
 }));
 vi.mock("@/lib/auth/require-auth", () => ({ requireAuth: state.auth }));
 vi.mock("@/lib/firebase-admin", () => {
@@ -282,6 +286,14 @@ describe("Tallos read-only operation without remote history", () => {
     expect(state.queries).toContain("asoRequests");
     expect(state.queries.filter((q) => q === "limit:100")).toHaveLength(2);
     expect(state.send).not.toHaveBeenCalled();
+  });
+  it("refuses a tenant before reading the private saved directory", async () => {
+    state.user.tenantId = "client";
+    const res = await GET(
+      new NextRequest("https://nai.local/api/integrations/rd-conversas?resource=savedContacts")
+    );
+    expect(res.status).toBe(403);
+    expect(state.download).not.toHaveBeenCalled();
   });
   it("blocks tenant access before reading the shared AVP queue", async () => {
     state.user.tenantId = "client";

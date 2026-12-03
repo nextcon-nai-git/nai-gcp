@@ -71,6 +71,19 @@ export async function GET(req: NextRequest) {
           !!process.env.RD_CONVERSAS_WEBHOOK_SECRET && !!process.env.RD_CONVERSAS_AVP_PHONES,
       });
     }
+    if (resource === "savedContacts") {
+      const { getStorage } = await import("firebase-admin/storage");
+      const { firebaseConfig } = await import("@/firebase/config");
+      const { parseSavedContacts } = await import("@/lib/integrations/rd-saved-contacts");
+      const file = getStorage()
+        .bucket(firebaseConfig.storageBucket)
+        .file("private-integrations/rd-conversas/contatos.xlsx");
+      const limit = 3 * 1024 * 1024;
+      const [bytes] = await file.download({ start: 0, end: limit });
+      if (bytes.length > limit) throw new TallosError(413, "O relatório de contatos excede 3 MB.");
+      const contacts = await parseSavedContacts(Uint8Array.from(bytes).buffer);
+      return await authorizedReply({ data: contacts });
+    }
     if (resource === "contacts") {
       const result = await tallosRequest("/v2/customers", { page: String(page), limit: "50" });
       const rows = items(result.data).map(normalizeContact);
