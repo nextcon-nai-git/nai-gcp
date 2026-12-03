@@ -293,38 +293,24 @@ export function GrupoAvpCredenciamentoHub() {
       {/* HEADER & METRICAS NACIONAIS */}
       <div className="bg-linear-to-br from-slate-900 via-slate-800 to-slate-950 p-6 sm:p-8 rounded-3xl border border-slate-700/60 shadow-xl text-white">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 mb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <Badge className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs uppercase px-2.5 py-0.5 tracking-wider">
-                🚀 WhatsApp 1-Clique Ativo
-              </Badge>
-              <Badge variant="outline" className="text-slate-300 border-slate-700 text-xs">
-                Cobertura Nacional 27 UFs
-              </Badge>
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-black font-headline tracking-tight text-white flex items-center gap-2.5">
-              <Building2 className="text-emerald-400" size={28} />
-              Central Nacional de Credenciamento & Expansão de Rede
-            </h2>
-            <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-              Busque prestadores de saúde ocupacional em qualquer cidade do Brasil, filtre contatos
-              diretos de WhatsApp e dispare a proposta B2B oficial do Grupo AVP em 1 único clique.
-            </p>
-          </div>
+          <h2 className="text-2xl sm:text-3xl font-black font-headline tracking-tight text-white flex items-center gap-2.5">
+            <Building2 className="text-emerald-400" size={28} />
+            Credenciamento de clínicas
+          </h2>
 
           <div className="flex flex-wrap items-center gap-3">
             <Button
               onClick={() => setIsAddModalOpen(true)}
               className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs px-4 py-2.5 rounded-xl shadow-lg shadow-emerald-500/20 gap-2 transition-all"
             >
-              <Plus size={16} /> Cadastrar Nova Clínica (+ WhatsApp)
+              <Plus size={16} /> Cadastrar clínica
             </Button>
             <Button
               variant="outline"
               onClick={() => handleSearchMapsExternal(searchQuery || "cidades", selectedUf)}
               className="bg-slate-800 hover:bg-slate-700 text-white border-slate-700 text-xs px-4 py-2.5 rounded-xl gap-2 transition-all"
             >
-              <ExternalLink size={15} /> Descobrir no Maps / CNES
+              <ExternalLink size={15} /> Buscar no Google Maps
             </Button>
           </div>
         </div>
@@ -333,12 +319,11 @@ export function GrupoAvpCredenciamentoHub() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 backdrop-blur-xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-              Total Clínicas
+              Clínicas no catálogo
             </span>
             <strong className="text-xl sm:text-2xl font-black text-white">
               {stats.totalClinicas}
             </strong>
-            <span className="text-[10px] text-slate-400 block mt-0.5">prestadores no catálogo</span>
           </div>
 
           <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-3.5 backdrop-blur-xs">
@@ -348,9 +333,6 @@ export function GrupoAvpCredenciamentoHub() {
             <strong className="text-xl sm:text-2xl font-black text-emerald-400">
               {stats.totalComWhatsapp}
             </strong>
-            <span className="text-[10px] text-emerald-300/80 block mt-0.5">
-              prontos para 1-clique
-            </span>
           </div>
 
           <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-3.5 backdrop-blur-xs">
@@ -382,9 +364,6 @@ export function GrupoAvpCredenciamentoHub() {
             <strong className="text-xl sm:text-2xl font-black text-purple-400">
               {stats.totalEmNegociacao}
             </strong>
-            <span className="text-[10px] text-purple-300/80 block mt-0.5">
-              em cotação de tabela
-            </span>
           </div>
 
           <div className="bg-teal-500/10 border border-teal-500/20 rounded-2xl p-3.5 backdrop-blur-xs">
@@ -429,13 +408,13 @@ export function GrupoAvpCredenciamentoHub() {
             <div className="md:col-span-3">
               <Select value={selectedUf} onValueChange={setSelectedUf}>
                 <SelectTrigger className="rounded-xl h-10 text-xs bg-slate-50 border-slate-200">
-                  <SelectValue placeholder="Todos os Estados (27 UFs)" />
+                  <SelectValue placeholder="Todas as UFs" />
                 </SelectTrigger>
                 <SelectContent className="max-h-64">
-                  <SelectItem value="ALL">Todas as UFs do Brasil (27)</SelectItem>
+                  <SelectItem value="ALL">Todas as UFs</SelectItem>
                   {BRAZIL_STATES.map((uf) => (
                     <SelectItem key={uf} value={uf}>
-                      Estado: {uf}
+                      {uf}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -485,8 +464,8 @@ export function GrupoAvpCredenciamentoHub() {
             </div>
 
             <div className="text-xs text-slate-500 font-medium">
-              Exibindo <strong className="text-slate-900">{filteredClinics.length}</strong> clínicas
-              encontradas
+              Clínicas no filtro:{" "}
+              <strong className="text-slate-900">{filteredClinics.length}</strong>
             </div>
           </div>
         </CardContent>
@@ -503,10 +482,6 @@ export function GrupoAvpCredenciamentoHub() {
               <h3 className="text-base font-bold text-slate-900">
                 Nenhuma clínica encontrada para este filtro
               </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Não encontramos prestadores para o termo pesquisado. Você pode descobrir prestadores
-                locais no Google Maps e cadastrar o WhatsApp com 1 clique.
-              </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
               <Button

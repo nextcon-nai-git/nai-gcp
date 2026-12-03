@@ -201,13 +201,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
   return (
     <section className="space-y-5" aria-label="Periódicos e rede AVP">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold">Periódicos e rede AVP</h2>
-          <p className="text-sm text-muted-foreground">
-            Campanha de 20/10 a 20/11/2026 · cobertura local, conferência da convocação e negociação
-            de valores.
-          </p>
-        </div>
+        <h2 className="text-2xl font-bold">Periódicos e rede AVP</h2>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void load(undefined, true)} disabled={loading}>
             {loading ? "Consultando..." : "Atualizar controle"}
@@ -237,7 +231,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 target="_blank"
                 rel="noreferrer"
               >
-                Abrir fonte da operação
+                Abrir planilha
               </a>
             </Button>
           )}
@@ -252,28 +246,19 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
       {error && (
         <div role="alert" className="rounded border border-destructive p-4">
           <p>{error}</p>
-          {data && (
-            <p className="text-sm">
-              Mostrando a última consulta bem-sucedida; confira a data abaixo.
-            </p>
-          )}
+          {data && <p className="text-sm">Exibindo os dados da última consulta bem-sucedida.</p>}
         </div>
       )}
       {!data && (
-        <p role="status">
-          {loading
-            ? "Consultando campanha, prestadores e valores..."
-            : "Aguardando uma consulta autorizada."}
-        </p>
+        <p role="status">{loading ? "Carregando periódicos..." : "Aguardando acesso aos dados."}</p>
       )}
       {data && (
         <>
           <p className="text-xs text-muted-foreground">
             Consulta: {new Date(data.checkedAt).toLocaleString("pt-BR")} · {data.summary.sourceRows}{" "}
-            linhas da campanha, {data.summary.duplicates} repetições de CPF + admissão preservadas
-            na fonte.{" "}
+            linhas · {data.summary.duplicates} repetições de CPF e admissão.{" "}
             {data.sync &&
-              `Atualização horária · próxima verificação a partir de ${new Date(data.sync.nextCheckAt).toLocaleTimeString("pt-BR")}.`}
+              `Próxima consulta a partir de ${new Date(data.sync.nextCheckAt).toLocaleTimeString("pt-BR")}.`}
           </p>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             {[
@@ -288,17 +273,6 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 <p className="text-2xl font-bold">{value}</p>
               </Card>
             ))}
-          </div>
-          <div className="rounded border border-border bg-muted/30 p-4 text-sm space-y-2">
-            <p>
-              Contrato ativo é uma informação do cadastro enviado, não comprovação de agenda ou
-              tarifa atual. Valores anteriores mantêm serviço, data e evidência; confirme o preço
-              específico do periódico antes de agendar.
-            </p>
-            <p>
-              Cancelamentos, duplicidades e indicações de conferência da base do cliente ficam
-              separados. Este controle não envia convocações nem altera a fila sincronizada de ASOs.
-            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {[
@@ -338,7 +312,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
               value={city}
               onChange={(e) => setCity(e.target.value)}
             >
-              <option value="">Todas as cidades da campanha</option>
+              <option value="">Todas as cidades</option>
               {data.cities.map((c) => (
                 <option key={c.key} value={c.key}>
                   {c.city || "Local a confirmar"}/{c.uf || "UF a confirmar"} ({c.total})
@@ -501,8 +475,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                {cities.length} de {data.summary.cities} municípios · ordem: sem contrato primeiro,
-                depois maior volume.
+                {cities.length} de {data.summary.cities} municípios
               </p>
               <div className="overflow-auto rounded border">
                 <table className="w-full">
@@ -578,11 +551,8 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 <option value="missing">Sem preço de ASO clínico</option>
               </select>
               <p className="text-xs text-muted-foreground">
-                {clinics.length} unidades filtradas · {data.summary.providerRows} linhas de
-                prestadores consolidadas em {data.summary.clinics} identidades por CNPJ e município.
-                Também são exibidas {data.summary.historicalClinics} unidades do histórico e{" "}
-                {data.summary.naiClinics} adicionais do cadastro NAI. Endereços e contatos repetidos
-                foram preservados.
+                Clínicas no filtro: {clinics.length}. Antes de agendar, confirme o preço específico
+                do periódico e a disponibilidade.
               </p>
               <div className="overflow-auto rounded border">
                 <table className="w-full">
@@ -602,7 +572,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                           <strong>{c.name}</strong>
                           <p className="text-xs text-muted-foreground">
                             {c.origin === "provider-list"
-                              ? "Lista de prestadores enviada"
+                              ? "Lista de prestadores"
                               : c.origin === "nai"
                                 ? "Cadastro mestre NAI"
                                 : "Histórico de valores AVP"}
@@ -638,14 +608,14 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                           <p className="text-xs">
                             {c.naiRegistered
                               ? `Cadastro NAI localizado${c.naiActive ? " (ativo)" : " (inativo)"}`
-                              : "Cadastro mestre NAI não localizado com CNPJ e município"}
+                              : "Cadastro NAI não localizado para este CNPJ e município"}
                           </p>
                         </td>
                         <td className={cellClass}>
                           {c.prices.length ? (
                             c.prices.map((p, i) => <Price key={`${p.reference}-${i}`} price={p} />)
                           ) : (
-                            <p>Sem preço vinculado. Solicitar cotação do exame periódico.</p>
+                            <p>Solicite a cotação do periódico.</p>
                           )}
                         </td>
                       </tr>
@@ -656,13 +626,9 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
               {!!data.unmatchedPrices.length && (
                 <details className="rounded border p-4">
                   <summary className="cursor-pointer font-bold">
-                    {data.unmatchedPrices.length} registros de valores anteriores sem vínculo único
-                    com os prestadores enviados
+                    Preços históricos sem vínculo confirmado ({data.unmatchedPrices.length})
                   </summary>
-                  <p className="text-sm text-muted-foreground">
-                    Visão geral, sem filtro de município: não foram usados para afirmar
-                    credenciamento ou atribuir preço a outra unidade.
-                  </p>
+                  <p className="text-sm text-muted-foreground">Todos os municípios.</p>
                   {data.unmatchedPrices
                     .filter(
                       (p) =>
@@ -695,10 +661,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 <option value="listed">Sem ressalva de conferência na fonte</option>
                 <option value="cancelled">Cancelados na fonte</option>
               </select>
-              <p className="text-sm">
-                {people.length} pessoas filtradas · {data.summary.listed} sem ressalva de
-                conferência na fonte.
-              </p>
+              <p className="text-sm">Pessoas no filtro: {people.length}</p>
               <div className="overflow-auto rounded border">
                 <table className="w-full">
                   <thead className="bg-muted">

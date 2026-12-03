@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GrupoAvpAsoManager } from "@/components/clients/grupo-avp-aso-manager";
@@ -130,14 +129,11 @@ export default function GrupoAvpClientHubPage() {
         <div className="relative z-10 pt-8 grid grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="p-4 rounded-2xl bg-white/5 backdrop-blur-xs border border-white/10">
             <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-              Capilaridade
+              Municípios na fila
             </span>
             <strong className="text-xl sm:text-2xl font-black font-headline text-accent">
-              {queueSummary.available ? queueSummary.cidades : "—"} Municípios na fila
+              {queueSummary.available ? queueSummary.cidades : "—"}
             </strong>
-            <span className="text-[9px] text-slate-300 block mt-0.5">
-              Cidades com solicitações importadas
-            </span>
           </div>
 
           <div className="p-4 rounded-2xl bg-white/5 backdrop-blur-xs border border-white/10">
@@ -145,11 +141,8 @@ export default function GrupoAvpClientHubPage() {
               Exames concluídos
             </span>
             <strong className="text-xl sm:text-2xl font-black font-headline text-white">
-              {queueSummary.available ? queueSummary.concluidos : "—"} Exames feitos
+              {queueSummary.available ? queueSummary.concluidos : "—"}
             </strong>
-            <span className="text-[9px] text-slate-300 block mt-0.5">
-              Conforme o status da fila
-            </span>
           </div>
 
           <div className="col-span-2 lg:col-span-1 p-4 rounded-2xl bg-emerald-500/10 backdrop-blur-xs border border-emerald-400/30">
@@ -198,17 +191,16 @@ export default function GrupoAvpClientHubPage() {
 
           <div className="p-4 rounded-2xl bg-white/5 backdrop-blur-xs border border-white/10">
             <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-              SLA Confirmação
+              Confirmação com o colaborador
             </span>
             <strong className="text-xl sm:text-2xl font-black font-headline text-emerald-400">
-              Até 4h Úteis
+              Até 4 horas úteis
             </strong>
-            <span className="text-[9px] text-slate-300 block mt-0.5">Direto com Colaborador</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-white/5 backdrop-blur-xs border border-white/10">
             <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-              SLA Liberação ASO
+              Liberação do ASO simples
             </span>
             <strong className="text-xl sm:text-2xl font-black font-headline text-amber-300">
               24h a 48h
@@ -294,16 +286,13 @@ export default function GrupoAvpClientHubPage() {
           <div className="space-y-6">
             <div>
               <div className="flex items-center gap-2">
-                <Badge className="bg-primary text-white font-black text-[9px] uppercase tracking-wider px-2.5 h-6">
-                  DIRETRIZ OBRIGATÓRIA
-                </Badge>
                 <h2 className="text-2xl font-black font-headline text-primary uppercase">
-                  Canais Oficiais de Atendimento
+                  Canais de atendimento
                 </h2>
               </div>
               <p className="text-xs text-slate-500 font-bold uppercase tracking-wider mt-1">
-                Proibido o contato direto com clínicas ou celulares pessoais. O uso dos canais
-                oficiais garante a contagem do SLA e rastreabilidade total.
+                Use os canais oficiais. É proibido contatar clínicas diretamente ou usar celulares
+                pessoais.
               </p>
             </div>
 
@@ -315,16 +304,12 @@ export default function GrupoAvpClientHubPage() {
                     <div className="p-3 bg-emerald-500 text-white rounded-2xl shadow-md">
                       <MessageSquare size={22} />
                     </div>
-                    <Badge className="bg-emerald-600 text-white font-black text-[9px] uppercase px-2.5 h-6">
-                      INDIVIDUAL & DÚVIDAS
-                    </Badge>
                   </div>
                   <h3 className="font-black text-lg text-primary uppercase leading-tight">
-                    WhatsApp Oficial
+                    WhatsApp
                   </h3>
                   <p className="text-xs text-slate-600 font-medium">
-                    Para agendamentos individuais, questões do cotidiano, dúvidas rápidas e
-                    reagendamentos.
+                    Agendamentos individuais, reagendamentos e dúvidas.
                   </p>
                   <div className="p-3 bg-white rounded-2xl border border-emerald-200 text-center">
                     <strong className="text-base font-black font-mono text-emerald-800">
@@ -360,16 +345,12 @@ export default function GrupoAvpClientHubPage() {
                     <div className="p-3 bg-blue-600 text-white rounded-2xl shadow-md">
                       <Mail size={22} />
                     </div>
-                    <Badge className="bg-blue-600 text-white font-black text-[9px] uppercase px-2.5 h-6">
-                      LOTES & COMPLEXOS
-                    </Badge>
                   </div>
                   <h3 className="font-black text-lg text-primary uppercase leading-tight">
-                    E-mail Oficial
+                    E-mail
                   </h3>
                   <p className="text-xs text-slate-600 font-medium">
-                    Para casos complexos, sigilosos, retorno ao trabalho e envio de planilhas de
-                    agendamento em lote.
+                    Agendamentos em lote, retorno ao trabalho e casos complexos ou sigilosos.
                   </p>
                   <div className="p-3 bg-white rounded-2xl border border-blue-200 text-center overflow-hidden">
                     <strong className="text-[11px] font-black font-mono text-blue-900 truncate block">
@@ -405,17 +386,10 @@ export default function GrupoAvpClientHubPage() {
                     <div className="p-3 bg-slate-100 text-primary rounded-2xl">
                       <Clock size={22} />
                     </div>
-                    <Badge className="bg-slate-100 text-slate-800 font-black text-[9px] uppercase px-2.5 h-6">
-                      HORÁRIO DE EXPEDIENTE
-                    </Badge>
                   </div>
                   <h3 className="font-black text-lg text-primary uppercase leading-tight">
-                    Horário Oficial
+                    Horário de atendimento
                   </h3>
-                  <p className="text-xs text-slate-600 font-medium">
-                    Central operacional ativa de segunda a sexta para atendimento de todas as 192
-                    unidades.
-                  </p>
                   <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100 text-center">
                     <strong className="text-base font-black text-primary">08:00 às 18:00</strong>
                     <span className="text-[10px] text-slate-500 block">Segunda a Sexta-feira</span>
@@ -434,12 +408,9 @@ export default function GrupoAvpClientHubPage() {
                     <div className="p-3 bg-amber-50 text-amber-600 rounded-2xl">
                       <ShieldCheck size={22} />
                     </div>
-                    <Badge className="bg-amber-100 text-amber-800 font-black text-[9px] uppercase px-2.5 h-6">
-                      ESCALAÇÃO
-                    </Badge>
                   </div>
                   <h3 className="font-black text-lg text-primary uppercase leading-tight">
-                    Gestão Operacional
+                    Responsáveis
                   </h3>
                   <div className="space-y-2 text-xs">
                     <div className="p-2.5 bg-slate-50 rounded-xl border">
@@ -469,16 +440,9 @@ export default function GrupoAvpClientHubPage() {
           {/* FLUXO OPERACIONAL CENTRALIZADO SST & SLAS */}
           <Card className="rounded-[2.5rem] border-none shadow-xl bg-white p-8 sm:p-10 space-y-8">
             <div>
-              <span className="text-[10px] font-black uppercase tracking-widest text-accent">
-                Processo Padronizado
-              </span>
               <h2 className="text-2xl font-black font-headline text-primary uppercase mt-1">
-                Como Funciona o Novo Fluxo SST Centralizado
+                Etapas do atendimento
               </h2>
-              <p className="text-xs text-slate-500 font-bold uppercase tracking-wider mt-1">
-                A NextCon assume o agendamento, envio de guias ao colaborador e liberação do ASO no
-                portal de admissões AVP.
-              </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative">
@@ -499,7 +463,7 @@ export default function GrupoAvpClientHubPage() {
                 <div className="size-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black font-headline text-sm shadow-md">
                   2
                 </div>
-                <h4 className="font-black text-sm text-primary uppercase">Confirmação em até 4h</h4>
+                <h4 className="font-black text-sm text-primary uppercase">Confirmação</h4>
                 <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   A NextCon contata o colaborador diretamente via WhatsApp em até{" "}
                   <strong>4 horas úteis</strong> e envia a Guia de Encaminhamento.
@@ -514,8 +478,7 @@ export default function GrupoAvpClientHubPage() {
                   Atendimento na Clínica
                 </h4>
                 <p className="text-xs text-slate-600 font-medium leading-relaxed">
-                  O colaborador comparece à clínica credenciada portando a Guia Digital gerada pela
-                  NextCon.
+                  O colaborador apresenta a guia digital na clínica credenciada.
                 </p>
               </div>
 
@@ -523,51 +486,10 @@ export default function GrupoAvpClientHubPage() {
                 <div className="size-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center font-black font-headline text-sm shadow-md">
                   4
                 </div>
-                <h4 className="font-black text-sm text-primary uppercase">
-                  ASO no Portal (24-48h)
-                </h4>
+                <h4 className="font-black text-sm text-primary uppercase">Liberação do ASO</h4>
                 <p className="text-xs text-slate-600 font-medium leading-relaxed">
-                  O ASO assinado é liberado diretamente no portal de admissões da AVP, eliminando
-                  upload manual pelos coordenadores.
-                </p>
-              </div>
-            </div>
-
-            {/* TABELA DE SLAS */}
-            <div className="p-6 rounded-3xl bg-slate-900 text-white grid grid-cols-1 sm:grid-cols-3 gap-6 items-center">
-              <div className="space-y-1">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Confirmação de Agendamento
-                </span>
-                <strong className="text-3xl font-black font-headline text-accent block">
-                  Até 4 Horas Úteis
-                </strong>
-                <p className="text-xs text-slate-300 font-medium">
-                  Contato direto com o colaborador via WhatsApp
-                </p>
-              </div>
-
-              <div className="space-y-1 sm:border-x sm:border-slate-800 sm:px-6">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Exames Clínicos (ASO Simples)
-                </span>
-                <strong className="text-3xl font-black font-headline text-emerald-400 block">
-                  24h a 48h
-                </strong>
-                <p className="text-xs text-slate-300 font-medium">
-                  Disponível no Portal de Admissões AVP
-                </p>
-              </div>
-
-              <div className="space-y-1 sm:text-right">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Exames com Complementares
-                </span>
-                <strong className="text-3xl font-black font-headline text-amber-300 block">
-                  24h a 72h
-                </strong>
-                <p className="text-xs text-slate-300 font-medium">
-                  Audiometria, ECG, Raio-X e Laboratoriais
+                  Consulte o ASO assinado no portal de admissões da AVP. O prazo é de 24 a 48 horas
+                  para exames clínicos simples e de 24 a 72 horas para exames com complementares.
                 </p>
               </div>
             </div>
