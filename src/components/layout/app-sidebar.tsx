@@ -124,6 +124,7 @@ const NAV_CATALOG: NavModule[] = [
     icon: ShoppingCart,
     items: [
       { title: "Central do Cliente", icon: LifeBuoy, href: "/client-center", badge: "Novo" },
+      { title: "WhatsApp do NAI", icon: Network, href: "/integrations/whatsapp-meta" },
       { title: "RD Conversas · Tallos", icon: Network, href: "/integrations/rd-conversas" },
       { title: "Central de Contratos e Produção", icon: ClipboardCheck, href: "/production" },
       {
@@ -332,7 +333,12 @@ const areas = [
     label: "Comercial",
     groups: [
       group("Vendas e contratos", ["/comercial", "/crm", "/contracts", "/production"]),
-      group("Clientes e atendimento", ["/clients", "/client-center", "/integrations/rd-conversas"]),
+      group("Clientes e atendimento", [
+        "/clients",
+        "/client-center",
+        "/integrations/whatsapp-meta",
+        "/integrations/rd-conversas",
+      ]),
     ],
   },
   {

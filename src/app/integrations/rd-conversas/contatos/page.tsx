@@ -165,9 +165,14 @@ export default function SavedContactsPage() {
       (!companyId || companyId === "nextcon"));
   return (
     <main className="mx-auto max-w-7xl space-y-5 pb-12">
-      <Link className="text-sm underline" href="/integrations/rd-conversas">
-        RD Conversas · Tallos
-      </Link>
+      <div className="flex flex-wrap gap-4">
+        <Link className="text-sm underline" href="/integrations/whatsapp-meta">
+          WhatsApp do NAI
+        </Link>
+        <Link className="text-sm underline" href="/integrations/rd-conversas">
+          RD Conversas · Tallos
+        </Link>
+      </div>
       <h1 className="text-3xl font-semibold">Contatos salvos no NAI</h1>
       {isUserLoading ? (
         <p>Verificando acesso…</p>
