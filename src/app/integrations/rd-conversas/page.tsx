@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
 } from "lucide-react";
+import { rdWhatsAppLink } from "@/lib/whatsapp-utils";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -306,6 +307,9 @@ export default function TallosWorkspace() {
         </div>
         {tab === "contacts" && (
           <>
+            <Button asChild variant="outline">
+              <Link href="/integrations/rd-conversas/contatos">Contatos salvos no NAI</Link>
+            </Button>
             <Input
               aria-label="Buscar na página de contatos"
               placeholder="Buscar nome, empresa ou telefone nesta página"
@@ -344,6 +348,17 @@ export default function TallosWorkspace() {
                           ? `NAI: ${c.link.companyName}${c.link.employeeName ? " · " + c.link.employeeName : ""}`
                           : "Vínculo NAI pendente"}
                       </p>
+                      {rdWhatsAppLink(c.phone) && (
+                        <Button asChild variant="outline" className="w-full">
+                          <a
+                            href={rdWhatsAppLink(c.phone)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Abrir WhatsApp
+                          </a>
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         className="w-full"
