@@ -8,6 +8,7 @@ import type { NaiDocumentType } from "@/lib/pgr-schema";
 
 export type RiskCategory = "fisico" | "quimico" | "biológico" | "ergonomico" | "acidente";
 export type TaskStatus =
+  | "prospecting"
   | "to_review"
   | "sent"
   | "approved"

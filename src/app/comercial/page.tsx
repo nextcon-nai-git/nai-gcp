@@ -41,6 +41,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NaiQuoteComponent } from "@/components/commercial/nai-quote-component";
 import { KanbanBoard } from "@/components/kanban/kanban-board";
+import { ProspectImport } from "@/components/commercial/prospect-import";
 import { COMMERCIAL_COLUMNS } from "@/types/kanban";
 import { OpsTask } from "@/types/schema";
 import { cn } from "@/lib/utils";
@@ -427,6 +428,9 @@ function ComercialSession() {
 
         <TabsContent value="cards" className="mt-8">
           <div className="min-h-[600px] glass-panel rounded-[3rem] p-8 relative">
+            {isGlobalAdmin && (
+              <ProspectImport tasks={commercialTasks} ready={!taskError && !loadingTasks} />
+            )}
             {taskError ? (
               <p role="alert" className="p-6 text-destructive">
                 Não foi possível carregar os cards. {taskError}
@@ -438,24 +442,14 @@ function ComercialSession() {
                   Sincronizando Funil Comercial...
                 </p>
               </div>
-            ) : commercialTasks.length > 0 ? (
+            ) : (
               <>
-                {commercialTasks.length === 50 && (
-                  <p className="mb-3 text-sm">Exibindo as 50 propostas mais recentes.</p>
-                )}
                 <KanbanBoard
                   tasks={commercialTasks}
                   columns={COMMERCIAL_COLUMNS}
                   boardType="commercial"
                 />
               </>
-            ) : (
-              <div className="text-center py-32 opacity-20 flex flex-col items-center gap-4">
-                <TrendingUp className="size-16" />
-                <p className="font-black uppercase text-xs tracking-widest">
-                  Nenhuma proposta no funil
-                </p>
-              </div>
             )}
           </div>
         </TabsContent>

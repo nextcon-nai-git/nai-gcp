@@ -133,6 +133,7 @@ export function summarizeTasks(
   end.setUTCDate(end.getUTCDate() + 7);
   const nextWeek = end.toISOString().slice(0, 10);
   const openStatuses = new Set([
+    "prospecting",
     "to_review",
     "sent",
     "approved",

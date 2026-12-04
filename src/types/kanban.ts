@@ -1,4 +1,5 @@
 export type Status =
+  | "prospecting"
   | "to_review"
   | "sent"
   | "approved"
@@ -38,6 +39,7 @@ export interface SSTTask {
 }
 
 export const COMMERCIAL_COLUMNS: { id: Status; title: string; color: string }[] = [
+  { id: "prospecting", title: "Prospecção", color: "bg-teal-50" },
   { id: "to_review", title: "Propostas a Revisar", color: "bg-orange-50" },
   { id: "sent", title: "Propostas Enviadas", color: "bg-blue-50" },
   { id: "approved", title: "Propostas Aprovadas", color: "bg-emerald-50" },
@@ -70,6 +72,8 @@ export function normalizeTaskStatus(rawStatus: string | undefined | null): Statu
   const clean = rawStatus.trim().toLowerCase();
 
   switch (clean) {
+    case "prospecting":
+      return "prospecting";
     case "planejamento":
     case "todo":
     case "a_fazer":
