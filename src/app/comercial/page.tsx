@@ -444,6 +444,9 @@ function ComercialSession() {
               </div>
             ) : (
               <>
+                {commercialTasks.filter((task) => task.status !== "prospecting").length === 50 && (
+                  <p className="mb-3 text-sm">Exibindo as 50 propostas mais recentes.</p>
+                )}
                 <KanbanBoard
                   tasks={commercialTasks}
                   columns={COMMERCIAL_COLUMNS}

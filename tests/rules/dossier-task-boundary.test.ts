@@ -137,4 +137,16 @@ it("filters sales before limiting, orders timestamps and keeps tenant scope auth
   ).toBe(true);
   const global = await query("ops", "all", "recent", "commercial");
   expect((await global.json()).tasks).toHaveLength(50);
+  await adminDb.doc(`companies/${anchor}/tasks/first-contact`).set({
+    status: "prospecting",
+    createdAt: "2020-01-01",
+  });
+  const updated = (await (await query("dealer", "assigned", "recent", "commercial")).json()).tasks;
+  expect(updated).toHaveLength(51);
+  expect(updated).toContainEqual(
+    expect.objectContaining({ id: "first-contact", status: "prospecting" })
+  );
+  expect(updated.filter((task: { status: string }) => task.status !== "prospecting")).toEqual(
+    tasks
+  );
 });
