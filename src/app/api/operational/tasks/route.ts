@@ -122,10 +122,13 @@ export async function GET(request: NextRequest) {
           String(a.companyId).localeCompare(String(b.companyId)) ||
           String(a.id).localeCompare(String(b.id))
       );
-      return NextResponse.json(
-        { tasks: commercial ? tasks : tasks.slice(0, 50) },
-        { headers: privateHeaders }
-      );
+      const result = commercial
+        ? [
+            ...tasks.filter((task) => task.status === "prospecting"),
+            ...tasks.filter((task) => task.status !== "prospecting").slice(0, 50),
+          ]
+        : tasks.slice(0, 50);
+      return NextResponse.json({ tasks: result }, { headers: privateHeaders });
     }
     if (lists.length > 1)
       tasks.sort((a, b) => String(a.dueDate || "").localeCompare(String(b.dueDate || "")));
