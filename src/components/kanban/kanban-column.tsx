@@ -1,6 +1,7 @@
 "use client";
 
 import { useDroppable } from "@dnd-kit/core";
+import { useState } from "react";
 import { OpsTask, TaskStatus } from "@/types/schema";
 import { TaskCard } from "./task-card";
 import { taskKey } from "@/lib/task-workspace";
@@ -14,6 +15,16 @@ interface ColumnProps {
 }
 
 export function KanbanColumn({ id, title, tasks }: ColumnProps) {
+  const [limit, setLimit] = useState(30);
+  const [search, setSearch] = useState("");
+  const prospects = id === "prospecting";
+  const matches = prospects
+    ? tasks.filter((task) =>
+        (task.companyName || task.title || "")
+          .toLocaleLowerCase("pt-BR")
+          .includes(search.trim().toLocaleLowerCase("pt-BR"))
+      )
+    : tasks;
   const { setNodeRef, isOver } = useDroppable({
     id: id,
   });
@@ -31,6 +42,18 @@ export function KanbanColumn({ id, title, tasks }: ColumnProps) {
       </div>
 
       {/* Área Droppable */}
+      {prospects && tasks.length > 0 && (
+        <input
+          className="mb-2 rounded border px-2 py-1 text-sm"
+          aria-label="Buscar empresa em prospecção"
+          placeholder="Buscar empresa…"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setLimit(30);
+          }}
+        />
+      )}
       <div
         ref={setNodeRef}
         className={cn(
@@ -40,10 +63,18 @@ export function KanbanColumn({ id, title, tasks }: ColumnProps) {
         )}
       >
         <div className="space-y-2">
-          {tasks.map((task) => (
+          {(prospects ? matches.slice(0, limit) : matches).map((task) => (
             <TaskCard key={taskKey(task)} task={task} />
           ))}
         </div>
+        {prospects && matches.length > limit && (
+          <button className="mt-2 text-sm underline" onClick={() => setLimit(limit + 30)}>
+            Mostrar mais empresas
+          </button>
+        )}
+        {prospects && tasks.length > 0 && matches.length === 0 && (
+          <p className="text-sm">Nenhuma empresa encontrada.</p>
+        )}
 
         {tasks.length === 0 && (
           <div className="h-24 flex items-center justify-center text-muted-foreground text-xs border border-dashed border-border rounded-lg mt-2">
