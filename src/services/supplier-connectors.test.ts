@@ -502,6 +502,19 @@ describe("Omie controlled exports", () => {
       expect(remote.call.mock.calls.some(([method]) => method === "createPayable")).toBe(false);
     }
   );
+  it("rejects an Omie issue date that differs from the registered invoice used to calculate the due date", async () => {
+    const selection = seedTitle();
+    const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
+    book.titles[0].invoiceBasis = {
+      issuedOn: "2026-10-02",
+      paymentDays: 30,
+      reference: "NF sintética",
+    };
+    put(fp, book);
+    await expect(
+      previewConnectorExport(admin, { ...selection, issueDate: "2026-10-01" })
+    ).rejects.toThrow(/cálculo do vencimento/);
+  });
   it("preserves a prior competence using the confirmed emission date", async () => {
     const selection = seedTitle();
     const book = JSON.parse(storage.files.get(fp)!.bytes.toString());

@@ -4,12 +4,14 @@ import { AuthError } from "@/lib/auth/errors";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   book: vi.fn(),
+  proposal: vi.fn(),
   companies: vi.fn(),
   save: vi.fn(),
 }));
 vi.mock("@/lib/auth/require-auth", () => ({ requireAuth: mocks.auth }));
 vi.mock("@/services/production-central", () => ({
   getProductionBook: mocks.book,
+  readCommercialProposal: mocks.proposal,
   productionCompanies: mocks.companies,
   saveProductionCommand: mocks.save,
 }));
@@ -23,6 +25,18 @@ beforeEach(() => {
   mocks.save.mockResolvedValue({ version: 2, records: [], audit: [] });
 });
 describe("production API boundary", () => {
+  it("resolves a saved handoff before reading the commercial card, including archived origins", async () => {
+    const source = { companyId: "leads", taskId: "p1" };
+    const req = () => new NextRequest(url + "?proposalCompany=leads&proposalTask=p1");
+    mocks.proposal.mockResolvedValue({ source, title: "Proposta aprovada" });
+    expect((await (await GET(req())).json()).handoff.proposal.source).toEqual(source);
+    mocks.book.mockResolvedValue({ records: [{ id: "original", proposalSource: source }] });
+    expect((await (await GET(req())).json()).handoff).toEqual({ recordId: "original" });
+    expect(mocks.proposal).toHaveBeenCalledTimes(1);
+    expect(
+      (await GET(new NextRequest(url + "?proposalCompany=leads&proposalTask=a%2Fb"))).status
+    ).toBe(400);
+  });
   it("returns private non-cacheable data only after authentication", async () => {
     const response = await GET(new NextRequest(url));
     expect(response.status).toBe(200);

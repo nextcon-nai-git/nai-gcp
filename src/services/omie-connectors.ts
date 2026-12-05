@@ -59,6 +59,7 @@ export async function connectorOverview(u: AuthContext) {
         dueDate: t.dueDate,
         competence: t.competence,
         externalReference: t.externalReference,
+        ...(t.invoiceBasis ? { issuedOn: t.invoiceBasis.issuedOn } : {}),
       })),
     exports: [...s.finance.value.omieExports, ...s.suppliers.value.omieExports],
   };
@@ -190,6 +191,8 @@ async function prepare(u: AuthContext, input: unknown) {
     if (t.dueDate < brazilToday()) conflict("O envio exige vencimento atual ou futuro.");
     if (s.finance.value.periods.some((p) => p.month === t.competence && p.closed))
       conflict("Competência fechada.");
+    if (t.invoiceBasis && selection.issueDate !== t.invoiceBasis.issuedOn)
+      throw badRequest("A emissão deve corresponder à nota fiscal usada no cálculo do vencimento.");
     if (selection.issueDate.slice(0, 7) !== t.competence || selection.issueDate > brazilToday())
       throw badRequest(
         "Informe uma data de emissão já ocorrida e na mesma competência do título. Confira a origem se a data real pertencer a outro período."

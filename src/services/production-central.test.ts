@@ -21,10 +21,16 @@ const state = vi.hoisted(() => ({
   failRead: false,
   company: { active: true, cnpj: "11222333000181", name: "Cliente" } as Record<string, unknown>,
   finance: vi.fn(),
+  proposal: vi.fn(),
 }));
 vi.mock("@/lib/firebase-admin", () => ({
   adminDb: {
-    collection: () => ({ doc: () => ({ get: async () => ({ data: () => state.company }) }) }),
+    collection: () => ({
+      doc: () => ({
+        get: async () => ({ data: () => state.company }),
+        collection: () => ({ doc: (id: string) => ({ get: () => state.proposal(id) }) }),
+      }),
+    }),
   },
 }));
 vi.mock("./financial-operations", () => ({ getFinanceBook: state.finance }));
@@ -112,9 +118,58 @@ beforeEach(() => {
   state.calls = state.writes = state.sequence = 0;
   state.conflict = state.failRead = false;
   state.company = { active: true, cnpj: "11222333000181", name: "Cliente" };
+  state.proposal.mockReset();
   state.finance.mockReset().mockResolvedValue(emptyFinanceBook());
 });
 describe("private central persistence", () => {
+  it("validates the source at handoff, preserves a confirmed replay and does not duplicate the contract", async () => {
+    const source = { companyId: "company1", taskId: "proposal1" };
+    const input = { ...command(), proposalSource: source };
+    const proposal = (status: string) => ({
+      data: () => ({ type: "comercial", companyId: "company1", status }),
+    });
+    state.proposal.mockResolvedValue(proposal("sent"));
+    await expect(saveProductionCommand(admin, input)).rejects.toThrow(/aprovada/);
+    state.proposal.mockResolvedValue(proposal("approved"));
+    const saved = await saveProductionCommand(admin, input);
+    expect(saved.records[0].proposalSource).toEqual(source);
+    expect(saved.records[0].formalizedAt).toBeNull();
+    expect(saved.records[0].cycles[0].invoicedCents).toBe(0);
+    await expect(
+      saveProductionCommand(admin, {
+        ...input,
+        recordId: "other",
+        requestId: randomUUID(),
+        expectedVersion: saved.version,
+      })
+    ).rejects.toThrow(/já está vinculada/);
+    state.proposal.mockResolvedValue(proposal("archived"));
+    expect((await saveProductionCommand(admin, input)).version).toBe(saved.version);
+    expect(state.writes).toBe(1);
+  });
+  it("links an existing record without creating a second cycle and checks the customer of a scoped proposal", async () => {
+    const b = await saveProductionCommand(admin, command());
+    state.proposal.mockResolvedValue({
+      data: () => ({ type: "comercial", status: "implementation" }),
+    });
+    const link = {
+      action: "linkProposal",
+      recordId: b.records[0].id,
+      expectedVersion: b.version,
+      requestId: randomUUID(),
+      reason: "Conferido no funil",
+      proposalSource: { companyId: "other", taskId: "t1" },
+    };
+    await expect(saveProductionCommand(admin, link)).rejects.toThrow(/unidade da proposta/);
+    const saved = await saveProductionCommand(admin, {
+      ...link,
+      proposalSource: { companyId: "leads", taskId: "t1" },
+    });
+    expect(saved.records).toHaveLength(1);
+    expect(saved.records[0].cycles).toEqual(b.records[0].cycles);
+    expect(saved.records[0].proposalSource).toEqual({ companyId: "leads", taskId: "t1" });
+  });
+
   it("persists a reviewed schedule with server-calculated deadlines and replays it without duplicate cycles", async () => {
     const initial = command();
     const b = await saveProductionCommand(admin, {
@@ -845,7 +900,11 @@ async function integratedContract() {
       reason: "Registro sintético de medição e conciliação",
     });
   };
-  await billing({ measuredCents: 10000, measurementEvidence: "Medição sintética aprovada" });
+  await billing({
+    billingMonth: "2026-10",
+    measuredCents: 10000,
+    measurementEvidence: "Medição sintética aprovada",
+  });
   await card("measure");
   await billing({
     invoicedCents: 10000,
