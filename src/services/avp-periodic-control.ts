@@ -159,3 +159,59 @@ export async function readAvpPeriodicControl(sources?: PeriodicSources) {
       }
     : control;
 }
+
+export async function readAvpAdmissions(spreadsheetId: string) {
+  const auth = new googleAuth.GoogleAuth({
+    scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+  });
+  const sheets = googleSheets({ version: "v4", auth });
+  const tabId = 2026120501;
+  const rows = await readLiveTab(sheets, spreadsheetId, "Admissionais RH", 20, tabId);
+  const expected = [
+    "Colaborador",
+    "Unidade informada pelo RH",
+    "Admissão prevista pelo RH",
+    "Responsável operacional",
+    "Próxima ação",
+    "Conferência de vínculo",
+    "Código do funcionário no SOC",
+    "ASO na ficha SOC",
+    "Evidência da conferência em 04/12",
+    "Data na agenda",
+    "Comparecimento confirmado",
+    "ASO assinado em",
+    "Disponibilizado ao RH em",
+    "Protocolo de disponibilização",
+    "Recebimento pelo RH em",
+    "Comprovante de recebimento",
+    "Aceite exigido pelo contrato?",
+    "Referência contratual",
+    "Etapa apurada",
+    "Dias até disponibilização",
+  ];
+  if (expected.some((name, index) => rows[0]?.[index] !== name)) {
+    throw new Error("Confira os cabeçalhos da fila de admissionais.");
+  }
+  const records = rows
+    .slice(1)
+    .filter((row) => String(row[0] || "").trim())
+    .map((row) => ({
+      name: String(row[0]),
+      unit: String(row[1] || ""),
+      admission: String(row[2] || ""),
+      owner: String(row[3] || ""),
+      next: String(row[4] || ""),
+      stage: String(row[18] || ""),
+      attended: String(row[10] || ""),
+      signed: String(row[11] || ""),
+      available: String(row[12] || ""),
+      publicationRef: Boolean(row[13]),
+      received: String(row[14] || ""),
+      receiptRef: Boolean(row[15]),
+    }));
+  return {
+    records,
+    url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${tabId}`,
+    indicatorsUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=2026120502`,
+  };
+}

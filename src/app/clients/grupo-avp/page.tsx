@@ -22,6 +22,7 @@ import { GrupoAvpAsoManager } from "@/components/clients/grupo-avp-aso-manager";
 import { GrupoAvpCredenciamentoHub } from "@/components/clients/grupo-avp-credenciamento-hub";
 
 import { AvpEvidencePanel } from "@/components/clients/avp-evidence-panel";
+import { AvpAdmissionsPanel } from "@/components/clients/avp-admissions-panel";
 import { AvpWorkflowPanel } from "@/components/clients/avp-workflow-panel";
 import { AvpPeriodicControlPanel } from "@/components/clients/avp-periodic-control";
 import { useUser } from "@/firebase";
@@ -248,6 +249,7 @@ export default function GrupoAvpClientHubPage() {
               >
                 <option value="fila">Fila de ASOs</option>
                 <option value="periodicos">Periódicos e rede AVP</option>
+                <option value="admissions">Admissionais RH</option>
                 <option value="workflow">Esteira de ASOs</option>
                 <option value="payments">Pagamentos às clínicas</option>
                 <option value="documents">ASOs recebidos</option>
@@ -270,6 +272,7 @@ export default function GrupoAvpClientHubPage() {
           {currentView === "periodicos" && (
             <AvpPeriodicControlPanel onOpenCosts={() => setAsoView("fila")} />
           )}
+          {currentView === "admissions" && <AvpAdmissionsPanel />}
           {currentView === "workflow" && <AvpWorkflowPanel />}
           {currentView === "payments" && <AvpEvidencePanel kind="payment" />}
           {currentView === "documents" && <AvpEvidencePanel kind="aso" />}
