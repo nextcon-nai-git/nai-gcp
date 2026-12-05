@@ -4,15 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { collection, doc, limit, query } from "firebase/firestore";
-import {
-  useCollection,
-  useDoc,
-  useFirestore,
-  useMemoFirebase,
-  useStorage,
-  useUser,
-} from "@/firebase";
-import { uploadCompanyLogo } from "@/lib/storage-utils";
+import { useCollection, useDoc, useFirestore, useMemoFirebase, useUser } from "@/firebase";
+import { getActionIdToken } from "@/lib/auth/action-token";
 import { useSgi } from "@/contexts/sgi-context";
 import { ClientDocuments } from "@/components/clients/client-documents";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -46,7 +39,6 @@ export default function ClientCockpitPage() {
 
 function ClientCockpit({ clientId }: { clientId: string }) {
   const db = useFirestore();
-  const storage = useStorage();
   const { user, role } = useUser();
   const { setActiveClientId, isGlobalStaff } = useSgi();
   const logoPending = useRef(false);
@@ -109,7 +101,21 @@ function ClientCockpit({ clientId }: { clientId: string }) {
     setUploadingLogo(true);
     setLogoMessage("");
     try {
-      await uploadCompanyLogo(storage, db, file, user.uid, clientId);
+      if (!file.size || file.size > 2 * 1024 * 1024)
+        throw new RangeError("Selecione uma imagem de até 2 MB.");
+      const token = await getActionIdToken();
+      const response = await fetch(
+        `/api/admin/company-logo?company=${encodeURIComponent(clientId)}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: file,
+        }
+      );
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new RangeError(result.error || "Não foi possível salvar a logo deste cliente.");
+      }
       setLogoMessage("Logo salva.");
     } catch (error) {
       setLogoMessage(
@@ -137,7 +143,6 @@ function ClientCockpit({ clientId }: { clientId: string }) {
       </Link>
       <header className="rounded-2xl bg-[#102b3b] p-6 text-white sm:p-8">
         {company.logoUrl && (
-          // Each logo is stored in the customer's Firebase Storage directory.
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={company.logoUrl}
