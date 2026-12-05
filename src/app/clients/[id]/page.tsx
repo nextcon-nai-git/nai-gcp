@@ -4,13 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { collection, doc, limit, query } from "firebase/firestore";
-import {
-  useCollection,
-  useDoc,
-  useFirestore,
-  useMemoFirebase,
-  useUser,
-} from "@/firebase";
+import { useCollection, useDoc, useFirestore, useMemoFirebase, useUser } from "@/firebase";
 import { getActionIdToken } from "@/lib/auth/action-token";
 import { useSgi } from "@/contexts/sgi-context";
 import { ClientDocuments } from "@/components/clients/client-documents";
@@ -110,11 +104,14 @@ function ClientCockpit({ clientId }: { clientId: string }) {
       if (!file.size || file.size > 2 * 1024 * 1024)
         throw new RangeError("Selecione uma imagem de até 2 MB.");
       const token = await getActionIdToken();
-      const response = await fetch(`/api/admin/company-logo?company=${encodeURIComponent(clientId)}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: file,
-      });
+      const response = await fetch(
+        `/api/admin/company-logo?company=${encodeURIComponent(clientId)}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: file,
+        }
+      );
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
         throw new RangeError(result.error || "Não foi possível salvar a logo deste cliente.");
