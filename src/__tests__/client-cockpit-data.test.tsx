@@ -25,11 +25,15 @@ vi.mock("firebase/firestore", () => ({
 }));
 vi.mock("@/firebase", () => ({
   useFirestore: () => ({}),
+  useStorage: () => ({}),
+  useUser: () => ({ user: { uid: "staff" }, role: "ADMIN" }),
   useMemoFirebase: () => null,
   useDoc: () => ({ data: state.company, error: state.error, isLoading: false }),
   useCollection: () => ({ data: state.employees, error: null, isLoading: false }),
 }));
-vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => ({ setActiveClientId: state.active }) }));
+vi.mock("@/contexts/sgi-context", () => ({
+  useSgi: () => ({ setActiveClientId: state.active, isGlobalStaff: true }),
+}));
 vi.mock("@/components/clients/client-documents", () => ({
   ClientDocuments: () => <div>Documentos persistidos</div>,
 }));
@@ -61,11 +65,19 @@ describe("Client cockpit source integrity", () => {
       { id: "b", name: "Excluído", isDeleted: true },
     ];
     render(<ClientPage />);
+    expect(output).not.toContain("Logo do cliente");
     expect(output).toContain("Colaborador salvo");
     expect(output).not.toContain("Excluído");
     expect(output).not.toContain("Carlos Eduardo Silva");
     expect(output).not.toContain("100% OK");
     expect(output).not.toContain("eSocial Sincronizado");
+  });
+  it("displays the saved logo and lets internal admins edit an active client", () => {
+    state.company = { name: "Empresa teste", active: true, logoUrl: "/empresa.png" };
+    render(<ClientPage />);
+    expect(output).toContain('alt="Logo de Empresa teste"');
+    expect(output).toContain('src="/empresa.png"');
+    expect(output).toContain("Alterar logo");
   });
   it("does not generate employees for an empty unit", () => {
     state.company = { id: "synthetic-company", name: "Empresa teste" };
