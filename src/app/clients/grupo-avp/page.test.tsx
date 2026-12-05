@@ -23,6 +23,9 @@ vi.mock("@/components/clients/grupo-avp-credenciamento-hub", () => ({
 vi.mock("@/components/clients/avp-evidence-panel", () => ({
   AvpEvidencePanel: ({ kind }: { kind: string }) => <div data-evidence={kind} />,
 }));
+vi.mock("@/components/clients/avp-admissions-panel", () => ({
+  AvpAdmissionsPanel: () => <div data-admissions="true" />,
+}));
 vi.mock("@/components/clients/avp-workflow-panel", () => ({
   AvpWorkflowPanel: () => <div data-workflow="true" />,
 }));
@@ -185,12 +188,14 @@ describe("hub AVP: navegação e evidências", () => {
     expect(Array.from(select.options, (option) => option.value)).toEqual([
       "fila",
       "periodicos",
+      "admissions",
       "workflow",
       "payments",
       "documents",
     ]);
     for (const [value, selector] of [
       ["periodicos", "[data-periodic]"],
+      ["admissions", "[data-admissions]"],
       ["workflow", "[data-workflow]"],
       ["payments", '[data-evidence="payment"]'],
       ["documents", '[data-evidence="aso"]'],
