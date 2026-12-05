@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { collection, doc, limit, query } from "firebase/firestore";
-import { useCollection, useDoc, useFirestore, useMemoFirebase } from "@/firebase";
+import { useCollection, useDoc, useFirestore, useMemoFirebase, useStorage, useUser } from "@/firebase";
+import { uploadCompanyLogo } from "@/lib/storage-utils";
 import { useSgi } from "@/contexts/sgi-context";
 import { ClientDocuments } from "@/components/clients/client-documents";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -12,6 +13,7 @@ import { SstJourney } from "@/components/dashboard/sst-journey";
 
 type Company = {
   name?: string;
+  logoUrl?: string;
   cnpj?: string;
   city?: string;
   state?: string;
@@ -37,7 +39,12 @@ export default function ClientCockpitPage() {
 
 function ClientCockpit({ clientId }: { clientId: string }) {
   const db = useFirestore();
-  const { setActiveClientId } = useSgi();
+  const storage = useStorage();
+  const { user, role } = useUser();
+  const { setActiveClientId, isGlobalStaff } = useSgi();
+  const logoPending = useRef(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [logoMessage, setLogoMessage] = useState("");
   const [search, setSearch] = useState("");
   const companyRef = useMemoFirebase(
     () => (db && clientId ? doc(db, "companies", clientId) : null),
@@ -83,6 +90,26 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         </Link>
       </div>
     );
+  const canEditLogo = company.active === true && isGlobalStaff && !!user &&
+    ["SUPER_ADMIN", "ADMIN"].includes(role || "");
+
+  async function saveLogo(file?: File) {
+    if (!file || !canEditLogo || !user || logoPending.current) return;
+    logoPending.current = true;
+    setUploadingLogo(true);
+    setLogoMessage("");
+    try {
+      await uploadCompanyLogo(storage, db, file, user.uid, clientId);
+      setLogoMessage("Logo salva.");
+    } catch (error) {
+      setLogoMessage(error instanceof RangeError || error instanceof TypeError
+        ? error.message : "Não foi possível salvar a logo deste cliente. Tente novamente.");
+    } finally {
+      logoPending.current = false;
+      setUploadingLogo(false);
+    }
+  }
+
   const records = (employees.data || []).filter((employee) => !employee.isDeleted);
   const filtered = records.slice(0, 500).filter((employee) =>
     String(employee.name || "")
@@ -96,6 +123,12 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         ← Unidades & Clientes
       </Link>
       <header className="rounded-2xl bg-[#102b3b] p-6 text-white sm:p-8">
+        {company.logoUrl && (
+          // Each logo is stored in the customer's Firebase Storage directory.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={company.logoUrl} alt={`Logo de ${company.name || "cliente"}`}
+            className="mb-4 max-h-24 max-w-56 rounded-lg bg-white p-2 object-contain" />
+        )}
         <p className="text-xs uppercase tracking-widest text-teal-200">
           Cadastro do cliente ·{" "}
           {company.active === true
@@ -118,6 +151,21 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         {company.scope && <p className="mt-4 text-sm text-slate-200">{company.scope}</p>}
         {company.responsible_name && (
           <p className="mt-3 text-sm">Responsável cadastrado: {company.responsible_name}</p>
+        )}
+        {canEditLogo && (
+          <div className="mt-4">
+            <label className="inline-flex cursor-pointer items-center rounded-lg border border-teal-300 px-3 py-2 text-sm font-medium focus-within:ring-2">
+              {uploadingLogo ? "Salvando logo…" : company.logoUrl ? "Alterar logo" : "Adicionar logo"}
+              <input aria-label="Logo do cliente" type="file" accept="image/png,image/jpeg,image/webp"
+                className="sr-only" disabled={uploadingLogo}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  void saveLogo(file);
+                }} />
+            </label>
+            {logoMessage && <p role="status" className="mt-2 text-sm">{logoMessage}</p>}
+          </div>
         )}
       </header>
       <Link
