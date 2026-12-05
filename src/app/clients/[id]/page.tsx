@@ -4,7 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { collection, doc, limit, query } from "firebase/firestore";
-import { useCollection, useDoc, useFirestore, useMemoFirebase, useStorage, useUser } from "@/firebase";
+import {
+  useCollection,
+  useDoc,
+  useFirestore,
+  useMemoFirebase,
+  useStorage,
+  useUser,
+} from "@/firebase";
 import { uploadCompanyLogo } from "@/lib/storage-utils";
 import { useSgi } from "@/contexts/sgi-context";
 import { ClientDocuments } from "@/components/clients/client-documents";
@@ -90,7 +97,10 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         </Link>
       </div>
     );
-  const canEditLogo = company.active === true && isGlobalStaff && !!user &&
+  const canEditLogo =
+    company.active === true &&
+    isGlobalStaff &&
+    !!user &&
     ["SUPER_ADMIN", "ADMIN"].includes(role || "");
 
   async function saveLogo(file?: File) {
@@ -102,8 +112,11 @@ function ClientCockpit({ clientId }: { clientId: string }) {
       await uploadCompanyLogo(storage, db, file, user.uid, clientId);
       setLogoMessage("Logo salva.");
     } catch (error) {
-      setLogoMessage(error instanceof RangeError || error instanceof TypeError
-        ? error.message : "Não foi possível salvar a logo deste cliente. Tente novamente.");
+      setLogoMessage(
+        error instanceof RangeError || error instanceof TypeError
+          ? error.message
+          : "Não foi possível salvar a logo deste cliente. Tente novamente."
+      );
     } finally {
       logoPending.current = false;
       setUploadingLogo(false);
@@ -126,8 +139,11 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         {company.logoUrl && (
           // Each logo is stored in the customer's Firebase Storage directory.
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={company.logoUrl} alt={`Logo de ${company.name || "cliente"}`}
-            className="mb-4 max-h-24 max-w-56 rounded-lg bg-white p-2 object-contain" />
+          <img
+            src={company.logoUrl}
+            alt={`Logo de ${company.name || "cliente"}`}
+            className="mb-4 max-h-24 max-w-56 rounded-lg bg-white p-2 object-contain"
+          />
         )}
         <p className="text-xs uppercase tracking-widest text-teal-200">
           Cadastro do cliente ·{" "}
@@ -155,16 +171,29 @@ function ClientCockpit({ clientId }: { clientId: string }) {
         {canEditLogo && (
           <div className="mt-4">
             <label className="inline-flex cursor-pointer items-center rounded-lg border border-teal-300 px-3 py-2 text-sm font-medium focus-within:ring-2">
-              {uploadingLogo ? "Salvando logo…" : company.logoUrl ? "Alterar logo" : "Adicionar logo"}
-              <input aria-label="Logo do cliente" type="file" accept="image/png,image/jpeg,image/webp"
-                className="sr-only" disabled={uploadingLogo}
+              {uploadingLogo
+                ? "Salvando logo…"
+                : company.logoUrl
+                  ? "Alterar logo"
+                  : "Adicionar logo"}
+              <input
+                aria-label="Logo do cliente"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="sr-only"
+                disabled={uploadingLogo}
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = "";
                   void saveLogo(file);
-                }} />
+                }}
+              />
             </label>
-            {logoMessage && <p role="status" className="mt-2 text-sm">{logoMessage}</p>}
+            {logoMessage && (
+              <p role="status" className="mt-2 text-sm">
+                {logoMessage}
+              </p>
+            )}
           </div>
         )}
       </header>
