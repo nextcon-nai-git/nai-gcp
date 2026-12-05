@@ -1,7 +1,9 @@
 import { isValidCnpj, normalizeCnpj } from "@/lib/cnpj";
-import { flowReady } from "@/lib/financial/contract-flow";
+import { flowReady, paymentTermBlocker } from "@/lib/financial/contract-flow";
 import type { FinanceBook, FinanceTitle } from "@/lib/financial/operations";
 import type { ProductionBook, ProductionCard, ProductionRecord } from "./model";
+import { cycleBillingCompetence } from "./scheduling";
+export { billingCompetence } from "./scheduling";
 import type { ProductionTask } from "./obligations";
 
 export const billingStatusNames = {
@@ -56,16 +58,6 @@ export type BillingQueueSnapshot = {
   items: BillingQueueItem[];
   summary: BillingQueueSummary;
 };
-
-/** Only unambiguous month values can be compared to ERP competencies. A free-form
- * cycle period (for example "Inicial") is never replaced by today's month.
- */
-export function billingCompetence(period: string): string | null {
-  const value = period.trim();
-  if (/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(value)) return value;
-  const br = /^(0[1-9]|1[0-2])\/(20\d{2}|2100)$/.exec(value);
-  return br ? `${br[2]}-${br[1]}` : null;
-}
 
 const evidence = (value: string) => value.trim().length >= 3;
 const done = (card: ProductionCard | undefined) =>
@@ -154,7 +146,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
       const advance = evidence(cycle.advanceEvidence);
       if (!hasDelivery && !advance && cycle.measuredCents === 0 && cycle.invoicedCents === 0)
         continue;
-      const competence = billingCompetence(cycle.period);
+      const competence = cycleBillingCompetence(cycle);
       const title = titles.get(cycle.financeTitleId);
       const titleIssues: string[] = [];
       if (cycle.financeTitleId) {
@@ -249,12 +241,19 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
         issues.push(
           "A etapa de faturamento concluída precisa de valor integral, responsável, checklist e evidência."
         );
+      // Other cycles in the same contract can legitimately have their own linked titles.
+      const unmatchedCandidates = candidates.filter((candidate) => !titleUse.has(candidate.id));
+      if (registeredInFull ? unmatchedCandidates.length : candidates.length)
+        issues.push(
+          `${candidates.length} título(s) existente(s) no contrato e na competência. Confira o vínculo antes de cobrar novamente.`
+        );
       // Only a valid, completed invoice leaves this handoff. Reopened stages,
       // inconsistent links and missing approvals remain visible at zero balance.
-      if (registeredInFull && done(invoice) && measurementApproved && !issues.length) continue;
-
       if (!competence)
-        issues.push("Período sem competência mensal registrada; confira contrato e título no ERP.");
+        issues.push(
+          "Informe a competência no registro de medição e confira contrato e título no ERP."
+        );
+      if (registeredInFull && done(invoice) && measurementApproved && !issues.length) continue;
       if (competence && closedPeriods.has(competence))
         issues.push(
           "A competência está fechada no ERP. Confira o tratamento com a administração financeira."
@@ -268,16 +267,14 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
           issues.push(
             "A competência antecede a entrada do contrato no fluxo financeiro integrado."
           );
-        if (contract?.commercialTerms.paymentBasis !== "fixed_day")
-          issues.push("Confira no ERP o prazo após a emissão ou a grade de pagamento contratada.");
+        if (contract) {
+          const blocker = paymentTermBlocker(contract.commercialTerms);
+          if (blocker) issues.push(blocker);
+        }
       }
       if (recurring)
         issues.push(
           "Confira a cobertura da mensalidade. Uma obrigação entregue pode já estar incluída na cobrança recorrente."
-        );
-      if (candidates.length)
-        issues.push(
-          `${candidates.length} título(s) existente(s) no contrato e na competência. Confira o vínculo antes de cobrar novamente.`
         );
 
       const origin = delivered ? "delivery" : advance ? "advance" : "measurement";

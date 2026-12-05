@@ -2,6 +2,8 @@
 import { notifyTaskUpdated } from "@/lib/task-updates";
 
 import * as React from "react";
+import Link from "next/link";
+import { approvedForHandoff } from "@/lib/commercial/production-handoff";
 import type { OpsTask, Priority, TaskType } from "@/types/schema";
 import {
   X,
@@ -68,7 +70,7 @@ interface TaskEditDialogProps {
 }
 
 export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogProps) {
-  const { user } = useUser();
+  const { user, role, tenantId } = useUser();
   const { toast } = useToast();
   const db = useFirestore();
   const storage = useStorage();
@@ -361,6 +363,17 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
             </p>
           )}
           <div className="space-y-5 pb-8 text-left">
+            {user &&
+              (role === "SUPER_ADMIN" || (role === "ADMIN" && !tenantId)) &&
+              approvedForHandoff(task) && (
+                <Button asChild variant="outline">
+                  <Link
+                    href={`/production?${new URLSearchParams({ proposalCompany: task.companyId, proposalTask: task.id })}`}
+                  >
+                    Abrir proposta na Central de Contratos
+                  </Link>
+                </Button>
+              )}
             <div className="space-y-2">
               <label htmlFor="task-stage" className="text-sm font-medium">
                 Etapa

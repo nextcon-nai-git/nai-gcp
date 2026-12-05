@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { invoicePaymentForm } from "./invoice-payment-form";
+import { paymentTermBlocker } from "@/lib/financial/contract-flow";
 import { ContractFlowWorkspace } from "./contract-flow-workspace";
 import { ErpWorkspace } from "./erp-workspace";
 import Papa from "papaparse";
@@ -879,6 +881,12 @@ function FinanceOperationsSession() {
                         Evidências e baixas
                       </summary>
                       <p className="my-3 whitespace-pre-wrap">{t.evidence}</p>
+                      {t.invoiceBasis && (
+                        <p>
+                          NF {t.invoiceBasis.reference} · Emissão {t.invoiceBasis.issuedOn} · Prazo
+                          de {t.invoiceBasis.paymentDays} dia(s) corrido(s).
+                        </p>
+                      )}
                       {book.settlements
                         .filter((s) => s.titleId === t.id)
                         .map((s) => (
@@ -972,35 +980,43 @@ function FinanceOperationsSession() {
                   </p>
                   <div className="flex flex-wrap gap-3">
                     <Button
-                      disabled={busy || !c.active || !c.monthlyCents}
+                      title={paymentTermBlocker(c.commercialTerms) || undefined}
+                      disabled={
+                        busy ||
+                        !c.active ||
+                        !c.monthlyCents ||
+                        Boolean(paymentTermBlocker(c.commercialTerms))
+                      }
                       onClick={() =>
-                        showForm({
-                          title: "Gerar mensalidade",
-                          description:
-                            "Gera um título por contrato e competência. A repetição é bloqueada.",
-                          fields: [
-                            { name: "month", label: "Competência", type: "month", value: period },
-                            {
-                              name: "dueDate",
-                              label: "Vencimento excepcional (opcional)",
-                              type: "date",
-                              optional: true,
-                            },
-                            {
-                              name: "reason",
-                              label: "Justificativa se alterar o vencimento contratual",
-                              type: "textarea",
-                              optional: true,
-                            },
-                          ],
-                          build: (f) => ({
-                            action: "recurring",
-                            contractId: c.id,
-                            month: value(f, "month"),
-                            ...(value(f, "dueDate") ? { dueDate: value(f, "dueDate") } : {}),
-                            ...(value(f, "reason") ? { reason: value(f, "reason") } : {}),
-                          }),
-                        })
+                        showForm(
+                          invoicePaymentForm(c.commercialTerms, {
+                            title: "Gerar mensalidade",
+                            description:
+                              "Gera um título por contrato e competência. A repetição é bloqueada.",
+                            fields: [
+                              { name: "month", label: "Competência", type: "month", value: period },
+                              {
+                                name: "dueDate",
+                                label: "Vencimento excepcional (opcional)",
+                                type: "date",
+                                optional: true,
+                              },
+                              {
+                                name: "reason",
+                                label: "Justificativa se alterar o vencimento contratual",
+                                type: "textarea",
+                                optional: true,
+                              },
+                            ],
+                            build: (f) => ({
+                              action: "recurring",
+                              contractId: c.id,
+                              month: value(f, "month"),
+                              ...(value(f, "dueDate") ? { dueDate: value(f, "dueDate") } : {}),
+                              ...(value(f, "reason") ? { reason: value(f, "reason") } : {}),
+                            }),
+                          })
+                        )
                       }
                     >
                       Gerar mensalidade
@@ -1129,67 +1145,81 @@ function FinanceOperationsSession() {
               </p>
               {book.services
                 .filter((s) => s.date.startsWith(period))
-                .map((s) => (
-                  <article key={s.id} className={card}>
-                    <h2 className="font-semibold">
-                      {s.description} · {s.quantity} unidade(s)
-                    </h2>
-                    <p className="my-3 text-sm">
-                      {s.date} · {s.supplier} · {s.city}
-                    </p>
-                    <p className="mb-3 text-sm">
-                      Receita {money(s.quantity * s.unitRevenueCents)} · custo declarado{" "}
-                      {money(s.quantity * s.unitCostCents)} · diferença{" "}
-                      {money(s.quantity * (s.unitRevenueCents - s.unitCostCents))}
-                    </p>
-                    {s.voided ? (
-                      <p className="text-sm text-amber-200">
-                        Produção anulada. Registro preservado no histórico e excluído dos totais.
+                .map((s) => {
+                  const terms = book.contracts.find(
+                    (contract) => contract.id === s.contractId
+                  )?.commercialTerms;
+                  const blocker = paymentTermBlocker(terms);
+                  return (
+                    <article key={s.id} className={card}>
+                      <h2 className="font-semibold">
+                        {s.description} · {s.quantity} unidade(s)
+                      </h2>
+                      <p className="my-3 text-sm">
+                        {s.date} · {s.supplier} · {s.city}
                       </p>
-                    ) : s.billingMode === "included" ? (
-                      <p className="text-sm text-cyan-300">
-                        Incluído na mensalidade; custo disponível para análise do contrato.
+                      <p className="mb-3 text-sm">
+                        Receita {money(s.quantity * s.unitRevenueCents)} · custo declarado{" "}
+                        {money(s.quantity * s.unitCostCents)} · diferença{" "}
+                        {money(s.quantity * (s.unitRevenueCents - s.unitCostCents))}
                       </p>
-                    ) : s.titleId ? (
-                      <p className="text-sm text-cyan-300">
-                        Título gerado · confira aprovação e referência fiscal.
-                      </p>
-                    ) : (
-                      <Button
-                        disabled={busy}
-                        onClick={() =>
-                          showForm({
-                            title: "Faturar serviço realizado",
-                            description:
-                              "Gera um título gerencial para aprovação. A emissão fiscal continua no Omie.",
-                            fields: [
-                              { name: "dueDate", label: "Vencimento", type: "date", value: today },
-                            ],
-                            build: (f) => ({
-                              action: "billService",
-                              id: s.id,
-                              dueDate: value(f, "dueDate"),
-                            }),
-                          })
-                        }
-                      >
-                        Gerar faturamento
-                      </Button>
-                    )}
-                    {!s.voided && !s.titleId && (
-                      <Button
-                        className="mt-3"
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() =>
-                          reason("Anular produção incorreta", { action: "voidService", id: s.id })
-                        }
-                      >
-                        Anular registro de produção
-                      </Button>
-                    )}
-                  </article>
-                ))}
+                      {s.voided ? (
+                        <p className="text-sm text-amber-200">
+                          Produção anulada. Registro preservado no histórico e excluído dos totais.
+                        </p>
+                      ) : s.billingMode === "included" ? (
+                        <p className="text-sm text-cyan-300">
+                          Incluído na mensalidade; custo disponível para análise do contrato.
+                        </p>
+                      ) : s.titleId ? (
+                        <p className="text-sm text-cyan-300">
+                          Título gerado · confira aprovação e referência fiscal.
+                        </p>
+                      ) : (
+                        <Button
+                          disabled={busy || Boolean(blocker)}
+                          title={blocker || undefined}
+                          onClick={() =>
+                            showForm(
+                              invoicePaymentForm(terms, {
+                                title: "Faturar serviço realizado",
+                                description:
+                                  "Gera um título gerencial para aprovação. A emissão fiscal continua no Omie.",
+                                fields: [
+                                  {
+                                    name: "dueDate",
+                                    label: "Vencimento",
+                                    type: "date",
+                                    value: today,
+                                  },
+                                ],
+                                build: (f) => ({
+                                  action: "billService",
+                                  id: s.id,
+                                  dueDate: value(f, "dueDate"),
+                                }),
+                              })
+                            )
+                          }
+                        >
+                          Gerar faturamento
+                        </Button>
+                      )}
+                      {!s.voided && !s.titleId && (
+                        <Button
+                          className="mt-3"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            reason("Anular produção incorreta", { action: "voidService", id: s.id })
+                          }
+                        >
+                          Anular registro de produção
+                        </Button>
+                      )}
+                    </article>
+                  );
+                })}
             </section>
           )}
           {tab === "banks" && (

@@ -343,6 +343,22 @@ describe("operation to billing handoff", () => {
     expect(item.issues.join(" ")).not.toContain("Defina a competência");
   });
 
+  it("uses the manually reviewed competence of a dated cycle and flags an existing title even after invoice registration", () => {
+    const { central, finance, cycle } = fixture();
+    cycle.period = "2026-09-25";
+    cycle.billingMonth = "2026-10";
+    measure(cycle);
+    invoice(cycle);
+    finance.titles.push(title("t1"));
+    expect(billingQueue(central, finance)[0]).toMatchObject({
+      competence: "2026-10",
+      status: "review",
+      candidateCount: 1,
+      balanceCents: 0,
+    });
+    cycle.financeTitleId = "t1";
+    expect(billingQueue(central, finance)).toEqual([]);
+  });
   it("removes a valid completed invoice from the handoff even when payment is still outstanding", () => {
     const { central, finance, cycle } = fixture();
     measure(cycle);

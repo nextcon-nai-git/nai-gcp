@@ -118,11 +118,16 @@ export function addCalendarMonths(anchorOn: string, offsetMonths: number): strin
 
 const normalized = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleUpperCase("pt-BR");
-const month = (value: string): string | null => {
+export const billingCompetence = (period: string): string | null => {
+  const value = period.trim();
   if (/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(value)) return value;
   const br = /^(0[1-9]|1[0-2])\/(20\d{2}|2100)$/.exec(value);
   return br ? `${br[2]}-${br[1]}` : null;
 };
+
+export function cycleBillingCompetence(cycle: { period: string; billingMonth?: string }) {
+  return billingCompetence(cycle.period) ?? cycle.billingMonth ?? null;
+}
 
 /** A monthly cycle also overlaps an existing dated cycle for the same service/month. */
 export function sameCycleSlot(
@@ -133,8 +138,8 @@ export function sameCycleSlot(
   if (normalized(existing.service) !== normalized(service)) return false;
   const a = normalized(existing.period);
   const b = normalized(period);
-  const aMonth = month(a);
-  const bMonth = month(b);
+  const aMonth = billingCompetence(a);
+  const bMonth = billingCompetence(b);
   return (
     a === b ||
     Boolean(aMonth && aMonth === bMonth) ||
@@ -144,7 +149,7 @@ export function sameCycleSlot(
 }
 
 export function validateCyclePeriod(record: ProductionRecord, revision: number, period: string) {
-  const ym = month(normalized(period));
+  const ym = billingCompetence(normalized(period));
   if (!ym) {
     if (isCalendarDate(period)) assertAnchor(record, revision, period);
     return;

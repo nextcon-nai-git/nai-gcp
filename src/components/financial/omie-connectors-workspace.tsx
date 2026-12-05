@@ -14,6 +14,7 @@ type Overview = {
     amountCents: number;
     dueDate: string;
     competence: string;
+    issuedOn?: string;
     externalReference: string;
   }[];
   exports: OmieExportRecord[];
@@ -70,6 +71,7 @@ function OmieConnectorsSession() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [sourceId, setSourceId] = useState("");
   const [kind, setKind] = useState<ExportSelectionType["kind"]>("supplier"),
     [catalogKind, setCatalogKind] = useState("catalogParties");
   const epoch = useRef(0),
@@ -169,6 +171,10 @@ function OmieConnectorsSession() {
             }))
       ).filter((x) => !overview.exports.some((e) => e.sourceId === x.id))
     : [];
+  const sourceIssueDate =
+    kind !== "supplier"
+      ? overview?.titles.find((t) => t.id === sourceId && t.kind === kind)?.issuedOn
+      : undefined;
   function prepare(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -335,6 +341,7 @@ function OmieConnectorsSession() {
                 value={kind}
                 onChange={(e) => {
                   setKind(e.target.value as typeof kind);
+                  setSourceId("");
                   setPreview(null);
                 }}
                 disabled={busy}
@@ -349,10 +356,13 @@ function OmieConnectorsSession() {
               <select
                 className={field}
                 name="sourceId"
-                key={kind}
+                value={sourceId}
                 required
                 disabled={busy}
-                onChange={() => setPreview(null)}
+                onChange={(event) => {
+                  setSourceId(event.target.value);
+                  setPreview(null);
+                }}
               >
                 <option value="">Selecione</option>
                 {available.map((x) => (
@@ -392,6 +402,9 @@ function OmieConnectorsSession() {
                   Data de emissão do título
                   <input
                     name="issueDate"
+                    key={sourceId + (sourceIssueDate || "")}
+                    defaultValue={sourceIssueDate || ""}
+                    readOnly={!!sourceIssueDate}
                     className={field}
                     type="date"
                     required

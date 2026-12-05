@@ -268,6 +268,33 @@ describe("contract to cash", () => {
       run(b, create(b, { commercialTerms: { ...commercialTerms, buyerCnpj: "" } }))
     ).toThrow(/CNPJ do tomador separado/);
   });
+
+  it("calcula a mensalidade com emissão conferida e preserva a origem até a aprovação", () => {
+    const b = contract({
+      billingRequiresReadiness: false,
+      commercialTerms: {
+        paymentBasis: "days_after_invoice",
+        paymentDetails: "30 dias corridos após a emissão",
+        paymentDays: 30,
+      },
+    });
+    const cmd = { action: "recurring", contractId: b.contracts[0].id, month: "2026-10" };
+    expect(contractFlowOverview(b, "2026-10", "2026-10-12")[0].readyForMonthly).toBe(true);
+    expect(() => run(b, cmd)).toThrow(/data real/);
+    const invoice = { issuedOn: "2026-10-10", reference: "NF-SINTETICA-1" };
+    expect(() => run(b, { ...cmd, invoice: { ...invoice, issuedOn: "2026-10-13" } })).toThrow(
+      /futura/
+    );
+    expect(() => run(b, { ...cmd, invoice, dueDate: "2026-10-20" })).toThrow(/vencimento/);
+    const next = run(b, { ...cmd, invoice });
+    expect(next.titles[0]).toMatchObject({
+      status: "draft",
+      dueDate: "2026-11-09",
+      competence: "2026-10",
+      invoiceBasis: { ...invoice, paymentDays: 30 },
+    });
+    expect(() => run(next, { ...cmd, invoice })).toThrow(/já possui/);
+  });
   it("keeps legacy contracts compatible and separates printed certificate validity from issuer review", () => {
     const parsed = FinanceBookSchema.parse({
       ...emptyFinanceBook(),

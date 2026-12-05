@@ -4,10 +4,12 @@ import { Button } from "@/components/ui/button";
 import {
   checklistLabels,
   contractFlowOverview,
+  paymentTermBlocker,
   flowReady,
   type ContractCommercialTerms,
 } from "@/lib/financial/contract-flow";
 import type { FinanceBook } from "@/lib/financial/operations";
+import { invoicePaymentForm } from "./invoice-payment-form";
 import type { FinanceForm } from "./operations-workspace";
 const money = (c: number) =>
   (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -55,6 +57,13 @@ const termsFields = (terms?: ContractCommercialTerms) => [
     options: paymentBasisOptions,
   },
   {
+    name: "paymentDays",
+    label: "Dias corridos após emissão (somente se previstos no contrato)",
+    type: "number",
+    value: terms?.paymentDays?.toString() || "",
+    optional: true,
+  },
+  {
     name: "paymentDetails",
     label: "Prazo após emissão ou grade de pagamento",
     type: "textarea",
@@ -89,6 +98,9 @@ const buildTerms = (f: FormData, current?: ContractCommercialTerms) => ({
   setupCents: Math.round(Number(get(f, "setupAmount").replace(",", ".")) * 100),
   successFeeTerms: get(f, "successFeeTerms"),
   paymentBasis: get(f, "paymentBasis") || "fixed_day",
+  ...(get(f, "paymentBasis") === "days_after_invoice" && get(f, "paymentDays")
+    ? { paymentDays: Number(get(f, "paymentDays")) }
+    : {}),
   paymentDetails: get(f, "paymentDetails"),
   sellerSignatory: get(f, "sellerSignatory"),
   buyerSignatory: get(f, "buyerSignatory"),
@@ -188,7 +200,7 @@ export function ContractFlowWorkspace({
     if (!row) return;
     showForm({
       title: "Incluir contrato existente no fluxo",
-      description: `${row.contract.client} · ${row.contract.name} · ${money(row.contract.monthlyCents)}/mês · vencimento dia ${row.contract.dueDay}. Confirme o cliente e as condições já contratadas. O histórico permanece intacto. Não cria pedido, título ou nota fiscal. O checklist começa pendente.`,
+      description: `${row.contract.client} · ${row.contract.name} · ${money(row.contract.monthlyCents)}/mês · ${row.contract.commercialTerms.paymentBasis === "fixed_day" ? `vencimento dia ${row.contract.dueDay}` : row.contract.commercialTerms.paymentDetails}. Confirme o cliente e as condições já contratadas. O histórico permanece intacto. Não cria pedido, título ou nota fiscal. O checklist começa pendente.`,
       fields: [
         {
           name: "partyId",
@@ -387,8 +399,11 @@ export function ContractFlowWorkspace({
                   {row.contract.name} · {row.contract.client}
                 </h3>
                 <p className="mt-2">
-                  Mensalidade {money(row.contract.monthlyCents)} · Vencimento dia{" "}
-                  {row.contract.dueDay} · {row.contract.active ? "Ativo" : "Inativo"}
+                  Mensalidade {money(row.contract.monthlyCents)} ·{" "}
+                  {row.contract.commercialTerms.paymentBasis === "fixed_day"
+                    ? `Vencimento dia ${row.contract.dueDay}`
+                    : row.contract.commercialTerms.paymentDetails}{" "}
+                  · {row.contract.active ? "Ativo" : "Inativo"}
                 </p>
                 {row.flow ? (
                   <>
@@ -565,38 +580,40 @@ export function ContractFlowWorkspace({
                   className="mt-3"
                   disabled={busy || !row.readyForMonthly}
                   onClick={() =>
-                    showForm({
-                      title: "Gerar mensalidade em rascunho",
-                      description: `${row.contract.client} · ${period} · ${money(row.contract.monthlyCents)}. Gera um título sujeito à aprovação financeira. Não emite nota nem envia cobrança ao cliente. Confira no Omie se esta competência já foi cobrada antes de continuar.`,
-                      fields: [
-                        {
-                          name: "dueDate",
-                          label: "Vencimento",
-                          type: "date",
-                          value:
-                            row.flow &&
-                            `${period}-${String(row.contract.dueDay).padStart(2, "0")}` <
-                              row.flow.acceptedOn
-                              ? row.flow.acceptedOn
-                              : `${period}-${String(row.contract.dueDay).padStart(2, "0")}`,
-                        },
-                        {
-                          name: "reason",
-                          label: "Justificativa se alterar o vencimento contratual",
-                          type: "textarea",
-                          optional: true,
-                        },
-                      ],
-                      build: (f) => ({
-                        action: "recurring",
-                        contractId: row.contract.id,
-                        month: period,
-                        dueDate: String(f.get("dueDate") || ""),
-                        ...(String(f.get("reason") || "").trim()
-                          ? { reason: String(f.get("reason")).trim() }
-                          : {}),
-                      }),
-                    })
+                    showForm(
+                      invoicePaymentForm(row.contract.commercialTerms, {
+                        title: "Gerar mensalidade em rascunho",
+                        description: `${row.contract.client} · ${period} · ${money(row.contract.monthlyCents)}. Gera um título sujeito à aprovação financeira. Não emite nota nem envia cobrança ao cliente. Confira no Omie se esta competência já foi cobrada antes de continuar.`,
+                        fields: [
+                          {
+                            name: "dueDate",
+                            label: "Vencimento",
+                            type: "date",
+                            value:
+                              row.flow &&
+                              `${period}-${String(row.contract.dueDay).padStart(2, "0")}` <
+                                row.flow.acceptedOn
+                                ? row.flow.acceptedOn
+                                : `${period}-${String(row.contract.dueDay).padStart(2, "0")}`,
+                          },
+                          {
+                            name: "reason",
+                            label: "Justificativa se alterar o vencimento contratual",
+                            type: "textarea",
+                            optional: true,
+                          },
+                        ],
+                        build: (f) => ({
+                          action: "recurring",
+                          contractId: row.contract.id,
+                          month: period,
+                          dueDate: String(f.get("dueDate") || ""),
+                          ...(String(f.get("reason") || "").trim()
+                            ? { reason: String(f.get("reason")).trim() }
+                            : {}),
+                        }),
+                      })
+                    )
                   }
                 >
                   Gerar rascunho da mensalidade
@@ -613,6 +630,7 @@ export function ContractFlowWorkspace({
                     )?.actor;
                     const canBill =
                       row.contract.active &&
+                      !paymentTermBlocker(row.contract.commercialTerms) &&
                       s.billingMode === "separate" &&
                       !s.titleId &&
                       (!row.flow?.migration ||
@@ -675,23 +693,25 @@ export function ContractFlowWorkspace({
                             <Button
                               disabled={busy || !canBill || s.unitRevenueCents <= 0}
                               onClick={() =>
-                                showForm({
-                                  title: "Gerar cobrança avulsa em rascunho",
-                                  description: `${s.description} · ${money(s.quantity * s.unitRevenueCents)}. Sujeita à aprovação financeira; não emite nota nem envia mensagem. Confira cobranças já existentes no Omie.`,
-                                  fields: [
-                                    {
-                                      name: "dueDate",
-                                      label: "Vencimento",
-                                      type: "date",
-                                      value: today,
-                                    },
-                                  ],
-                                  build: (f) => ({
-                                    action: "billService",
-                                    id: s.id,
-                                    dueDate: get(f, "dueDate"),
-                                  }),
-                                })
+                                showForm(
+                                  invoicePaymentForm(row.contract.commercialTerms, {
+                                    title: "Gerar cobrança avulsa em rascunho",
+                                    description: `${s.description} · ${money(s.quantity * s.unitRevenueCents)}. Sujeita à aprovação financeira; não emite nota nem envia mensagem. Confira cobranças já existentes no Omie.`,
+                                    fields: [
+                                      {
+                                        name: "dueDate",
+                                        label: "Vencimento",
+                                        type: "date",
+                                        value: today,
+                                      },
+                                    ],
+                                    build: (f) => ({
+                                      action: "billService",
+                                      id: s.id,
+                                      dueDate: get(f, "dueDate"),
+                                    }),
+                                  })
+                                )
                               }
                             >
                               Gerar rascunho do serviço
