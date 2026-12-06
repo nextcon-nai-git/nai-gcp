@@ -1,7 +1,7 @@
 import { isValidCnpj, normalizeCnpj } from "@/lib/cnpj";
 import { reconciliationIndex, settlementCash, type FinanceBook } from "@/lib/financial/operations";
 import type { Cycle, ProductionRecord } from "./model";
-import { billingCompetence } from "./billing-queue";
+import { cycleBillingCompetence } from "./scheduling";
 
 export type ReceiptSummary = {
   receivedCents: number;
@@ -59,7 +59,13 @@ export function matchesFinanceContract(
 
 type FinancialCycle = Pick<
   Cycle,
-  "id" | "period" | "financeTitleId" | "invoicedCents" | "receivedCents" | "adjustmentCents"
+  | "id"
+  | "period"
+  | "billingMonth"
+  | "financeTitleId"
+  | "invoicedCents"
+  | "receivedCents"
+  | "adjustmentCents"
 >;
 export type CycleFinanceCheck = {
   cycleId: string;
@@ -105,7 +111,7 @@ export function checkCycleFinance(
       issues: ["Título deve ser aprovado e pertencer ao contrato financeiro vinculado."],
     };
   }
-  const competence = billingCompetence(cycle.period);
+  const competence = cycleBillingCompetence(cycle);
   if (competence && competence !== title.competence)
     return {
       ...result,

@@ -1,4 +1,6 @@
 import "server-only";
+import { avpCalendarDay } from "@/lib/avp-periodic-status";
+import { saoPauloDay } from "@/lib/executive-dashboard";
 import { auth as googleAuth, sheets as googleSheets } from "googleapis/build/src/apis/sheets";
 import { adminDb } from "@/lib/firebase-admin";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
@@ -9,6 +11,7 @@ import {
 } from "@/lib/avp-periodic-control";
 import { attachPeriodicWorkSource } from "./avp-periodic-work-source";
 import {
+  columns,
   adaptLiveCampaign,
   adaptLiveAccreditation,
   type PeriodicSources,
@@ -160,57 +163,121 @@ export async function readAvpPeriodicControl(sources?: PeriodicSources) {
     : control;
 }
 
+const admissionHeaders = [
+  "Colaborador",
+  "Unidade informada pelo RH",
+  "Admissão prevista pelo RH",
+  "Responsável operacional",
+  "Próxima ação",
+  "Etapa apurada",
+  "Comparecimento confirmado",
+  "ASO assinado em",
+  "Disponibilizado ao RH em",
+  "Protocolo de disponibilização",
+  "Recebimento pelo RH em",
+  "Comprovante de recebimento",
+] as const;
+
+type AdmissionMilestones = {
+  attended: string;
+  signed: string;
+  available: string;
+  publicationRef: boolean;
+  received: string;
+  receiptRef: boolean;
+};
+
+function checkedAdmissionStage(stage: string, milestones: AdmissionMilestones, today: string) {
+  const { attended, signed, available, publicationRef, received, receiptRef } = milestones;
+  if (stage.startsWith("Conferir ")) return stage;
+  const [attendance, signature, publication, receipt] = [attended, signed, available, received].map(
+    avpCalendarDay
+  );
+  if (
+    received &&
+    (!receipt || receipt > today || !receiptRef || !publication || receipt < publication)
+  )
+    return "Conferir recebimento";
+  if (
+    available &&
+    (!publication ||
+      publication > today ||
+      !publicationRef ||
+      !signature ||
+      publication < signature)
+  )
+    return "Conferir disponibilização";
+  if (
+    (attended && (!attendance || attendance > today)) ||
+    (signed && (!signature || signature > today || (attendance && signature < attendance)))
+  )
+    return "Conferir datas";
+  if (stage === "Recebimento confirmado" && (!receipt || !publication))
+    return "Conferir recebimento";
+  if (stage === "ASO assinado" && !signature) return "Conferir datas";
+  if (stage === "Realizado · aguardar ASO" && !attendance) return "Conferir datas";
+  return stage;
+}
+
 export async function readAvpAdmissions(spreadsheetId: string) {
   const auth = new googleAuth.GoogleAuth({
     scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
   });
   const sheets = googleSheets({ version: "v4", auth });
   const tabId = 2026120501;
-  const rows = await readLiveTab(sheets, spreadsheetId, "Admissionais RH", 20, tabId);
-  const expected = [
-    "Colaborador",
-    "Unidade informada pelo RH",
-    "Admissão prevista pelo RH",
-    "Responsável operacional",
-    "Próxima ação",
-    "Conferência de vínculo",
-    "Código do funcionário no SOC",
-    "ASO na ficha SOC",
-    "Evidência da conferência em 04/12",
-    "Data na agenda",
-    "Comparecimento confirmado",
-    "ASO assinado em",
-    "Disponibilizado ao RH em",
-    "Protocolo de disponibilização",
-    "Recebimento pelo RH em",
-    "Comprovante de recebimento",
-    "Aceite exigido pelo contrato?",
-    "Referência contratual",
-    "Etapa apurada",
-    "Dias até disponibilização",
-  ];
-  if (expected.some((name, index) => rows[0]?.[index] !== name)) {
-    throw new Error("Confira os cabeçalhos da fila de admissionais.");
-  }
-  const records = rows
-    .slice(1)
-    .filter((row) => String(row[0] || "").trim())
-    .map((row) => ({
-      name: String(row[0]),
-      unit: String(row[1] || ""),
-      admission: String(row[2] || ""),
-      owner: String(row[3] || ""),
-      next: String(row[4] || ""),
-      stage: String(row[18] || ""),
-      attended: String(row[10] || ""),
-      signed: String(row[11] || ""),
-      available: String(row[12] || ""),
-      publicationRef: Boolean(row[13]),
-      received: String(row[14] || ""),
-      receiptRef: Boolean(row[15]),
-    }));
+  const rows = await readLiveTab(
+    sheets,
+    spreadsheetId,
+    "Admissionais RH",
+    admissionHeaders.length,
+    tabId
+  );
+  const indexes = columns(rows[0] || [], admissionHeaders);
+  const today = saoPauloDay();
+  const records = rows.slice(1).flatMap((row) => {
+    const [
+      name,
+      unit,
+      admission,
+      owner,
+      next,
+      sheetStage,
+      attended,
+      signed,
+      available,
+      protocol,
+      received,
+      proof,
+    ] = indexes.map((index) => String(row[index] ?? "").trim());
+    if (!name) return [];
+    const milestones = {
+      attended,
+      signed,
+      available,
+      publicationRef: !!protocol,
+      received,
+      receiptRef: !!proof,
+    };
+    return [
+      {
+        name,
+        unit,
+        admission,
+        owner,
+        next,
+        ...milestones,
+        stage: checkedAdmissionStage(sheetStage, milestones, today),
+      },
+    ];
+  });
+  const summary = {
+    pendingSignature: records.filter((row) => row.stage === "Realizado · aguardar ASO").length,
+    pendingPortal: records.filter((row) => row.stage === "ASO assinado").length,
+    received: records.filter((row) => row.stage === "Recebimento confirmado").length,
+  };
   return {
     records,
+    summary,
     url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${tabId}`,
     indicatorsUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=2026120502`,
   };

@@ -40,11 +40,6 @@ export function AvpAdmissionsPanel() {
   }, [user, refresh]);
   const queue = data && data.uid === user?.uid ? data.queue : null;
   const records = queue?.records || [];
-  const pendingSignature = records.filter((r) => r.attended && !r.signed).length;
-  const pendingPortal = records.filter(
-    (r) => r.signed && !(r.available && r.publicationRef)
-  ).length;
-  const received = records.filter((r) => r.stage === "Recebimento confirmado").length;
   const query = search.trim().toLocaleLowerCase("pt-BR");
   const matches = records.filter((r) =>
     [r.name, r.unit, r.owner, r.stage].some((value) =>
@@ -79,11 +74,13 @@ export function AvpAdmissionsPanel() {
       {!queue && <p role="status">{message || "Consultando a fila…"}</p>}
       {queue && (
         <>
-          <p>
-            {records.length} casos · {pendingSignature} realizados aguardando assinatura ·{" "}
-            {pendingPortal} assinados aguardando disponibilização · {received} recebimentos
-            confirmados
-          </p>
+          {queue.summary && (
+            <p>
+              {records.length} casos · {queue.summary.pendingSignature} realizados aguardando
+              assinatura · {queue.summary.pendingPortal} assinados aguardando disponibilização ·{" "}
+              {queue.summary.received} recebimentos confirmados
+            </p>
+          )}
           <input
             aria-label="Buscar admissional"
             className="w-full rounded-md border p-2"

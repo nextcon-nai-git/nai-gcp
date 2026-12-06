@@ -33,7 +33,7 @@ export function spreadsheetIdFromUrl(value: string) {
   return id;
 }
 const cell = (value: unknown) => String(value ?? "").trim();
-function columns(row: unknown[], required: readonly string[]) {
+export function columns(row: unknown[], required: readonly string[]) {
   const headerKey = (v: unknown) => (cell(v) === "#" ? "#" : normalizeAvpText(cell(v)));
   const normalized = row.map(headerKey);
   return required.map((header) => {

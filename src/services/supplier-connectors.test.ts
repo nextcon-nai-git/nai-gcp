@@ -502,6 +502,63 @@ describe("Omie controlled exports", () => {
       expect(remote.call.mock.calls.some(([method]) => method === "createPayable")).toBe(false);
     }
   );
+  it("rejects an Omie issue date that differs from the registered invoice used to calculate the due date", async () => {
+    const selection = seedTitle();
+    const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
+    book.titles[0].invoiceBasis = {
+      issuedOn: "2026-10-02",
+      paymentDays: 30,
+      reference: "NF sintética",
+    };
+    put(fp, book);
+    await expect(
+      previewConnectorExport(admin, { ...selection, issueDate: "2026-10-01" })
+    ).rejects.toThrow(/cálculo do vencimento/);
+  });
+  it("preserva a emissão posterior e confere a data de registro na competência do serviço", async () => {
+    const original = seedTitle();
+    const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
+    Object.assign(book.titles[0], {
+      kind: "receivable",
+      source: "service",
+      competence: "2026-09",
+      invoiceBasis: { issuedOn: "2026-10-02", paymentDays: 30, reference: "NF de teste" },
+    });
+    put(fp, book);
+    const selection = { ...original, kind: "receivable" as const, issueDate: "2026-10-02" };
+    for (const registrationDate of [undefined, "2026-10-02", "2026-09-31"]) {
+      await expect(
+        previewConnectorExport(admin, { ...selection, registrationDate })
+      ).rejects.toBeDefined();
+    }
+    const preview = await previewConnectorExport(admin, {
+      ...selection,
+      registrationDate: "2026-09-30",
+    });
+    expect(preview.payload).toMatchObject({
+      data_emissao: "02/10/2026",
+      data_registro: "30/09/2026",
+    });
+    const record = OmieExport.parse({
+      ...reference(selection),
+      key: preview.payload.codigo_lancamento_integracao,
+      scope: "same-app",
+      company: "Teste",
+      hash: preview.hash,
+      payload: preview.payload,
+      status: "reserved",
+      remoteId: null,
+      actor: "admin",
+      at: "2026-10-12",
+      confirmedAt: null,
+      confirmedBy: null,
+    });
+    const returned = { ...preview.payload, codigo_lancamento_omie: 456 };
+    expect(matchesOmieExport(record, returned)).toBe(456);
+    expect(matchesOmieExport(record, { ...returned, data_registro: "02/10/2026" })).toBeNull();
+    expect(storage.writes).toEqual([]);
+  });
+
   it("preserves a prior competence using the confirmed emission date", async () => {
     const selection = seedTitle();
     const book = JSON.parse(storage.files.get(fp)!.bytes.toString());

@@ -2,6 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useUser } from "@/firebase";
+import type { CommercialProposal } from "@/lib/commercial/production-handoff";
 import { normalizeCnpj } from "@/lib/cnpj";
 import { getActionIdToken } from "@/lib/auth/action-token";
 import { hashContractFile } from "@/lib/contracts/integration";
@@ -25,6 +26,7 @@ import {
   instructionVersion,
   type Stage,
 } from "@/lib/production/instructions";
+import { billingCompetence, cycleBillingCompetence } from "@/lib/production/scheduling";
 import { taskComplete } from "@/lib/production/obligations";
 import type { CycleFinanceCheck } from "@/lib/production/finance";
 import type { BillingQueueSnapshot } from "@/lib/production/billing-queue";
@@ -251,6 +253,7 @@ function Workspace() {
   const reading = React.useRef<AbortController | null>(null);
   const [book, setBook] = React.useState<ProductionBook | null>(null),
     [companies, setCompanies] = React.useState<Company[]>([]);
+  const [proposal, setProposal] = React.useState<CommercialProposal | null>(null);
   const [selectedCycle, setSelectedCycle] = React.useState("");
   const [editorTarget, setEditorTarget] = React.useState<{ key: string } | null>(null);
   React.useLayoutEffect(() => {
@@ -288,6 +291,7 @@ function Workspace() {
       setError(error.message);
       setNotice("");
       setBook(null);
+      setProposal(null);
       setCompanies([]);
       setSelected("");
       setPending(null);
@@ -325,6 +329,32 @@ function Workspace() {
       ),
     [scopeRef, clearAccess]
   );
+  const loadCentral = React.useCallback(
+    async (signal: AbortSignal) => {
+      const params = new URLSearchParams(window.location.search);
+      const source = new URLSearchParams();
+      for (const name of ["proposalCompany", "proposalTask"]) {
+        if (params.has(name)) source.set(name, params.get(name)!);
+      }
+      const data = await api(
+        source.size ? `/api/production?${source}` : "/api/production",
+        signal,
+        undefined,
+        clearAccess
+      );
+      if (signal.aborted || !mounted.current) return;
+      setBook(data.book);
+      setCompanies(data.companies);
+      setProposal(data.handoff?.proposal || null);
+      if (data.handoff?.recordId) {
+        setSelected(data.handoff.recordId);
+        setShowCreate(false);
+      } else if (data.handoff?.proposal) {
+        setShowCreate(true);
+      }
+    },
+    [clearAccess]
+  );
   React.useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
@@ -332,11 +362,7 @@ function Workspace() {
     const signal = AbortSignal.any([controller.signal, scopeRef.current.signal]);
     void (async () => {
       try {
-        const data = await api("/api/production", signal, undefined, clearAccess);
-        if (mounted.current) {
-          setBook(data.book);
-          setCompanies(data.companies);
-        }
+        await loadCentral(signal);
       } catch (e) {
         if (mounted.current && !signal.aborted) setError((e as Error).message);
       }
@@ -345,7 +371,7 @@ function Workspace() {
       mounted.current = false;
       controller.abort();
     };
-  }, [scopeRef, clearAccess]);
+  }, [scopeRef, loadCentral]);
   const reload = async () => {
     if (lock.current) return;
     lock.current = true;
@@ -354,10 +380,8 @@ function Workspace() {
     if (scopeRef.current.signal.aborted) scopeRef.current = new AbortController();
     const signal = scopeRef.current.signal;
     try {
-      const data = await api("/api/production", signal, undefined, clearAccess);
+      await loadCentral(signal);
       if (mounted.current) {
-        setBook(data.book);
-        setCompanies(data.companies);
         setPending(null);
         setError("");
         setNotice("Central atualizada. Confira o histórico antes de repetir uma operação.");
@@ -387,7 +411,11 @@ function Workspace() {
       setSelected(command.recordId);
       if (command.action === "cycle") setSelectedCycle(command.cycleId);
       if (command.action === "scheduleCycles") setSelectedCycle(`${command.seriesId}_1`);
-      if (command.action === "create") setSelectedCycle("");
+      if (command.action === "create" || command.action === "linkProposal") {
+        setSelectedCycle("");
+        setProposal(null);
+        setShowCreate(false);
+      }
       setNotice(
         command.action === "create"
           ? "Contrato salvo e confirmado. A esteira foi criada com 3 etapas comerciais, 6 etapas operacionais/financeiras e as obrigações extraídas para revisão."
@@ -515,7 +543,21 @@ function Workspace() {
               <RecordForm
                 companies={companies}
                 disabled={busy || !!pending}
-                onCancel={() => setShowCreate(false)}
+                proposal={proposal}
+                existingRecords={book.records}
+                onLink={async (recordId, reason) => {
+                  if (proposal)
+                    await mutate({
+                      action: "linkProposal",
+                      recordId,
+                      proposalSource: proposal.source,
+                      reason,
+                    });
+                }}
+                onCancel={() => {
+                  setProposal(null);
+                  setShowCreate(false);
+                }}
                 onSave={async (c) => {
                   if (await mutate(c)) setShowCreate(false);
                 }}
@@ -838,7 +880,13 @@ function RecordForm({
   onSave,
   onCancel,
   record,
+  proposal,
+  existingRecords = [],
+  onLink,
 }: {
+  proposal?: CommercialProposal | null;
+  existingRecords?: ProductionRecord[];
+  onLink?: (recordId: string, reason: string) => Promise<void>;
   companies: Company[];
   disabled: boolean;
   onSave: (c: Mutation) => Promise<void>;
@@ -851,14 +899,32 @@ function RecordForm({
     [terms, setTerms] = React.useState<Terms>(record?.revisions.at(-1)?.terms || emptyTerms),
     [revision, setRevision] = React.useState(0),
     [error, setError] = React.useState("");
-  const [companyId, setCompanyId] = React.useState(record?.companyId || ""),
-    [cnpj, setCnpj] = React.useState(record?.cnpj || "");
+  const proposalCompany =
+    proposal?.source.companyId !== "leads"
+      ? companies.find((item) => item.id === proposal?.source.companyId)
+      : undefined;
+  const [companyId, setCompanyId] = React.useState(record?.companyId || proposalCompany?.id || ""),
+    [cnpj, setCnpj] = React.useState(record?.cnpj || proposalCompany?.cnpj || "");
+  const availableCompanies =
+    proposal && proposal.source.companyId !== "leads"
+      ? companies.filter((item) => item.id === proposal.source.companyId)
+      : companies;
+  const matches = proposal
+    ? existingRecords.filter(
+        (item) => item.companyId === companyId && item.active && !item.proposalSource
+      )
+    : [];
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <CardTitle>
           {record ? "Anexar documento / aprovar aditivo" : "Cadastrar contrato e gerar tarefas"}
         </CardTitle>
+        {proposal && (
+          <p className="text-sm">
+            Proposta do funil: {proposal.title} · {proposal.companyName}
+          </p>
+        )}
         {onCancel && (
           <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>
             Cancelar novo registro
@@ -891,6 +957,7 @@ function RecordForm({
               } else
                 await onSave({
                   action: "create",
+                  ...(proposal ? { proposalSource: proposal.source } : {}),
                   recordId: crypto.randomUUID(),
                   companyId,
                   cnpj,
@@ -919,8 +986,8 @@ function RecordForm({
                     setTerms(record?.revisions.at(-1)?.terms || emptyTerms);
                     setRevision((n) => n + 1);
                     if (!record) {
-                      setCnpj("");
-                      setCompanyId("");
+                      setCnpj(proposalCompany?.cnpj || "");
+                      setCompanyId(proposalCompany?.id || "");
                     }
                   }
                   return;
@@ -929,7 +996,7 @@ function RecordForm({
                 if (!record && x.cnpj) {
                   const normalized = x.cnpj.replace(/[^a-z\d]/gi, "").toUpperCase();
                   setCnpj(normalized);
-                  setCompanyId(companies.find((c) => c.cnpj === normalized)?.id || "");
+                  setCompanyId(availableCompanies.find((c) => c.cnpj === normalized)?.id || "");
                 }
                 setTerms((old) => ({
                   scope: x.scope ?? old.scope,
@@ -983,7 +1050,7 @@ function RecordForm({
                     }}
                   >
                     <option value="">Selecione o cliente</option>
-                    {companies.map((c) => (
+                    {availableCompanies.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} · {c.cnpj}
                       </option>
@@ -1002,10 +1069,35 @@ function RecordForm({
                 <Field
                   name="name"
                   label="Nome do contrato / serviço inicial"
+                  defaultValue={proposal?.title || ""}
                   required
                   maxLength={180}
                 />
                 <Field name="owner" label="Gestor responsável" required maxLength={180} />
+                {matches.length > 0 && (
+                  <div className="space-y-2 md:col-span-2">
+                    <p className="text-sm">
+                      Já existe registro deste cliente? Confira o contrato correspondente para
+                      vincular a proposta.
+                    </p>
+                    {matches.map((item) => (
+                      <Button
+                        key={item.id}
+                        type="button"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => {
+                          void onLink?.(
+                            item.id,
+                            `Vínculo conferido com a proposta comercial: ${proposal!.title}`
+                          );
+                        }}
+                      >
+                        Vincular ao registro {item.name}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {(!record || document?.kind === "aditivo") && (
@@ -1123,6 +1215,9 @@ function RecordView({
         <p>
           {record.companyName} · {record.cnpj} · Gestor: {record.owner}
         </p>
+        {record.proposalSource && (
+          <p className="text-sm">Proposta de origem no funil: {record.proposalSource.taskId}</p>
+        )}
         <p className="text-sm">
           {record.active
             ? record.formalizedAt
@@ -1782,6 +1877,7 @@ function BillingEditor({
             const f = new FormData(e.currentTarget);
             await save({
               data: {
+                ...(value(f, "billingMonth") ? { billingMonth: value(f, "billingMonth") } : {}),
                 measuredCents: amount(f, "measuredCents"),
                 invoicedCents: amount(f, "invoicedCents"),
                 receivedCents: amount(f, "receivedCents"),
@@ -1801,6 +1897,18 @@ function BillingEditor({
         }}
       >
         <fieldset disabled={disabled} className="grid gap-3 md:grid-cols-2">
+          <label className="block space-y-1 text-sm">
+            <span>Competência da medição</span>
+            <input
+              type="month"
+              name="billingMonth"
+              className={inputClass}
+              min="2000-01"
+              max="2100-12"
+              defaultValue={cycleBillingCompetence(cycle) || ""}
+              readOnly={Boolean(billingCompetence(cycle.period))}
+            />
+          </label>
           {(
             [
               ["measuredCents", "Valor medido (R$)"],

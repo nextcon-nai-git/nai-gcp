@@ -118,6 +118,17 @@ it("filters sales before limiting, orders timestamps and keeps tenant scope auth
     createdAt: "2026-11-16",
     title: "PRIVADO",
   });
+  for (const [id, fields] of [
+    ["sale-removed", { isDeleted: true }],
+    ["sale-removed-at", { deletedAt: "2026-11-17" }],
+    ["work-in-sales-stage", { type: "pgr" }],
+  ] as const) {
+    batch.set(adminDb.doc(`companies/${anchor}/tasks/${id}`), {
+      status: "approved",
+      createdAt: "2026-11-17",
+      ...fields,
+    });
+  }
   await batch.commit();
   const result = await query("dealer", "assigned", "recent", "commercial");
   expect(result.status).toBe(200);

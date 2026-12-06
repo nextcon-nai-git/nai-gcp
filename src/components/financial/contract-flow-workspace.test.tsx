@@ -54,6 +54,29 @@ function integrated() {
   return book.contracts[0].id;
 }
 describe("contract-to-cash forms", () => {
+  it("prepara o rascunho com a referência fiscal e o prazo após emissão", async () => {
+    integrated();
+    const c = book.contracts[0];
+    c.commercialTerms = {
+      ...c.commercialTerms,
+      paymentBasis: "days_after_invoice",
+      paymentDays: 30,
+      paymentDetails: "30 dias corridos",
+    };
+    book.contractFlows[0].checklist = { ...checklist };
+    await render();
+    await v.click("Gerar rascunho da mensalidade");
+    expect(show.mock.calls.at(-1)![0].fields.map((f: { name: string }) => f.name)).toEqual([
+      "issuedOn",
+      "invoiceReference",
+    ]);
+    expect(build({ issuedOn: "2026-10-10", invoiceReference: "NF-TESTE" })).toEqual({
+      action: "recurring",
+      contractId: c.id,
+      month: period,
+      invoice: { issuedOn: "2026-10-10", reference: "NF-TESTE" },
+    });
+  });
   it("navigates to orders, production and receivables without mutating a book", async () => {
     await render();
     await v.click("Orçamentos e aprovação");

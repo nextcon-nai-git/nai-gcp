@@ -3,7 +3,7 @@ import { isValidCnpj, normalizeCnpj } from "@/lib/cnpj";
 import { FinanceConflict, type FinanceBook } from "@/lib/financial/operations";
 import type { ServiceAllocationCommand } from "@/lib/financial/service-allocations";
 import type { ProductionBook } from "./model";
-import { billingCompetence } from "./billing-queue";
+import { cycleBillingCompetence } from "./scheduling";
 
 export type ServiceAllocationOrigin = {
   recordId: string;
@@ -115,7 +115,7 @@ export function serviceAllocationOriginIssues(
     issues.push("O contrato financeiro está associado a mais de um registro de produção.");
 
   // Free-form periods remain free-form. Never replace them with the current month.
-  const competence = billingCompetence(cycle.period);
+  const competence = cycleBillingCompetence(cycle);
   if (options.titleId) {
     const titles = finance.titles.filter((title) => title.id === options.titleId);
     const title = titles.length === 1 ? titles[0] : undefined;

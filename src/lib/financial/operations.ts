@@ -1,15 +1,20 @@
+import { FinanceConflict, settlementCash, sumCents } from "./settlement-amounts";
+export { FinanceConflict, settlementCash, sumCents } from "./settlement-amounts";
 import {
   ContractCommercialTermsSchema,
   ContractFlowSchema,
   flowCommands,
   applyFlowCommand,
   flowReady,
+  paymentTermBlocker,
+  type ContractCommercialTerms,
 } from "./contract-flow";
 import { OmieExport } from "./omie-export";
 import { z } from "zod/v3";
 import { csvTextCell } from "@/lib/csv-cell";
 import { isCalendarDate } from "./omie-dre";
 import { ErpSchema, erpCommands, applyErpCommand } from "./erp";
+import { brazilToday } from "./treasury";
 import { financialLabel } from "./labels";
 import { isValidCnpj } from "@/lib/cnpj";
 import {
@@ -57,7 +62,11 @@ const Service = z.object({
   billingMode: z.enum(["separate", "included"]),
   voided: z.boolean().optional(),
 });
+const IssuedInvoice = z
+  .object({ issuedOn: date, reference: z.string().trim().min(1).max(180) })
+  .strict();
 const Title = z.object({
+  invoiceBasis: IssuedInvoice.extend({ paymentDays: z.number().int().min(0).max(3650) }).optional(),
   id,
   kind: z.enum(["receivable", "payable"]),
   party: text,
@@ -237,6 +246,7 @@ export const FinanceCommandSchema = z.discriminatedUnion("action", [
       action: z.literal("installments"),
       count: z.number().int().min(2).max(36),
       data: Title.omit({
+        invoiceBasis: true,
         id: true,
         source: true,
         status: true,
@@ -267,12 +277,21 @@ export const FinanceCommandSchema = z.discriminatedUnion("action", [
       data: Service.omit({ id: true, titleId: true, voided: true }),
     })
     .strict(),
-  z.object({ ...common, action: z.literal("billService"), id, dueDate: date }).strict(),
+  z
+    .object({
+      ...common,
+      action: z.literal("billService"),
+      id,
+      dueDate: date.optional(),
+      invoice: IssuedInvoice.optional(),
+    })
+    .strict(),
   z.object({ ...common, action: z.literal("voidService"), id, reason: note }).strict(),
   z
     .object({
       ...common,
       action: z.literal("recurring"),
+      invoice: IssuedInvoice.optional(),
       contractId: id,
       month,
       dueDate: date.optional(),
@@ -284,6 +303,7 @@ export const FinanceCommandSchema = z.discriminatedUnion("action", [
       ...common,
       action: z.literal("title"),
       data: Title.omit({
+        invoiceBasis: true,
         id: true,
         source: true,
         status: true,
@@ -377,25 +397,8 @@ export function latestTitleEditors(book: FinanceBook): Map<string, string> {
   }
   return editors;
 }
-export class FinanceConflict extends Error {
-  status = 409;
-}
-const fail = (message: string): never => {
+function fail(message: string): never {
   throw new FinanceConflict(message);
-};
-export function sumCents(values: number[]): number {
-  const n = values.reduce((a, b) => a + b, 0);
-  if (!Number.isSafeInteger(n)) fail("Total excede a precisão permitida.");
-  return n;
-}
-export function settlementCash(s: FinanceBook["settlements"][number]) {
-  return sumCents([
-    s.principalCents,
-    s.interestCents,
-    s.fineCents,
-    -s.discountCents,
-    -s.withholdingCents,
-  ]);
 }
 export function principalByTitle(book: FinanceBook): Map<string, number> {
   const totals = new Map<string, number>();
@@ -455,6 +458,29 @@ function billingParty(book: FinanceBook, contractId: string): string {
   )
     fail("Confira o cliente e o documento vinculados ao contrato antes de gerar a cobrança.");
   return party.name;
+}
+function invoiceDue(
+  terms: ContractCommercialTerms,
+  invoice: z.infer<typeof IssuedInvoice> | undefined,
+  now: string,
+  proposed?: string
+) {
+  const blocked = paymentTermBlocker(terms);
+  if (blocked) fail(blocked);
+  if (terms.paymentBasis !== "days_after_invoice") {
+    if (invoice) fail("O contrato não usa prazo após emissão.");
+    return null;
+  }
+  if (!invoice || terms.paymentDays === undefined)
+    fail("Informe a data real de emissão e a referência da nota fiscal.");
+  if (invoice.issuedOn > brazilToday(new Date(now)))
+    fail("A emissão informada não pode ser futura.");
+  const due = new Date(invoice.issuedOn + "T12:00:00Z");
+  due.setUTCDate(due.getUTCDate() + terms.paymentDays);
+  const dueDate = due.toISOString().slice(0, 10);
+  if (!isCalendarDate(dueDate) || (proposed && proposed !== dueDate))
+    fail("O vencimento deve corresponder à data de emissão mais o prazo do contrato.");
+  return { dueDate, invoiceBasis: { ...invoice, paymentDays: terms.paymentDays } };
 }
 function addTitle(book: FinanceBook, title: FinanceTitle) {
   unlocked(book, title.competence);
@@ -659,6 +685,10 @@ export function applyFinanceCommand(
     );
   if (command.action === "editTitle") {
     const title = current.titles.find((t) => t.id === command.id);
+    if (title?.invoiceBasis && title.dueDate !== command.data.dueDate)
+      fail(
+        "O vencimento calculado pertence à referência fiscal. Revise a origem antes de gerar novamente."
+      );
     const managed = (contractId: string | null | undefined, competence: string) =>
       current.contractFlows.some(
         (f) =>
@@ -772,9 +802,10 @@ export function applyFinanceCommand(
         c = one(book.contracts, s.contractId);
       if (s.voided) fail("Serviço anulado não pode ser faturado.");
       if (!c.active) fail("Contrato inativo.");
-      if (c.commercialTerms.paymentBasis !== "fixed_day")
-        fail("A cobrança avulsa com prazo após emissão ou grade não está calculada neste fluxo.");
-      if (command.dueDate < s.date) fail("O vencimento não pode anteceder a execução do serviço.");
+      const calculated = invoiceDue(c.commercialTerms, command.invoice, now, command.dueDate);
+      const dueDate = calculated?.dueDate ?? command.dueDate;
+      if (!dueDate) fail("Informe o vencimento do serviço.");
+      if (dueDate < s.date) fail("O vencimento não pode anteceder a execução do serviço.");
       if (s.billingMode === "included")
         fail("Serviço incluído na mensalidade não gera cobrança avulsa.");
       if (s.titleId) fail("Serviço já possui título de faturamento.");
@@ -786,7 +817,8 @@ export function applyFinanceCommand(
         description: s.description,
         amountCents: s.quantity * s.unitRevenueCents,
         competence: s.date.slice(0, 7),
-        dueDate: command.dueDate,
+        ...calculated,
+        dueDate,
         category: "Serviços SST",
         center: c.center,
         contractId: c.id,
@@ -804,9 +836,9 @@ export function applyFinanceCommand(
     case "recurring": {
       const c = one(book.contracts, command.contractId);
       if (!c.active || c.monthlyCents <= 0) fail("Contrato sem mensalidade ativa.");
-      if (c.commercialTerms.paymentBasis !== "fixed_day")
-        fail("A mensalidade com prazo após emissão ou grade não está calculada neste fluxo.");
-      const contractualDueDate = `${command.month}-${String(c.dueDay).padStart(2, "0")}`;
+      const calculated = invoiceDue(c.commercialTerms, command.invoice, now, command.dueDate);
+      const contractualDueDate =
+        calculated?.dueDate ?? `${command.month}-${String(c.dueDay).padStart(2, "0")}`;
       const dueDate = command.dueDate || contractualDueDate;
       if (dueDate !== contractualDueDate && !command.reason)
         fail("Registre a justificativa do vencimento diferente da condição contratual.");
@@ -822,6 +854,7 @@ export function applyFinanceCommand(
         description: financialLabel(`${c.name} · ${command.month}`),
         amountCents: c.monthlyCents,
         competence: command.month,
+        ...calculated,
         dueDate,
         category: "Mensalidades SST",
         center: c.center,

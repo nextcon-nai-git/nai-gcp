@@ -1,3 +1,4 @@
+import { ProposalSourceSchema, sameProposal } from "@/lib/commercial/production-handoff";
 import { z } from "zod/v3";
 import { isCalendarDate } from "@/lib/financial/omie-dre";
 import { isValidCnpj, normalizeCnpj } from "@/lib/cnpj";
@@ -17,6 +18,8 @@ import {
   previewTaskSchedule,
   sameCycleSlot,
   validateCyclePeriod,
+  billingCompetence,
+  cycleBillingCompetence,
 } from "./scheduling";
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const label = z.string().trim().min(1).max(180);
@@ -91,6 +94,10 @@ const CycleSchema = z.object({
   id,
   service: label,
   period: label,
+  billingMonth: z
+    .string()
+    .regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, "Competência inválida.")
+    .optional(),
   revision: z.number().int().nonnegative(),
   contractedCents: contracted.nullable(),
   cards: z.array(CardSchema).length(6),
@@ -110,6 +117,7 @@ const CycleSchema = z.object({
 export type Cycle = z.infer<typeof CycleSchema>;
 export const RecordSchema = z.object({
   id,
+  proposalSource: ProposalSourceSchema.optional(),
   companyId: id,
   companyName: label,
   cnpj: z.string(),
@@ -220,6 +228,7 @@ export const CommandSchema = z.discriminatedUnion("action", [
     .object({
       ...common,
       action: z.literal("create"),
+      proposalSource: ProposalSourceSchema.optional(),
       companyId: id,
       cnpj: z.string().transform(normalizeCnpj).refine(isValidCnpj, "CNPJ inválido."),
       name: label,
@@ -273,6 +282,7 @@ export const CommandSchema = z.discriminatedUnion("action", [
       action: z.literal("billing"),
       cycleId: id,
       data: CycleSchema.pick({
+        billingMonth: true,
         measuredCents: true,
         invoicedCents: true,
         receivedCents: true,
@@ -289,6 +299,14 @@ export const CommandSchema = z.discriminatedUnion("action", [
     .strict(),
   z
     .object({ ...common, action: z.literal("linkFinance"), financeContractId: id, reason: note })
+    .strict(),
+  z
+    .object({
+      ...common,
+      action: z.literal("linkProposal"),
+      proposalSource: ProposalSourceSchema,
+      reason: note,
+    })
     .strict(),
   z.object({ ...common, action: z.literal("active"), active: z.boolean(), reason: note }).strict(),
 ]);
@@ -337,6 +355,17 @@ export function applyCommand(
   const next = structuredClone(book);
   let appliedSchedule: unknown = null;
   let record = next.records.find((r) => r.id === command.recordId);
+  if (
+    (command.action === "create" || command.action === "linkProposal") &&
+    command.proposalSource
+  ) {
+    const source = command.proposalSource;
+    const customer = command.action === "create" ? command.companyId : record?.companyId;
+    if (source.companyId !== "leads" && source.companyId !== customer)
+      fail("O cliente deve corresponder à unidade da proposta comercial.");
+    if (next.records.some((item) => sameProposal(item.proposalSource, source)))
+      fail("A proposta já está vinculada a um registro da Central.");
+  }
   if (command.action === "create") {
     if (record) fail("Identificador de contrato já cadastrado.");
     if (command.document && ["aditivo", "anexo"].includes(command.document.kind))
@@ -354,6 +383,7 @@ export function applyCommand(
       id: command.recordId,
       companyId: command.companyId,
       companyName,
+      ...(command.proposalSource ? { proposalSource: command.proposalSource } : {}),
       cnpj: command.cnpj,
       name: command.name,
       owner: command.owner,
@@ -712,6 +742,22 @@ export function applyCommand(
       const cycle =
         record.cycles.find((c) => c.id === command.cycleId) || fail("Ciclo não encontrado.");
       const d = command.data;
+      const periodMonth = billingCompetence(cycle.period);
+      if (d.billingMonth && periodMonth && d.billingMonth !== periodMonth)
+        fail("A competência deve corresponder ao período mensal deste ciclo.");
+      if (
+        d.billingMonth &&
+        cycle.billingMonth &&
+        d.billingMonth !== cycle.billingMonth &&
+        (complete(cycle.cards[3]) || complete(cycle.cards[4]) || cycle.financeTitleId)
+      )
+        fail("Reabra a medição e confira o vínculo financeiro antes de alterar a competência.");
+      if (
+        d.financeTitleId &&
+        d.financeTitleId !== cycle.financeTitleId &&
+        !cycleBillingCompetence({ ...cycle, ...d })
+      )
+        fail("Informe a competência do ciclo antes de vincular um novo título do ERP.");
       const lockedFields = [
         ["measuredCents", "measurementEvidence"],
         ["invoicedCents", "invoiceReference", "invoiceEvidence", "financeTitleId"],
@@ -749,6 +795,10 @@ export function applyCommand(
       )
         fail("NF já registrada em outro ciclo da central. Confira emissor, série e número.");
       Object.assign(cycle, d);
+    }
+    if (command.action === "linkProposal") {
+      if (record.proposalSource) fail("Este registro já tem uma proposta comercial vinculada.");
+      record.proposalSource = command.proposalSource;
     }
     if (command.action === "linkFinance") record.financeContractId = command.financeContractId;
     if (command.action === "active") {

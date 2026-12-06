@@ -17,7 +17,11 @@ vi.mock("googleapis/build/src/apis/sheets", () => ({
     spreadsheets: { get: m.metadata, values: { batchGet: m.batch, get: m.values } },
   }),
 }));
-import { readAvpPeriodicControl, readAvpCampaignRows } from "./avp-periodic-control";
+import {
+  readAvpPeriodicControl,
+  readAvpCampaignRows,
+  readAvpAdmissions,
+} from "./avp-periodic-control";
 const sources = {
   campaignSpreadsheetId: "a".repeat(30),
   accreditationSpreadsheetId: "b".repeat(30),
@@ -222,4 +226,78 @@ it("lê apenas a campanha atual para o resumo ou a aba oficial da fila para conf
   });
   m.values.mockResolvedValue({ data: { values: [CAMPAIGN_HEADERS, live[0]] } });
   expect(await readAvpCampaignRows()).toEqual(live);
+});
+
+it("lê admissionais por cabeçalho e conta somente marcos com evidência válida", async () => {
+  const header = [
+    "Campo auxiliar",
+    "Etapa apurada",
+    "Recebimento pelo RH em",
+    "Comprovante de recebimento",
+    "Unidade informada pelo RH",
+    "Admissão prevista pelo RH",
+    "Responsável operacional",
+    "Próxima ação",
+    "Comparecimento confirmado",
+    "ASO assinado em",
+    "Disponibilizado ao RH em",
+    "Protocolo de disponibilização",
+    "Colaborador",
+  ];
+  const day = "01/09/2026";
+  const row = (
+    stage: string,
+    attended = "",
+    signed = "",
+    available = "",
+    protocol = "",
+    received = "",
+    proof = ""
+  ) => [
+    "",
+    stage,
+    received,
+    proof,
+    "Unidade de teste",
+    "",
+    "Equipe",
+    "Conferir",
+    attended,
+    signed,
+    available,
+    protocol,
+    "Pessoa sintética",
+  ];
+  const rows = [
+    header,
+    row("Realizado · aguardar ASO", day),
+    row("ASO assinado", "", day),
+    row("Recebimento confirmado", day, day, day, "P-1", day, "R-1"),
+    row("Conferir vínculo", "", day),
+    row("Conferir datas", day, "31/08/2026"),
+    row("Realizado · aguardar ASO", "Não"),
+    row("ASO assinado", "", "01/01/2099"),
+    row("Recebimento confirmado", day, day, day, "P-2", day, "  "),
+    row("Recebimento confirmado", day, day, day, " ", day, "R-2"),
+    row("Recebimento confirmado", day, day, day, "P-3", "31/02/2026", "R-3"),
+    row("Recebimento confirmado", day, day, day, "P-4", "31/08/2026", "R-4"),
+  ];
+  m.metadata.mockResolvedValue({ data: { sheets: [property(2026120501, "Admissionais RH", 26)] } });
+  m.values.mockResolvedValue({ data: { values: rows } });
+  const result = await readAvpAdmissions(sources.campaignSpreadsheetId);
+  expect(result.records).toHaveLength(11);
+  expect(result.summary).toMatchObject({ pendingSignature: 1, pendingPortal: 1, received: 1 });
+  expect(result.records[7]).toMatchObject({ stage: "Conferir recebimento", receiptRef: false });
+  expect(result.records[8].publicationRef).toBe(false);
+  expect(result.records.slice(9).some((record) => record.stage === "Recebimento confirmado")).toBe(
+    false
+  );
+  m.values.mockResolvedValue({
+    data: { values: [[...header, "Etapa apurada"], ...rows.slice(1)] },
+  });
+  await expect(readAvpAdmissions(sources.campaignSpreadsheetId)).rejects.toThrow();
+  m.values.mockResolvedValue({
+    data: { values: [header.filter((name) => name !== "ASO assinado em")] },
+  });
+  await expect(readAvpAdmissions(sources.campaignSpreadsheetId)).rejects.toThrow();
 });
