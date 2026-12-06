@@ -1,4 +1,9 @@
 import "server-only";
+import {
+  approvedForHandoff,
+  type CommercialProposal,
+  type ProposalSource,
+} from "@/lib/commercial/production-handoff";
 import { withProductionFinanceLock } from "./financial-production-lock";
 import { createHash } from "node:crypto";
 import { getStorage } from "firebase-admin/storage";
@@ -123,6 +128,27 @@ export async function productionCompanies(user: AuthContext) {
       cnpj: normalizeCnpj(String(d.data().cnpj || "")),
     }));
 }
+export async function readCommercialProposal(
+  user: AuthContext,
+  source: ProposalSource
+): Promise<CommercialProposal> {
+  requireFinancialAccess(user);
+  const snapshot = await adminDb
+    .collection("companies")
+    .doc(source.companyId)
+    .collection("tasks")
+    .doc(source.taskId)
+    .get();
+  const task = snapshot.data();
+  if (!task || !approvedForHandoff(task) || (task.companyId && task.companyId !== source.companyId))
+    throw badRequest("A proposta precisa estar aprovada ou em implantação no funil de origem.");
+  return {
+    source,
+    title: typeof task.title === "string" ? task.title.trim().slice(0, 180) : "",
+    companyName: typeof task.companyName === "string" ? task.companyName.trim().slice(0, 300) : "",
+  };
+}
+
 export async function saveProductionCommand(user: AuthContext, payload: unknown) {
   requireFinancialAccess(user);
   const parsed = CommandSchema.safeParse(payload);
@@ -149,6 +175,8 @@ async function commitCommand(user: AuthContext, command: ReturnType<typeof Comma
       throw e;
     }
   }
+  if ((command.action === "create" || command.action === "linkProposal") && command.proposalSource)
+    await readCommercialProposal(user, command.proposalSource);
   let companyName = "";
   if (command.action === "create") {
     const company = await adminDb.collection("companies").doc(command.companyId).get();

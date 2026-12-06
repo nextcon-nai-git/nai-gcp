@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { serviceOccurrenceFingerprint } from "./service-allocation-validation";
 import { emptyFinanceBook, FinanceBookSchema, type FinanceTitle } from "@/lib/financial/operations";
 import { applyCommand, CommandSchema, emptyBook, type Cycle } from "./model";
 import {
@@ -311,6 +312,44 @@ describe("operation to billing handoff", () => {
       candidateCount: 0,
     });
   });
+  it("identifica apenas o saldo sem vínculo depois do rateio integral por serviço", () => {
+    const { central, finance, record, cycle } = fixture();
+    measure(cycle);
+    invoice(cycle);
+    for (const [index, task] of cycle.tasks.entries()) {
+      const origin = { recordId: record.id, cycleId: cycle.id, taskId: task.obligation.id };
+      const amountCents = index ? 50000 : 40000;
+      const id = `rateio-${index}`;
+      finance.titles.push(title(id, { amountCents }));
+      finance.serviceBillingAllocations.push({
+        ...origin,
+        id: `alocacao-${index}`,
+        titleId: id,
+        amountCents,
+        evidence: "Distribuição conferida",
+        sourceFingerprint: serviceOccurrenceFingerprint(central, origin)!,
+        voided: false,
+      });
+    }
+    expect(billingQueue(central, finance)).toEqual([]);
+    finance.titles.push(title("extra", { amountCents: 1000 }));
+    expect(billingQueue(central, finance)[0]).toMatchObject({
+      status: "review",
+      candidateCount: 1,
+      candidates: [{ id: "extra" }],
+    });
+    finance.titles.pop();
+    const first = finance.serviceBillingAllocations[0];
+    first.amountCents--;
+    expect(billingQueue(central, finance)[0]?.status).toBe("review");
+    first.amountCents++;
+    first.voided = true;
+    expect(billingQueue(central, finance)[0]?.status).toBe("review");
+    first.voided = false;
+    first.sourceFingerprint = "0".repeat(64);
+    expect(billingQueue(central, finance)[0]?.status).toBe("review");
+  });
+
   it("limits candidate detail while preserving the full count and all affected cycle targets", () => {
     const { central, finance, record, cycle } = fixture();
     measure(cycle);
@@ -343,6 +382,22 @@ describe("operation to billing handoff", () => {
     expect(item.issues.join(" ")).not.toContain("Defina a competência");
   });
 
+  it("uses the manually reviewed competence of a dated cycle and flags an existing title even after invoice registration", () => {
+    const { central, finance, cycle } = fixture();
+    cycle.period = "2026-09-25";
+    cycle.billingMonth = "2026-10";
+    measure(cycle);
+    invoice(cycle);
+    finance.titles.push(title("t1"));
+    expect(billingQueue(central, finance)[0]).toMatchObject({
+      competence: "2026-10",
+      status: "review",
+      candidateCount: 1,
+      balanceCents: 0,
+    });
+    cycle.financeTitleId = "t1";
+    expect(billingQueue(central, finance)).toEqual([]);
+  });
   it("removes a valid completed invoice from the handoff even when payment is still outstanding", () => {
     const { central, finance, cycle } = fixture();
     measure(cycle);

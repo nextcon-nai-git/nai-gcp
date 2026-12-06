@@ -89,6 +89,11 @@ export async function GET(request: NextRequest) {
               canReadDossierTask(scope.claims, parts[1], d.id)
             ) {
               const data = d.data();
+              if (
+                commercial &&
+                (data.isDeleted || data.deletedAt || (data.type && data.type !== "comercial"))
+              )
+                continue;
               visible.push({
                 ...data,
                 ...(commercial ? { status: normalizeTaskStatus(data.status) } : {}),

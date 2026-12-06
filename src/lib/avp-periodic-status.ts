@@ -7,23 +7,27 @@ export const AVP_PERIODIC_PROGRESS = {
   cancelled: { label: "Cancelados ou faltas", color: "#ca8a04" },
 } as const;
 export type PeriodicProgress = keyof typeof AVP_PERIODIC_PROGRESS | "unknown";
-function receiptDateStatus(value: string, reference: string): "valid" | "invalid" | "absent" {
+// Undefined identifies a non-date; null identifies an impossible calendar date.
+export function avpCalendarDay(value: string): string | null | undefined {
   const parts = /^(\d{1,4})([-/])(\d{1,2})\2(\d{1,4})$/.exec(value.trim());
-  if (!parts) return "absent";
+  if (!parts) return undefined;
   const [, first, , middle, last] = parts;
   const [yearText, dayText] = first.length === 4 ? [first, last] : [last, first];
-  if (![2, 4].includes(yearText.length) || dayText.length > 2) return "invalid";
+  if (![2, 4].includes(yearText.length) || dayText.length > 2) return null;
   const year = Number(yearText) + (yearText.length === 2 ? 2000 : 0);
   const month = Number(middle);
   const day = Number(dayText);
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
-  return year > 0 &&
-    date.toISOString().slice(0, 10) <= reference &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-    ? "valid"
-    : "invalid";
+  return year > 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? date.toISOString().slice(0, 10)
+    : null;
+}
+
+function receiptDateStatus(value: string, reference: string): "valid" | "invalid" | "absent" {
+  const day = avpCalendarDay(value);
+  if (day === undefined) return "absent";
+  return day && day <= reference ? "valid" : "invalid";
 }
 
 export function periodicProgress(

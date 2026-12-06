@@ -158,6 +158,39 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 describe("production workspace", () => {
+  it("opens the approved proposal with its scoped customer and can link an existing contract without creating another record", async () => {
+    const source = { companyId: company.id, taskId: "p1" };
+    window.history.replaceState(null, "", "/production?proposalCompany=c1&proposalTask=p1");
+    try {
+      state.fetch.mockResolvedValueOnce(
+        reply({
+          book,
+          companies: [company],
+          handoff: {
+            proposal: { source, title: "Proposta em implantação", companyName: company.name },
+          },
+        })
+      );
+      await render();
+      expect(String(state.fetch.mock.calls[0][0])).toContain("proposalTask=p1");
+      expect(host.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe(
+        "Proposta em implantação"
+      );
+      state.fetch.mockResolvedValueOnce(reply(book));
+      await click("Vincular ao registro Contrato teste");
+      const posts = state.fetch.mock.calls.filter(([, options]) => options.method === "POST");
+      expect(posts).toHaveLength(1);
+      expect(JSON.parse(posts[0][1].body)).toMatchObject({
+        action: "linkProposal",
+        recordId: "r1",
+        proposalSource: source,
+      });
+      expect(host.querySelector('input[name="name"]')).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("opens the due obligation in its original cycle and focuses the commercial card on request", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-18T02:30:00Z"));

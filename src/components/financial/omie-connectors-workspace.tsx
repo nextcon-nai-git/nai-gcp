@@ -14,6 +14,7 @@ type Overview = {
     amountCents: number;
     dueDate: string;
     competence: string;
+    issuedOn?: string;
     externalReference: string;
   }[];
   exports: OmieExportRecord[];
@@ -70,6 +71,7 @@ function OmieConnectorsSession() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [sourceId, setSourceId] = useState("");
   const [kind, setKind] = useState<ExportSelectionType["kind"]>("supplier"),
     [catalogKind, setCatalogKind] = useState("catalogParties");
   const epoch = useRef(0),
@@ -169,6 +171,12 @@ function OmieConnectorsSession() {
             }))
       ).filter((x) => !overview.exports.some((e) => e.sourceId === x.id))
     : [];
+  const selectedTitle = overview?.titles.find((t) => t.id === sourceId && t.kind === kind);
+  const sourceIssueDate = selectedTitle?.issuedOn;
+  const separateMonths =
+    kind === "receivable" &&
+    sourceIssueDate &&
+    sourceIssueDate.slice(0, 7) !== selectedTitle?.competence;
   function prepare(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -182,6 +190,9 @@ function OmieConnectorsSession() {
             categoryCode: String(f.get("categoryCode")),
             accountCode: Number(f.get("accountCode")),
             issueDate: String(f.get("issueDate")),
+            ...(separateMonths
+              ? { registrationDate: String(f.get("registrationDate") || "") }
+              : {}),
           }
         : {
             registration: {
@@ -335,6 +346,7 @@ function OmieConnectorsSession() {
                 value={kind}
                 onChange={(e) => {
                   setKind(e.target.value as typeof kind);
+                  setSourceId("");
                   setPreview(null);
                 }}
                 disabled={busy}
@@ -349,10 +361,13 @@ function OmieConnectorsSession() {
               <select
                 className={field}
                 name="sourceId"
-                key={kind}
+                value={sourceId}
                 required
                 disabled={busy}
-                onChange={() => setPreview(null)}
+                onChange={(event) => {
+                  setSourceId(event.target.value);
+                  setPreview(null);
+                }}
               >
                 <option value="">Selecione</option>
                 {available.map((x) => (
@@ -392,6 +407,9 @@ function OmieConnectorsSession() {
                   Data de emissão do título
                   <input
                     name="issueDate"
+                    key={sourceId + (sourceIssueDate || "")}
+                    defaultValue={sourceIssueDate || ""}
+                    readOnly={!!sourceIssueDate}
                     className={field}
                     type="date"
                     required
@@ -399,10 +417,29 @@ function OmieConnectorsSession() {
                     onChange={() => setPreview(null)}
                   />
                   <span className="mt-2 block text-sm text-slate-300">
-                    Informe a data real do documento, dentro da competência exibida. Se a emissão
-                    pertencer a outro mês, confira o lançamento de origem antes do envio.
+                    {sourceIssueDate
+                      ? "Emissão registrada na nota usada para calcular o vencimento."
+                      : "Informe a data real do documento na competência exibida."}
                   </span>
                 </label>
+                {separateMonths && (
+                  <label className="md:col-span-3">
+                    Data de registro da cobrança no Omie
+                    <input
+                      key={sourceId}
+                      name="registrationDate"
+                      className={field}
+                      type="date"
+                      required
+                      disabled={busy}
+                      onChange={() => setPreview(null)}
+                    />
+                    <span className="mt-2 block text-sm text-slate-300">
+                      Confira a data de registro da cobrança na competência{" "}
+                      {selectedTitle?.competence} antes de preparar o envio.
+                    </span>
+                  </label>
+                )}
               </div>
             )}
             {kind === "supplier" && (

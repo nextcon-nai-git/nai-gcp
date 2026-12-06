@@ -23,6 +23,7 @@ export const ContractCommercialTermsSchema = z
     paymentBasis: z
       .enum(["fixed_day", "days_after_invoice", "payment_schedule"])
       .default("fixed_day"),
+    paymentDays: z.number().int().min(0).max(3650).optional(),
     paymentDetails: z.string().trim().max(1000).default(""),
     sellerSignatory: z.string().trim().max(180).default(""),
     buyerSignatory: z.string().trim().max(180).default(""),
@@ -53,6 +54,12 @@ export const ContractCommercialTermsSchema = z
   })
   .strict()
   .superRefine((terms, ctx) => {
+    if (terms.paymentDays !== undefined && terms.paymentBasis !== "days_after_invoice")
+      ctx.addIssue({
+        code: "custom",
+        path: ["paymentDays"],
+        message: "Informe dias corridos somente para prazo após emissão.",
+      });
     if (terms.paymentBasis !== "fixed_day" && !terms.paymentDetails)
       ctx.addIssue({
         code: "custom",
@@ -61,6 +68,14 @@ export const ContractCommercialTermsSchema = z
       });
   });
 export type ContractCommercialTerms = z.infer<typeof ContractCommercialTermsSchema>;
+export function paymentTermBlocker(terms?: ContractCommercialTerms) {
+  if (!terms) return "Confira as condições do contrato.";
+  if (terms.paymentBasis === "payment_schedule")
+    return "Confira a grade de pagamento contratada antes de gerar o título.";
+  if (terms.paymentBasis === "days_after_invoice" && terms.paymentDays === undefined)
+    return "A mensalidade com prazo após emissão não está calculada. Registre o número de dias corridos conferido nas condições do contrato.";
+  return "";
+}
 export const checklistLabels = {
   clientData: "Unidades e dados do cliente conferidos",
   scope: "Escopo e condições comerciais conferidos",
@@ -418,9 +433,7 @@ export function contractFlowOverview(book: FinanceBook, month: string, today: st
           ? "Competência anterior ao aceite"
           : flow && flow.billingRequiresReadiness && !flowReady(flow)
             ? "Implantação pendente"
-            : contract.commercialTerms.paymentBasis !== "fixed_day"
-              ? "Prazo após emissão ou grade não é calculado neste fluxo."
-              : "";
+            : paymentTermBlocker(contract.commercialTerms);
     const recurringExists = titles.some((t) => t.sourceKey === `recurring:${contract.id}:${month}`);
     return {
       contract,

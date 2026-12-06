@@ -1,5 +1,6 @@
 import { z } from "zod/v3";
-import { FinanceConflict, settlementCash, sumCents, type FinanceBook } from "./operations";
+import type { FinanceBook } from "./operations";
+import { FinanceConflict, settlementCash, sumCents } from "./settlement-amounts";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 // Keep schema initialization independent from operations.ts (which imports these schemas).

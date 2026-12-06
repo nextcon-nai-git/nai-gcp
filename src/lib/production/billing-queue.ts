@@ -1,16 +1,19 @@
 import { isValidCnpj, normalizeCnpj } from "@/lib/cnpj";
-import { flowReady } from "@/lib/financial/contract-flow";
+import { flowReady, paymentTermBlocker } from "@/lib/financial/contract-flow";
 import type { FinanceBook, FinanceTitle } from "@/lib/financial/operations";
 import type { ProductionBook, ProductionCard, ProductionRecord } from "./model";
+import { cycleBillingCompetence } from "./scheduling";
+export { billingCompetence } from "./scheduling";
 import type { ProductionTask } from "./obligations";
 
-export const billingStatusNames = {
-  measurement: "Aguardando medição",
-  invoice: "Medição com saldo a conferir",
-  advance: "Antecipação documentada",
-  review: "Revisão necessária",
-} as const;
-export type BillingQueueStatus = keyof typeof billingStatusNames;
+import type { BillingQueueStatus } from "./billing-queue-view";
+import { validateServiceAllocations } from "@/lib/financial/service-allocations";
+import { serviceAllocationOriginIssues } from "./service-allocation-validation";
+export {
+  billingStatusNames,
+  searchBillingItem,
+  type BillingQueueStatus,
+} from "./billing-queue-view";
 type BillingTitle = Pick<FinanceTitle, "id" | "status" | "competence" | "amountCents" | "source">;
 export type BillingQueueItem = {
   key: string;
@@ -57,16 +60,6 @@ export type BillingQueueSnapshot = {
   summary: BillingQueueSummary;
 };
 
-/** Only unambiguous month values can be compared to ERP competencies. A free-form
- * cycle period (for example "Inicial") is never replaced by today's month.
- */
-export function billingCompetence(period: string): string | null {
-  const value = period.trim();
-  if (/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(value)) return value;
-  const br = /^(0[1-9]|1[0-2])\/(20\d{2}|2100)$/.exec(value);
-  return br ? `${br[2]}-${br[1]}` : null;
-}
-
 const evidence = (value: string) => value.trim().length >= 3;
 const done = (card: ProductionCard | undefined) =>
   Boolean(
@@ -111,6 +104,53 @@ const titleSummary = ({
   source,
 });
 
+// A complete allocation is evidence only when both books still agree on its source and amounts.
+function fullyAllocatedTitles(
+  central: ProductionBook,
+  finance: FinanceBook,
+  titles: Map<string, FinanceTitle>
+) {
+  const allocated = new Set<string>();
+  const rows = (finance.serviceBillingAllocations || []).filter((row) => !row.voided);
+  if (!rows.length) return allocated;
+  try {
+    validateServiceAllocations(finance);
+  } catch {
+    return allocated;
+  }
+  const byCycle = Map.groupBy(rows, (row) => JSON.stringify([row.recordId, row.cycleId]));
+  for (const group of byCycle.values()) {
+    const { recordId, cycleId } = group[0];
+    const cycle = central.records
+      .find((record) => record.id === recordId)
+      ?.cycles.find((cycle) => cycle.id === cycleId);
+    if (!cycle || group.reduce((sum, row) => sum + row.amountCents, 0) !== cycle.invoicedCents)
+      continue;
+    if (
+      group.some(
+        (row) =>
+          !row.sourceFingerprint ||
+          serviceAllocationOriginIssues(central, finance, row, {
+            titleId: row.titleId,
+            requireActive: false,
+          }).length
+      )
+    )
+      continue;
+    const byTitle = Map.groupBy(group, (row) => row.titleId);
+    if (cycle.financeTitleId && (byTitle.size !== 1 || !byTitle.has(cycle.financeTitleId)))
+      continue;
+    if (
+      [...byTitle].every(
+        ([id, portions]) =>
+          titles.get(id)?.amountCents === portions.reduce((sum, row) => sum + row.amountCents, 0)
+      )
+    )
+      for (const id of byTitle.keys()) allocated.add(id);
+  }
+  return allocated;
+}
+
 /** Derived handoff only. It never creates titles, recognizes revenue, or equates
  * an obligation with an independently chargeable service. Central cycles and ERP
  * services have no one-to-one link, so their balances must not be added together.
@@ -122,6 +162,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
     finance.periods.filter((period) => period.closed).map((period) => period.month)
   );
   const titles = new Map(finance.titles.map((title) => [title.id, title]));
+  const allocated = fullyAllocatedTitles(central, finance, titles);
   const byCompetence = new Map<string, FinanceTitle[]>();
   for (const title of finance.titles) {
     if (!title.contractId || title.kind !== "receivable" || title.status === "cancelled") continue;
@@ -154,7 +195,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
       const advance = evidence(cycle.advanceEvidence);
       if (!hasDelivery && !advance && cycle.measuredCents === 0 && cycle.invoicedCents === 0)
         continue;
-      const competence = billingCompetence(cycle.period);
+      const competence = cycleBillingCompetence(cycle);
       const title = titles.get(cycle.financeTitleId);
       const titleIssues: string[] = [];
       if (cycle.financeTitleId) {
@@ -196,7 +237,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
         normalizeCnpj(flow.customerDocument) === normalizeCnpj(record.cnpj)
       );
       const recurring = Boolean(terms?.recurring || (contract?.monthlyCents || 0) > 0);
-      const candidates =
+      const matchingTitles =
         contractMatches && competence
           ? (byCompetence.get(titleKey(record.financeContractId, competence)) || []).filter(
               (candidate) => candidate.id !== cycle.financeTitleId
@@ -249,12 +290,23 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
         issues.push(
           "A etapa de faturamento concluída precisa de valor integral, responsável, checklist e evidência."
         );
+      // Other cycles in the same contract can legitimately have their own linked titles.
+      const candidates = registeredInFull
+        ? matchingTitles.filter(
+            (candidate) => !titleUse.has(candidate.id) && !allocated.has(candidate.id)
+          )
+        : matchingTitles;
+      if (candidates.length)
+        issues.push(
+          `${candidates.length} título(s) existente(s) no contrato e na competência. Confira o vínculo antes de cobrar novamente.`
+        );
       // Only a valid, completed invoice leaves this handoff. Reopened stages,
       // inconsistent links and missing approvals remain visible at zero balance.
-      if (registeredInFull && done(invoice) && measurementApproved && !issues.length) continue;
-
       if (!competence)
-        issues.push("Período sem competência mensal registrada; confira contrato e título no ERP.");
+        issues.push(
+          "Informe a competência no registro de medição e confira contrato e título no ERP."
+        );
+      if (registeredInFull && done(invoice) && measurementApproved && !issues.length) continue;
       if (competence && closedPeriods.has(competence))
         issues.push(
           "A competência está fechada no ERP. Confira o tratamento com a administração financeira."
@@ -268,16 +320,14 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
           issues.push(
             "A competência antecede a entrada do contrato no fluxo financeiro integrado."
           );
-        if (contract?.commercialTerms.paymentBasis !== "fixed_day")
-          issues.push("Confira no ERP o prazo após a emissão ou a grade de pagamento contratada.");
+        if (contract) {
+          const blocker = paymentTermBlocker(contract.commercialTerms);
+          if (blocker) issues.push(blocker);
+        }
       }
       if (recurring)
         issues.push(
           "Confira a cobertura da mensalidade. Uma obrigação entregue pode já estar incluída na cobrança recorrente."
-        );
-      if (candidates.length)
-        issues.push(
-          `${candidates.length} título(s) existente(s) no contrato e na competência. Confira o vínculo antes de cobrar novamente.`
         );
 
       const origin = delivered ? "delivery" : advance ? "advance" : "measurement";
@@ -368,20 +418,4 @@ export function billingQueueSummary(items: BillingQueueItem[]): BillingQueueSumm
     needsReview: items.filter((item) => item.status === "review").length,
     measuredBalanceCents,
   };
-}
-
-export function searchBillingItem(item: BillingQueueItem, query: string): boolean {
-  const normalize = (value: string) =>
-    value
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase();
-  const text = query.trim();
-  if (!text) return true;
-  return (
-    normalize(
-      `${item.company} ${item.cnpj} ${item.contract} ${item.service} ${item.period} ${item.owner}`
-    ).includes(normalize(text)) ||
-    (normalizeCnpj(text).length >= 8 && normalizeCnpj(item.cnpj).includes(normalizeCnpj(text)))
-  );
 }

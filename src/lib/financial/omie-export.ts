@@ -101,6 +101,7 @@ export const ExportSelection = z.discriminatedUnion("kind", [
       categoryCode: z.string().trim().min(1).max(20),
       accountCode: z.number().int().positive(),
       issueDate: z.string().refine(isCalendarDate, "Data de emissão inválida."),
+      registrationDate: z.string().refine(isCalendarDate, "Data de registro inválida.").optional(),
     })
     .strict(),
 ]);
@@ -175,6 +176,7 @@ export function matchesOmieExport(
       data.codigo_categoria !== p.codigo_categoria ||
       data.id_conta_corrente !== p.id_conta_corrente ||
       (p.data_emissao !== undefined && data.data_emissao !== p.data_emissao) ||
+      (p.data_registro !== undefined && data.data_registro !== p.data_registro) ||
       typeof data.valor_documento !== "number" ||
       typeof p.valor_documento !== "number"
     )

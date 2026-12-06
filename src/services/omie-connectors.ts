@@ -59,6 +59,7 @@ export async function connectorOverview(u: AuthContext) {
         dueDate: t.dueDate,
         competence: t.competence,
         externalReference: t.externalReference,
+        ...(t.invoiceBasis ? { issuedOn: t.invoiceBasis.issuedOn } : {}),
       })),
     exports: [...s.finance.value.omieExports, ...s.suppliers.value.omieExports],
   };
@@ -190,10 +191,23 @@ async function prepare(u: AuthContext, input: unknown) {
     if (t.dueDate < brazilToday()) conflict("O envio exige vencimento atual ou futuro.");
     if (s.finance.value.periods.some((p) => p.month === t.competence && p.closed))
       conflict("Competência fechada.");
-    if (selection.issueDate.slice(0, 7) !== t.competence || selection.issueDate > brazilToday())
-      throw badRequest(
-        "Informe uma data de emissão já ocorrida e na mesma competência do título. Confira a origem se a data real pertencer a outro período."
-      );
+    if (t.invoiceBasis && selection.issueDate !== t.invoiceBasis.issuedOn)
+      throw badRequest("A emissão deve corresponder à nota fiscal usada no cálculo do vencimento.");
+    const separateMonths = selection.issueDate.slice(0, 7) !== t.competence;
+    const contractedReceivable =
+      kind === "receivable" && t.invoiceBasis && ["service", "recurring"].includes(t.source);
+    if (selection.issueDate > brazilToday() || (separateMonths && !contractedReceivable))
+      throw badRequest("Informe uma data de emissão já ocorrida e na mesma competência do título.");
+    if (separateMonths) {
+      if (
+        !selection.registrationDate ||
+        selection.registrationDate.slice(0, 7) !== t.competence ||
+        selection.registrationDate > brazilToday()
+      )
+        throw badRequest("Confira a data real de registro da cobrança na competência do título.");
+    } else if (selection.registrationDate) {
+      throw badRequest("A data de registro separada se aplica à emissão em outra competência.");
+    }
     const party = await session.call("partyDetail", { codigo_cliente_omie: selection.partyCode });
     const norm = (v: unknown) =>
       String(v || "")
@@ -256,6 +270,9 @@ async function prepare(u: AuthContext, input: unknown) {
       codigo_cliente_fornecedor: selection.partyCode,
       data_vencimento: toOmieDate(t.dueDate),
       data_emissao: toOmieDate(selection.issueDate),
+      ...(selection.registrationDate
+        ? { data_registro: toOmieDate(selection.registrationDate) }
+        : {}),
       valor_documento: t.amountCents / 100,
       codigo_categoria: selection.categoryCode,
       data_previsao: toOmieDate(t.dueDate),

@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/button";
 import {
   billingStatusNames,
   searchBillingItem,
-  type BillingQueueSnapshot,
   type BillingQueueStatus,
-} from "@/lib/production/billing-queue";
+} from "@/lib/production/billing-queue-view";
+import type { BillingQueueSnapshot } from "@/lib/production/billing-queue";
 
 const field = "rounded-md border border-input bg-background p-2 text-sm";
 const money = (cents: number) =>
