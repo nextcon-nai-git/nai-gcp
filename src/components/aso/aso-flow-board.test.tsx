@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AsoFlowCard, AsoFlowRow } from "@/lib/aso-flow";
 
 const session = vi.hoisted(() => ({
+  servedCompanies: [] as string[],
+  isUserLoading: false,
+  userError: null as Error | null,
   user: { uid: "operator-a", getIdToken: async () => "test-token" } as {
     uid: string;
     getIdToken: () => Promise<string>;
@@ -157,6 +160,9 @@ async function confirmReturn(examDate = "2026-11-01") {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   session.user = { uid: "operator-a", getIdToken: async () => "test-token" };
+  session.servedCompanies = [];
+  session.isUserLoading = false;
+  session.userError = null;
   fileRows.rows = [];
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -177,6 +183,19 @@ afterEach(async () => {
 });
 
 describe("esteira compartilhada de ASOs", () => {
+  it("encontra o card por cidade, tipo de exame e competência sem depender de acentos", async () => {
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      isDirectory(url) ? directory() : json(list([{ ...makeCard(), city: "São Luís" }]))
+    );
+    await render();
+    const search = host.querySelector<HTMLInputElement>('input[placeholder*="cidade"]')!;
+    for (const term of ["  sao    luis  ", "periodico", "2026-11"]) {
+      await act(async () => inputValue(search, term));
+      expect(button("Pessoa de teste 1")).toBeTruthy();
+    }
+    await act(async () => inputValue(search, "2026-10"));
+    expect(button("Pessoa de teste 1")).toBeUndefined();
+  });
   it("carrega clientes antes dos cards e consulta a carteira grande somente após seleção", async () => {
     const companies = Array.from({ length: 31 }, (_, i) => ({
       id: `company-${i}`,
@@ -202,6 +221,35 @@ describe("esteira compartilhada de ASOs", () => {
       "/api/aso-flow?companyId=company-30"
     );
     expect(host.textContent).toContain("Pessoa de teste 1");
+  });
+  it("limpa cards e busca do cliente anterior mesmo se a nova consulta falhar", async () => {
+    const pending = deferred<Response>();
+    const companies = [
+      { id: "company-test", name: "Empresa de teste", active: true },
+      { id: "company-other", name: "Outro cliente", active: true },
+    ];
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      isDirectory(url)
+        ? json({ companies, requiresSelection: false })
+        : String(url).includes("company-other")
+          ? pending.promise
+          : json(list([makeCard()]))
+    );
+    await render();
+    const select = host.querySelector<HTMLSelectElement>('[aria-label="Cliente da esteira"]')!;
+    const search = host.querySelector<HTMLInputElement>('input[placeholder*="cidade"]')!;
+    await act(async () => inputValue(search, "Pessoa de teste"));
+    expect(button("Pessoa de teste 1")).toBeTruthy();
+    await act(async () => {
+      select.value = "company-other";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(button("Pessoa de teste 1")).toBeUndefined();
+    expect(search.value).toBe("");
+    await act(async () => pending.resolve(json({ error: "Serviço indisponível" }, 503)));
+    expect(host.textContent).toContain("Serviço indisponível");
+    expect(host.textContent).not.toContain("Pessoa de teste");
+    expect(select.disabled).toBe(false);
   });
   it("mantém o cliente do link na consulta e oferece saída explícita para toda a carteira", async () => {
     await act(async () => root.render(<AsoFlowBoard initialCompany="company-test" />));
@@ -694,6 +742,57 @@ describe("esteira compartilhada de ASOs", () => {
     expect(payloads().map((payload) => payload.companyId)).toEqual(Array(4).fill("company-test"));
     expect(document.body.textContent).toContain("201 cards criados");
   });
+  it("separa pendências de unidades divergentes entre lotes antes de criar qualquer card", async () => {
+    fileRows.rows = Array.from({ length: 201 }, (_, index) => ({
+      companyCnpj: "00000000000000",
+      employeeCpf: "00000000000",
+      employeeName: `Pessoa ${index % 200}`,
+      city: "Curitiba",
+      state: "PR",
+      unit: index === 200 ? "Filial" : "Matriz",
+      examType: "periodico",
+      cycle: "2026-11",
+      sourceRow: index + 2,
+    }));
+    const imported: AsoFlowRow[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (isDirectory(url)) return directory();
+      if (init?.method !== "POST") return json(list([]));
+      const body = JSON.parse(String(init.body));
+      if (body.action === "preview")
+        return json({
+          preview: {
+            rows: body.rows.map((row: AsoFlowRow) => ({
+              row,
+              index: row.sourceRow,
+              state: "ready",
+              errors: [],
+              id: makeCard(row.sourceRow).id,
+              companyId: "company-test",
+              employeeId: row.employeeName,
+            })),
+          },
+        });
+      imported.push(...body.rows);
+      return json({ created: body.rows.length, unchanged: 0, cards: [] });
+    });
+    await render();
+    const input = host.querySelector<HTMLInputElement>(
+      '[aria-label="Planilha de solicitações ASO"]'
+    )!;
+    Object.defineProperty(input, "files", { value: [new File([""], "teste.csv")] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(imported).toHaveLength(0);
+    expect(document.body.textContent).toContain("2 pendentes");
+    await click("Ver só pendências");
+    expect(
+      [...document.querySelectorAll("tbody tr")].map((tr) => tr.firstElementChild?.textContent)
+    ).toEqual(["2", "202"]);
+    await click("Mostrar todas as linhas");
+    await click("Criar 199 cards prontos");
+    expect(imported).toHaveLength(199);
+    expect(imported.some((row) => row.employeeName === "Pessoa 0")).toBe(false);
+  });
   it("apaga dados da esteira e prévia quando a autorização é revogada", async () => {
     await render();
     expect(host.textContent).toContain("Pessoa de teste 1");
@@ -702,6 +801,34 @@ describe("esteira compartilhada de ASOs", () => {
     expect(host.textContent).toContain("Acesso revogado");
     expect(host.textContent).not.toContain("Pessoa de teste 1");
   });
+  it("descarta os dados anteriores quando a carteira da mesma conta diminui", async () => {
+    session.servedCompanies = ["company-test", "outra"];
+    await render();
+    expect(host.textContent).toContain("Pessoa de teste 1");
+    const pending = deferred<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+    session.servedCompanies = ["outra"];
+    await render();
+    expect(host.textContent).not.toContain("Pessoa de teste 1");
+    expect(host.textContent).not.toContain("Empresa de teste");
+    await act(async () => pending.resolve(json({ companies: [], requiresSelection: true })));
+    expect(host.textContent).not.toContain("Pessoa de teste 1");
+    expect(host.textContent).toContain("Selecione um cliente");
+  });
+
+  it("oculta a esteira durante a revalidação e em caso de erro de acesso", async () => {
+    await render();
+    expect(host.textContent).toContain("Pessoa de teste 1");
+    session.isUserLoading = true;
+    await render();
+    expect(host.textContent).not.toContain("Pessoa de teste 1");
+    session.isUserLoading = false;
+    session.userError = new Error("negado");
+    await render();
+    expect(host.textContent).not.toContain("Pessoa de teste 1");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("validar o acesso");
+  });
+
   it("não mostra uma resposta tardia da conta anterior", async () => {
     let resolveFirst!: (response: Response) => void;
     vi.mocked(fetch).mockReturnValueOnce(

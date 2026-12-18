@@ -30,18 +30,32 @@ function usePgrQuery<T>(
     loading: boolean;
     error: string;
   } | null>(null);
+  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
   React.useEffect(() => {
     if (!target.user || !target.url || !target.enabled || !target.profileReady) return;
     const { user, url, field } = target;
     let stopped = false;
     let sequence = 0;
     let controller: AbortController | null = null;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     async function load() {
       const request = ++sequence;
+      clearTimeout(deadline);
       controller?.abort();
       const currentController = new AbortController();
       controller = currentController;
-      const current = () => !stopped && request === sequence;
+      const current = () => !stopped && request === sequence && !currentController.signal.aborted;
+      // Bound the entire read, including authentication and JSON decoding, before the next poll.
+      deadline = setTimeout(() => {
+        if (!current()) return;
+        currentController.abort();
+        setState({
+          target,
+          data: [],
+          loading: false,
+          error: "A consulta demorou mais de 25 segundos. Confira a conexão e tente novamente.",
+        });
+      }, 25000);
       setState((previous) => ({
         target,
         data: previous?.target === target ? previous.data : [],
@@ -56,11 +70,15 @@ function usePgrQuery<T>(
           cache: "no-store",
           signal: currentController.signal,
         });
+        if (!current()) return;
+        if (response.status === 401 || response.status === 403) {
+          throw new Error("Acesso negado");
+        }
         const body = await response.json();
         if (!response.ok)
           throw new Error(typeof body?.error === "string" ? body.error : "Consulta indisponível.");
         if (!body || !Array.isArray(body[field]))
-          throw new Error("Resposta inválida ao consultar o PGR.");
+          throw new Error("O servidor não retornou uma lista válida.");
         if (current())
           setState({
             target,
@@ -76,8 +94,14 @@ function usePgrQuery<T>(
             target,
             data: [],
             loading: false,
-            error: error instanceof Error ? error.message : "Consulta indisponível.",
+            error:
+              error instanceof Error &&
+              !(error instanceof SyntaxError || error instanceof TypeError)
+                ? error.message
+                : "Consulta indisponível. Confira a conexão e tente novamente.",
           });
+      } finally {
+        if (request === sequence) clearTimeout(deadline);
       }
     }
     void load();
@@ -88,6 +112,7 @@ function usePgrQuery<T>(
     }
     return () => {
       stopped = true;
+      clearTimeout(deadline);
       controller?.abort();
       if (timer !== undefined) clearInterval(timer);
       if (target.refresh) {
@@ -95,12 +120,12 @@ function usePgrQuery<T>(
         window.removeEventListener("focus", load);
       }
     };
-  }, [target]);
+  }, [target, attempt]);
   // Passive-effect resets expose one render of the previous scope. Derive the
   // visible state from the exact session, endpoint and enabled state instead.
-  if (!ready) return { data: [] as T[], loading: false, error: "" };
-  if (state?.target !== target) return { data: [] as T[], loading: true, error: "" };
-  return { data: state.data, loading: state.loading, error: state.error };
+  if (!ready) return { data: [] as T[], loading: false, error: "", retry };
+  if (state?.target !== target) return { data: [] as T[], loading: true, error: "", retry };
+  return { data: state.data, loading: state.loading, error: state.error, retry };
 }
 
 export function usePgrCompanies(enabled: boolean) {

@@ -87,3 +87,34 @@ it("never fabricates coordinates from a place name", async () => {
   expect(host.querySelector("iframe")).toBeNull();
   expect(host.querySelector('a[target="_blank"]')?.getAttribute("href")).toContain("Juruti%2FPA");
 });
+it("combines commercial stage and due date filters without losing undated prospects", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-18T01:00:00Z"));
+    const commercial: OpsTask[] = [
+      { ...tasks[0], status: "prospecting" },
+      { ...tasks[1], status: "sent", dueDate: "2026-12-17" },
+      { ...tasks[1], id: "late", status: "sent", dueDate: "2026-12-16", title: "Retorno" },
+    ];
+    await act(async () => root.render(<TaskWorkspace tasks={commercial} boardType="commercial" />));
+    const group = host.querySelector('[aria-label="Filtrar prazo"]')!;
+    const buttons = group.querySelectorAll("button");
+    const board = () => host.querySelector('[data-testid="board"]')?.textContent;
+    await act(async () => buttons[2].click());
+    expect(board()).toBe("Avaliar Juruti");
+    await act(async () => buttons[1].click());
+    expect(board()).toBe("Revisar laudo");
+    await act(async () => buttons[0].click());
+    expect(board()).toBe("Retorno");
+    const stage = host.querySelector<HTMLSelectElement>('[aria-label="Filtrar etapa"]')!;
+    await act(async () => {
+      stage.value = "prospecting";
+      stage.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(board()).toBe("");
+    await click("Limpar filtros");
+    expect(board()).toBe("Avaliar JurutiRevisar laudoRetorno");
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -196,6 +196,40 @@ describe("PGR subscription boundaries", () => {
     expect(last()).toMatchObject({ data: [], loading: false });
     expect(last().error).toBeTruthy();
   });
+  it("bounds a stalled token and ignores credentials arriving after the deadline", async () => {
+    let release!: (value: object) => void;
+    state.headers.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    await render({ company: "one" });
+    await act(async () => vi.advanceTimersByTime(25000));
+    expect(last()).toMatchObject({
+      data: [],
+      loading: false,
+      error: expect.stringContaining("25 segundos"),
+    });
+    await act(async () => release({ Authorization: "Bearer expired" }));
+    expect(requests).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTime(5000));
+    await reply(0, { tasks: [{ id: "current" }] });
+    expect(last().data).toEqual([{ id: "current" }]);
+  });
+  it("aborts a hung read, rejects its late result and lets the next refresh recover", async () => {
+    await render({ company: "one" });
+    await act(async () => vi.advanceTimersByTime(25000));
+    expect(requests[0].init.signal?.aborted).toBe(true);
+    await reply(0, { tasks: [{ id: "stale" }] });
+    expect(last().data).toEqual([]);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await reply(1, { tasks: [{ id: "current" }] });
+    expect(last().data).toEqual([{ id: "current" }]);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => requests[2].resolve(new Response("Forbidden", { status: 403 })));
+    expect(last()).toMatchObject({ data: [], error: "Acesso negado" });
+  });
   it("shows the limit notice and clears previous data after refresh failure", async () => {
     await render({ company: "one" });
     await reply(0, { tasks: [{ id: "row" }], limited: true });

@@ -1,10 +1,67 @@
 import Papa from "papaparse";
-import type { AsoFlowRow } from "@/lib/aso-flow";
+import {
+  asoFlowText,
+  type AsoFlowPreview,
+  type AsoFlowPreviewRow,
+  type AsoFlowRow,
+} from "@/lib/aso-flow";
 import { assertSafeAsoXlsx } from "@/lib/aso-flow-xlsx";
 
 export const ASO_FLOW_IMPORT_LIMIT = 5000;
 export const ASO_FLOW_BATCH_SIZE = 200;
 export const ASO_FLOW_FILE_LIMIT = 10 * 1024 * 1024;
+
+/** Reconcile all server previews before any write. Never promote a blocked row. */
+export function combineAsoFlowPreview(entries: AsoFlowPreviewRow[]): AsoFlowPreview {
+  const locations = new Map<string, Set<string>>();
+  const newIds = new Set<string>();
+  const slots = entries.map(({ companyId, employeeId, row, id, state }) => {
+    if (state === "ready" && id) newIds.add(id);
+    if (!companyId || !employeeId) return;
+    const slot = JSON.stringify([companyId, employeeId, row.examType, row.cycle]);
+    const units = locations.get(slot) ?? new Set<string>();
+    // The server removes the case ID when it detects a conflict within one batch.
+    units.add(
+      JSON.stringify([asoFlowText(row.unit), asoFlowText(row.city), row.state.toUpperCase()])
+    );
+    locations.set(slot, units);
+    return slot;
+  });
+  const seen = new Set<string>();
+  const rows = entries.map((entry, index): AsoFlowPreviewRow => {
+    const slot = slots[index];
+    if (entry.state === "blocked" || !entry.id) return entry;
+    if (
+      slot &&
+      (locations.get(slot)?.size ?? 0) > 1 &&
+      newIds.has(entry.id) &&
+      !entry.row.distinctReason
+    ) {
+      return {
+        ...entry,
+        state: "blocked",
+        errors: [
+          ...entry.errors,
+          "Locais diferentes para o mesmo vínculo, exame e competência. Confira a unidade, cidade e UF ou justifique o atendimento distinto.",
+        ],
+      };
+    }
+    if (entry.state === "ready" && seen.has(entry.id))
+      return {
+        ...entry,
+        state: "exists",
+        errors: [...entry.errors, "Repetido neste arquivo. Será mantido um único card."],
+      };
+    seen.add(entry.id);
+    return entry;
+  });
+  return {
+    rows,
+    ready: rows.filter((entry) => entry.state === "ready").length,
+    existing: rows.filter((entry) => entry.state === "exists").length,
+    blocked: rows.filter((entry) => entry.state === "blocked").length,
+  };
+}
 
 const normalize = (value: string) =>
   value
@@ -133,6 +190,17 @@ export function parseAsoFlowCsv(text: string): AsoFlowRow[] {
         ? `O CSV excede ${ASO_FLOW_IMPORT_LIMIT} linhas. Divida o arquivo.`
         : "CSV inválido. Confira separadores, aspas e número de colunas."
     );
+  // Papa Parse does not check column counts when parsing an array of arrays.
+  const header = parsed.data.find((row) => row.some((value) => value.trim()));
+  if (header) {
+    const overflow = parsed.data.findIndex((row) =>
+      row.slice(header.length).some((value) => value.trim())
+    );
+    if (overflow >= 0)
+      throw new Error(
+        `Há dados além do cabeçalho na linha ${overflow + 1}. Confira os separadores e coloque entre aspas os campos que os contêm.`
+      );
+  }
   return parseAsoFlowTable(parsed.data);
 }
 
@@ -163,4 +231,4 @@ export async function readAsoFlowFile(file: File): Promise<AsoFlowRow[]> {
 }
 
 export const ASO_FLOW_TEMPLATE =
-  "\uFEFFCNPJ empregador;CPF;Colaborador;Cidade;UF;Unidade;Tipo de exame;Competência;Cargo;Setor\r\n";
+  "\uFEFFCNPJ empregador;CPF;Colaborador;Cidade;UF;Unidade;Tipo de exame;Competência;Cargo;Setor;Justificativa de atendimento distinto\r\n";

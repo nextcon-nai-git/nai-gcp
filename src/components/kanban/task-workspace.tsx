@@ -3,7 +3,7 @@ import * as React from "react";
 import type { OpsTask } from "@/types/schema";
 import { KanbanBoard } from "./kanban-board";
 import { TaskEditDialog } from "./task-edit-dialog";
-import { OPERATIONAL_COLUMNS } from "@/types/kanban";
+import { COMMERCIAL_COLUMNS, OPERATIONAL_COLUMNS } from "@/types/kanban";
 import {
   displayTaskDate,
   taskDate,
@@ -33,12 +33,25 @@ const views = [
   { id: "map", label: "Mapa", icon: MapPin },
   { id: "people", label: "Pessoas", icon: Users },
 ];
-export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
+function searchable(value: string) {
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
+}
+
+export function TaskWorkspace({
+  tasks,
+  boardType = "operational",
+}: {
+  tasks: OpsTask[];
+  boardType?: "commercial" | "operational";
+}) {
+  const commercial = boardType === "commercial";
+  const columns = commercial ? COMMERCIAL_COLUMNS : OPERATIONAL_COLUMNS;
   const [view, setView] = React.useState("board");
   const [search, setSearch] = React.useState("");
   const [person, setPerson] = React.useState("");
   const [priority, setPriority] = React.useState("");
-  const [late, setLate] = React.useState(false);
+  const [stage, setStage] = React.useState("");
+  const [deadline, setDeadline] = React.useState("");
   const [selected, setSelected] = React.useState<OpsTask | null>(null);
   const [place, setPlace] = React.useState<OpsTask | null>(null);
   const [month, setMonth] = React.useState(
@@ -52,17 +65,43 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
   const people = Array.from(
     new Map(tasks.map((t) => [personKey(t), t.responsibleName || "Sem responsável"])).entries()
   );
-  const filtered = tasks.filter(
-    (t) =>
-      (!search ||
-        [t.title, t.companyName, t.location, t.responsibleName]
-          .join(" ")
-          .toLocaleLowerCase("pt-BR")
-          .includes(search.toLocaleLowerCase("pt-BR"))) &&
-      (!person || personKey(t) === person) &&
-      (!priority || t.priority === priority) &&
-      (!late || isOverdue(t, today))
-  );
+  const terms = searchable(search.trim()).split(/\s+/).filter(Boolean);
+  const matches = tasks.filter((t) => {
+    if (stage && t.status !== stage) return false;
+    if (priority && t.priority !== priority) return false;
+    if (person && personKey(t) !== person) return false;
+    if (!terms.length) return true;
+    const values = searchable(
+      [
+        t.title,
+        t.companyName,
+        t.location,
+        t.responsibleName,
+        commercial && !t.restricted ? t.contactEmail : "",
+      ].join(" ")
+    );
+    return terms.every((term) => values.includes(term));
+  });
+  const deadlines = [
+    { id: "late", label: "Vencidos", test: (t: OpsTask) => isOverdue(t, today) },
+    {
+      id: "today",
+      label: "Vencem hoje",
+      test: (t: OpsTask) =>
+        !["done", "archived"].includes(t.status) && taskDate(t.dueDate) === today,
+    },
+    { id: "missing", label: "Sem prazo", test: (t: OpsTask) => !taskDate(t.dueDate) },
+  ];
+  const selectedDeadline = deadlines.find((option) => option.id === deadline);
+  const filtered = selectedDeadline ? matches.filter(selectedDeadline.test) : matches;
+  const dated = new Map<string, OpsTask[]>();
+  if (view === "calendar") {
+    for (const task of filtered) {
+      const day = taskDate(task.dueDate);
+      if (!dated.has(day)) dated.set(day, []);
+      dated.get(day)!.push(task);
+    }
+  }
   const activeTask = selected && tasks.find((t) => taskKey(t) === taskKey(selected));
   const placeTask = place && filtered.find((t) => taskKey(t) === taskKey(place));
   const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
@@ -98,18 +137,35 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
             {label}
           </Button>
         ))}
-        <span className="ml-auto text-sm text-muted-foreground">
+        <span role="status" className="ml-auto text-sm text-muted-foreground">
           {filtered.length} de {tasks.length} cards
         </span>
       </div>
       <div className="flex flex-wrap gap-2">
         <Input
           aria-label="Buscar cards"
-          placeholder="Buscar título, cliente, pessoa ou local…"
+          placeholder={
+            commercial
+              ? "Empresa, e-mail, pessoa ou cidade…"
+              : "Buscar título, cliente, pessoa ou local…"
+          }
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="max-w-sm"
         />
+        <select
+          aria-label="Filtrar etapa"
+          value={stage}
+          onChange={(e) => setStage(e.target.value)}
+          className="max-w-full rounded-md border border-input bg-background p-2 text-sm"
+        >
+          <option value="">Todas as etapas</option>
+          {columns.map(({ id, title }) => (
+            <option key={id} value={id}>
+              {title}
+            </option>
+          ))}
+        </select>
         <select
           aria-label="Filtrar responsável"
           value={person}
@@ -136,21 +192,28 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
             </option>
           ))}
         </select>
-        <Button
-          variant={late ? "default" : "outline"}
-          aria-pressed={late}
-          onClick={() => setLate(!late)}
-        >
-          Vencidos
-        </Button>
-        {(search || person || priority || late) && (
+      </div>
+      <div role="group" aria-label="Filtrar prazo" className="flex flex-wrap gap-2">
+        {deadlines.map(({ id, label, test }) => (
+          <Button
+            key={id}
+            size="sm"
+            variant={deadline === id ? "default" : "outline"}
+            aria-pressed={deadline === id}
+            onClick={() => setDeadline(deadline === id ? "" : id)}
+          >
+            {label} <span className="tabular-nums">{matches.filter(test).length}</span>
+          </Button>
+        ))}
+        {(search || person || priority || stage || deadline) && (
           <Button
             variant="ghost"
             onClick={() => {
               setSearch("");
               setPerson("");
               setPriority("");
-              setLate(false);
+              setStage("");
+              setDeadline("");
             }}
           >
             Limpar filtros
@@ -162,7 +225,7 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
           Nenhum card corresponde aos filtros.
         </p>
       )}
-      {view === "board" && <KanbanBoard tasks={filtered} columns={OPERATIONAL_COLUMNS} />}
+      {view === "board" && <KanbanBoard tasks={filtered} columns={columns} boardType={boardType} />}
       {view === "list" && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -187,9 +250,7 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
                     </button>
                   </td>
                   <td className="p-3">{task.companyName}</td>
-                  <td className="p-3">
-                    {OPERATIONAL_COLUMNS.find((c) => c.id === task.status)?.title}
-                  </td>
+                  <td className="p-3">{columns.find((c) => c.id === task.status)?.title}</td>
                   <td className="p-3">{task.responsibleName || "Sem responsável"}</td>
                   <td className="p-3 whitespace-nowrap">{displayTaskDate(task.dueDate)}</td>
                 </tr>
@@ -222,7 +283,7 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
             </Button>
             <Button
               variant="outline"
-              disabled={!filtered.some((t) => taskDate(t.dueDate))}
+              disabled={dated.size === 0 || (dated.size === 1 && dated.has(""))}
               onClick={() => downloadTaskCalendar(filtered)}
               className="ml-auto gap-2"
             >
@@ -252,17 +313,15 @@ export function TaskWorkspace({ tasks }: { tasks: OpsTask[] }) {
                     className={`min-h-28 rounded-lg border p-2 space-y-1 ${day === today ? "border-blue-500 bg-blue-500/5" : "border-border"}`}
                   >
                     <span className="text-xs font-semibold">{i + 1}</span>
-                    {filtered.filter((t) => taskDate(t.dueDate) === day).map(openTask)}
+                    {dated.get(day)?.map(openTask)}
                   </div>
                 );
               })}
             </div>
           </div>
-          <h3 className="font-semibold">
-            Sem prazo ({filtered.filter((t) => !taskDate(t.dueDate)).length})
-          </h3>
+          <h3 className="font-semibold">Sem prazo ({dated.get("")?.length || 0})</h3>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {filtered.filter((t) => !taskDate(t.dueDate)).map(openTask)}
+            {dated.get("")?.map(openTask)}
           </div>
         </div>
       )}

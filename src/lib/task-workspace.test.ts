@@ -14,6 +14,8 @@ describe("task workspace", () => {
     expect(taskDate(fixture.dueDate)).toBe("2026-10-27");
     expect(taskDate("2026-02-30")).toBe("");
     expect(taskDate("bad")).toBe("");
+    expect(taskDate({ seconds: 1780000000 })).toBe("");
+    expect(taskDate(null)).toBe("");
   });
   it("keeps same-id tasks from different clients distinct", () => {
     expect(taskKey(fixture)).not.toBe(taskKey({ ...fixture, companyId: "b" }));
