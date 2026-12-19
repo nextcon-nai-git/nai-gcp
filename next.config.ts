@@ -13,6 +13,8 @@ const importFiles = [
 ];
 const nextConfig: NextConfig = {
   serverExternalPackages: [
+    // O ExcelJS lê arquivos locais. O unzipper só carrega o cliente S3 ao abrir um objeto remoto.
+    "unzipper",
     "libxml2-wasm",
     "pdfjs-dist",
     "genkit",
