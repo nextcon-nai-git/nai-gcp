@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ASO_FLOW_TEMPLATE, parseAsoFlowCsv, parseAsoFlowTable } from "./aso-flow-import";
+import {
+  ASO_FLOW_TEMPLATE,
+  combineAsoFlowPreview,
+  parseAsoFlowCsv,
+  parseAsoFlowTable,
+} from "./aso-flow-import";
+import type { AsoFlowPreviewRow } from "./aso-flow";
 
 const headers = [
   "CNPJ empregador",
@@ -27,6 +33,11 @@ const row = [
 ];
 
 describe("importação de solicitações de ASO", () => {
+  it("identifica conteúdo excedente no CSV sem descartar o último campo em silêncio", () => {
+    const csv = headers.join(";") + "\r\n" + row.join(";") + ";outro setor\r\n";
+    expect(() => parseAsoFlowCsv(csv)).toThrow("linha 2");
+    expect(parseAsoFlowCsv(csv.replace(";outro setor", ";"))[0].department).toBe("Setor teste");
+  });
   it("preserva documentos como texto, empregador separado de clínica e número original de linha", () => {
     const parsed = parseAsoFlowTable([
       [],
@@ -90,5 +101,59 @@ describe("importação de solicitações de ASO", () => {
     expect(() => parseAsoFlowTable([headers, ...Array.from({ length: 5001 }, () => row)])).toThrow(
       "excede 5000"
     );
+  });
+});
+
+describe("conferência de ASOs entre lotes", () => {
+  const record: AsoFlowPreviewRow = {
+    index: 2,
+    id: "case-a",
+    companyId: "company",
+    employeeId: "person",
+    state: "ready",
+    errors: [],
+    row: parseAsoFlowTable([headers, row])[0],
+  };
+  const other = { ...record, index: 202, id: "case-b", row: { ...record.row, city: "Londrina" } };
+  it("preserva o registro já salvo e exige justificativa somente no atendimento adicional", () => {
+    const original = { ...record, state: "exists" as const };
+    expect(combineAsoFlowPreview([original, other])).toMatchObject({
+      ready: 0,
+      existing: 1,
+      blocked: 1,
+    });
+    const justified = {
+      ...other,
+      row: { ...other.row, distinctReason: "Outro atendimento confirmado" },
+    };
+    expect(combineAsoFlowPreview([original, justified])).toMatchObject({
+      ready: 1,
+      existing: 1,
+      blocked: 0,
+    });
+  });
+  it("preserva linhas bloqueadas pelo servidor mesmo quando ele omite o ID do card", () => {
+    const blocked = {
+      ...other,
+      state: "blocked" as const,
+      errors: ["Conferir unidade"],
+      id: undefined,
+    };
+    const result = combineAsoFlowPreview([blocked, record]);
+    expect(result).toMatchObject({ ready: 0, existing: 0, blocked: 2 });
+    expect(result.rows[0]).toEqual(blocked);
+    expect(record.state).toBe("ready");
+  });
+  it("mantém apenas um card por repetição exata sem misturar competências, clientes, exames e pessoas", () => {
+    const result = combineAsoFlowPreview([
+      record,
+      { ...record, index: 202, row: { ...record.row, city: "  CURITIBA  " } },
+      { ...other, companyId: "another-company" },
+      { ...other, id: "case-c", employeeId: "another-person" },
+      { ...other, id: "case-d", row: { ...other.row, cycle: "2026-12" } },
+      { ...other, id: "case-e", row: { ...other.row, examType: "demissional" } },
+    ]);
+    expect(result).toMatchObject({ ready: 5, existing: 1, blocked: 0 });
+    expect(result.rows[1].errors.join(" ")).toContain("Repetido");
   });
 });

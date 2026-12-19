@@ -54,13 +54,19 @@ import { AVP_PERIODIC_PROGRESS, type PeriodicProgress } from "@/lib/avp-periodic
 import {
   ASO_FLOW_STATUSES,
   asoFlowMapStatus,
+  asoFlowText,
   type AsoFlowCard,
   type AsoFlowClinic,
   type AsoFlowPreview,
   type AsoFlowPreviewRow,
   type AsoFlowStatus,
 } from "@/lib/aso-flow";
-import { ASO_FLOW_BATCH_SIZE, ASO_FLOW_TEMPLATE, readAsoFlowFile } from "@/lib/aso-flow-import";
+import {
+  ASO_FLOW_BATCH_SIZE,
+  ASO_FLOW_TEMPLATE,
+  combineAsoFlowPreview,
+  readAsoFlowFile,
+} from "@/lib/aso-flow-import";
 import { cn } from "@/lib/utils";
 import { AsoEsocialLink } from "@/components/esocial/aso-esocial-link";
 import { AsoEvidencePilot } from "./aso-evidence-pilot";
@@ -177,10 +183,19 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export default function AsoFlowBoard({ initialCompany = "" }: { initialCompany?: string }) {
-  const { user } = useUser();
+  const { user, role, tenantId, companyId, servedCompanies, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Conferindo acesso à esteira…</p>;
+  if (userError) return <p role="alert">Não foi possível validar o acesso à esteira.</p>;
   return (
     <BoardSession
-      key={`${user?.uid || "signed-out"}:${initialCompany}`}
+      key={JSON.stringify([
+        user?.uid,
+        initialCompany,
+        role,
+        tenantId,
+        companyId,
+        [...new Set(servedCompanies || [])].sort(),
+      ])}
       initialCompany={initialCompany}
     />
   );
@@ -212,6 +227,7 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
   const [preview, setPreview] = useState<AsoFlowPreview | null>(null);
   const [sourceName, setSourceName] = useState("");
   const [previewPage, setPreviewPage] = useState(0);
+  const [onlyBlocked, setOnlyBlocked] = useState(false);
   const [batchProgress, setBatchProgress] = useState("");
   const selected = cards.find((card) => card.id === selectedId) || null;
   useEffect(() => {
@@ -330,11 +346,13 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
   }, []);
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
+    const requests = listVersion;
     busyRef.current = true;
-    setBusy(true);
     void (async () => {
       await Promise.resolve();
-      if (!active.current) return;
+      if (cancelled || !active.current) return;
+      setBusy(true);
       const pending = load(),
         run = listVersion.current;
       try {
@@ -349,6 +367,10 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
         }
       }
     })();
+    return () => {
+      cancelled = true;
+      requests.current++;
+    };
   }, [user, load]);
 
   async function inspectFile(file: File) {
@@ -356,9 +378,9 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
       setPreview(null);
       setSourceName(file.name);
       setPreviewPage(0);
+      setOnlyBlocked(false);
       const rows = await readAsoFlowFile(file);
-      const combined: AsoFlowPreview = { rows: [], ready: 0, existing: 0, blocked: 0 };
-      const ids = new Set<string>();
+      const entries: AsoFlowPreviewRow[] = [];
       for (let offset = 0; offset < rows.length; offset += ASO_FLOW_BATCH_SIZE) {
         if (!active.current) return;
         setBatchProgress(
@@ -376,23 +398,9 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
             }),
           })
         ).json();
-        for (const item of data.preview.rows) {
-          const entry =
-            item.id && item.state === "ready" && ids.has(item.id)
-              ? {
-                  ...item,
-                  state: "exists" as const,
-                  errors: [...item.errors, "Repetido neste arquivo; será mantido um único card."],
-                }
-              : item;
-          if (item.id && item.state !== "blocked") ids.add(item.id);
-          combined.rows.push(entry);
-          if (entry.state === "ready") combined.ready++;
-          else if (entry.state === "exists") combined.existing++;
-          else combined.blocked++;
-        }
+        entries.push(...data.preview.rows);
       }
-      if (active.current) setPreview(combined);
+      if (active.current) setPreview(combineAsoFlowPreview(entries));
     });
   }
 
@@ -547,14 +555,16 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
       }
     });
   }
+  const search = asoFlowText(query);
   const visible = cards.filter(
     (card) =>
       (!company || card.companyId === company) &&
       (!city || periodicCityKey(card.city, card.state) === city) &&
       (progress === "all" || asoFlowMapStatus(card) === progress) &&
-      `${card.employeeName} ${card.companyName} ${card.unit} ${card.city} ${card.clinic?.name || ""}`
-        .toLocaleLowerCase("pt-BR")
-        .includes(query.toLocaleLowerCase("pt-BR"))
+      (!search ||
+        asoFlowText(
+          `${card.employeeName} ${card.companyName} ${card.unit} ${card.city} ${card.clinic?.name || ""} ${examLabels[card.examType]} ${card.cycle}`
+        ).includes(search))
   );
   const companies = directory.map(
     (item) => [item.id, `${item.name}${item.active ? "" : " (inativo)"}`] as const
@@ -574,7 +584,10 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
     setError("");
     setMessage("");
   };
-  const previewRows = preview?.rows.slice(previewPage * 50, (previewPage + 1) * 50) || [];
+  const filteredPreview = onlyBlocked
+    ? preview?.rows.filter((row) => row.state === "blocked")
+    : preview?.rows;
+  const previewRows = filteredPreview?.slice(previewPage * 50, (previewPage + 1) * 50) || [];
 
   return (
     <section className="space-y-5" aria-label="Esteira de ASOs">
@@ -598,7 +611,7 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
           </Button>
           <Button onClick={() => fileInput.current?.click()} disabled={busy || !user}>
             <FileSpreadsheet className="mr-2 size-4" />
-            Importar planilha
+            Importar arquivo
           </Button>
           <input
             ref={fileInput}
@@ -656,7 +669,7 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
           <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
           <Input
             className="pl-9"
-            placeholder="Colaborador, cliente ou clínica"
+            placeholder="Nome, cidade, clínica, exame ou competência"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -667,7 +680,17 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
           value={company}
           disabled={!!initialCompany || busy}
           onChange={(e) => {
+            if (e.target.value === company) return;
             setCompany(e.target.value);
+            setCards([]);
+            setClinics([]);
+            setCapabilities(emptyCapabilities);
+            setSourceName("");
+            setQuery("");
+            setProgress("all");
+            setColumnLimits({});
+            setPreviewPage(0);
+            setOnlyBlocked(false);
             setPreview(null);
             setBusy(true);
             busyRef.current = true;
@@ -889,6 +912,19 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
             <span className="rounded-lg bg-yellow-500/10 px-3 py-2">
               {preview?.blocked || 0} pendentes
             </span>
+            {!!preview?.blocked && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setOnlyBlocked((value) => !value);
+                  setPreviewPage(0);
+                }}
+              >
+                {onlyBlocked ? "Mostrar todas as linhas" : "Ver só pendências"}
+              </Button>
+            )}
           </div>
           {error && (
             <p role="alert" className="text-sm text-destructive">
@@ -957,13 +993,13 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                 <ChevronLeft className="size-4" />
               </Button>
               <span className="text-xs">
-                {previewPage + 1} / {Math.max(1, Math.ceil((preview?.rows.length || 0) / 50))}
+                {previewPage + 1} / {Math.max(1, Math.ceil((filteredPreview?.length || 0) / 50))}
               </span>
               <Button
                 variant="outline"
                 size="sm"
                 aria-label="Próxima página da prévia"
-                disabled={busy || (previewPage + 1) * 50 >= (preview?.rows.length || 0)}
+                disabled={busy || (previewPage + 1) * 50 >= (filteredPreview?.length || 0)}
                 onClick={() => setPreviewPage((p) => p + 1)}
               >
                 <ChevronRight className="size-4" />

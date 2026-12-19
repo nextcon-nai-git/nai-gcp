@@ -1,8 +1,9 @@
 import type { OpsTask } from "@/types/schema";
 
 export const priorityLabels = { low: "Baixa", medium: "Média", high: "Alta", critical: "Crítica" };
-export function taskDate(value?: string): string {
-  const match = value?.match(/^(\d{4}-\d{2}-\d{2})(?:T.*)?$/);
+export function taskDate(value?: unknown): string {
+  if (typeof value !== "string") return "";
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})(?:T.*)?$/);
   if (!match) return "";
   const parsed = new Date(`${match[1]}T12:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === match[1]

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Readable } from "node:stream";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, symlink, writeFile, mkdir, access, cp } from "node:fs/promises";
@@ -383,4 +384,36 @@ test("audit gate permits only reviewed backports and rejects new or nested vulne
   critical.vulnerabilities.zod.severity = "critical";
   critical.vulnerabilities.zod.via[0].severity = "critical";
   assert.throws(() => assessAudit(critical), /Critical/);
+});
+
+test("ExcelJS reads synthetic workbooks with the patched unzipper dependency", async () => {
+  const ExcelJS = require("exceljs");
+  const fromExcel = createRequire(require.resolve("exceljs"));
+  assert.equal(fromExcel("unzipper/package.json").version, "0.12.5");
+  const workbook = new ExcelJS.Workbook();
+  const rows = [
+    ["Unidade", "Exames"],
+    ["Unidade São Paulo", 12],
+    ["Unidade Sul", 0],
+  ];
+  workbook.addWorksheet("Produção").addRows(rows);
+  const bytes = await workbook.xlsx.writeBuffer();
+  const decoded = new ExcelJS.Workbook();
+  await decoded.xlsx.load(bytes);
+  assert.deepEqual(
+    decoded.worksheets[0]
+      .getSheetValues()
+      .slice(1)
+      .map((row) => row.slice(1)),
+    rows
+  );
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([bytes]), {
+    worksheets: "emit",
+    sharedStrings: "cache",
+  });
+  const streamed = [];
+  for await (const sheet of reader) {
+    for await (const row of sheet) streamed.push(row.values.slice(1));
+  }
+  assert.deepEqual(streamed, rows);
 });

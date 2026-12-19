@@ -4,6 +4,7 @@ import { parseClaims } from "@/lib/auth/claims";
 import { useOperationalTaskList } from "@/hooks/use-pgr-workspace";
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Calculator,
   ShoppingCart,
@@ -11,11 +12,9 @@ import {
   Minus,
   FileText,
   Loader2,
-  CheckCircle2,
   Sparkles,
   Briefcase,
   Brain,
-  Zap,
   LayoutGrid,
   TrendingUp,
   Globe,
@@ -40,16 +39,60 @@ import {
 } from "@/components/ui/accordion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NaiQuoteComponent } from "@/components/commercial/nai-quote-component";
-import { KanbanBoard } from "@/components/kanban/kanban-board";
+import { TaskWorkspace } from "@/components/kanban/task-workspace";
 import { ProspectImport } from "@/components/commercial/prospect-import";
-import { COMMERCIAL_COLUMNS } from "@/types/kanban";
 import { OpsTask } from "@/types/schema";
 import { cn } from "@/lib/utils";
 
+type Oportunidade = {
+  numeroContratacao?: string;
+  orgaoEntidade?: { razaoSocial?: string };
+  objetoCompra?: string;
+  dataPublicacaoPncp?: string;
+  valorTotalEstimado?: number;
+  linkSistemaOrigem?: string;
+};
+
+function textoDoEdital(valor: unknown) {
+  return typeof valor === "string" ? valor.trim() : "";
+}
+
+function dataDoEdital(data?: string) {
+  const iso = textoDoEdital(data).match(/^(\d{4})-(\d{2})-(\d{2})(?:T| |$)/);
+  if (!iso) return "Não informada";
+  const dia = iso[1] + "-" + iso[2] + "-" + iso[3];
+  const valor = new Date(dia + "T00:00:00Z");
+  return Number.isFinite(valor.getTime()) && valor.toISOString().startsWith(dia)
+    ? [iso[3], iso[2], iso[1]].join("/")
+    : "Não informada";
+}
+
+function linkDoEdital(link?: string) {
+  if (typeof link !== "string" || !link.trim()) return null;
+  try {
+    const destino = new URL(link);
+    return destino.protocol === "https:" && !destino.username && !destino.password
+      ? destino.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ComercialPortal() {
-  const { user, role, tenantId, companyId } = useUser();
-  return user ? (
-    <ComercialSession key={JSON.stringify([user.uid, role, tenantId, companyId])} />
+  const { user, role, tenantId, companyId, servedCompanies, isUserLoading, userError } = useUser();
+  return user && !isUserLoading && !userError ? (
+    <React.Suspense fallback={<p role="status">Abrindo o Comercial…</p>}>
+      <ComercialSession
+        key={JSON.stringify([
+          user.uid,
+          role,
+          tenantId,
+          companyId,
+          [...new Set(servedCompanies || [])].sort(),
+        ])}
+      />
+    </React.Suspense>
   ) : null;
 }
 
@@ -57,11 +100,20 @@ function ComercialSession() {
   const { user } = useUser();
   const db = useFirestore();
 
-  const [activeTab, setActiveTab] = React.useState("ai");
+  const requestedTab = useSearchParams()?.get("aba");
+  const [chosenTab, selectTab] = React.useState("ai");
+  const activeTab = requestedTab === "funil" ? "cards" : chosenTab === "cards" ? "ai" : chosenTab;
+  function setActiveTab(tab: string) {
+    selectTab(tab);
+    const url = new URL(window.location.href);
+    if (tab === "cards") url.searchParams.set("aba", "funil");
+    else if (url.searchParams.get("aba") === "funil") url.searchParams.delete("aba");
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+  }
   const [selectedServices, setSelectedServices] = React.useState<Record<string, number>>({});
   const [quoteScope, setQuoteScope] = React.useState("");
 
-  const [licitacoes, setLicitacoes] = React.useState<any[]>([]);
+  const [licitacoes, setLicitacoes] = React.useState<Oportunidade[]>([]);
   const [loadingRadar, setLoadingRadar] = React.useState(false);
   const [erroRadar, setErroRadar] = React.useState("");
 
@@ -89,6 +141,7 @@ function ComercialSession() {
     data: commercialTasks,
     error: listError,
     loading: listLoading,
+    retry,
   } = useOperationalTaskList<OpsTask>(scope, true, "commercial");
 
   const loadingTasks = profileLoading || listLoading;
@@ -112,7 +165,8 @@ function ComercialSession() {
       const current = prev[serviceId] || 0;
       const next = Math.max(0, current + delta);
       if (next === 0) {
-        const { [serviceId]: _, ...rest } = prev;
+        const rest = { ...prev };
+        delete rest[serviceId];
         return rest;
       }
       return { ...prev, [serviceId]: next };
@@ -129,19 +183,28 @@ function ComercialSession() {
     setLicitacoes([]);
 
     try {
-      const res = await fetch("/api/licitacoes");
+      const res = await fetch("/api/licitacoes", { signal: AbortSignal.timeout(25000) });
       const json = await res.json();
 
-      if (json.sucesso) {
-        setLicitacoes(json.oportunidades);
-        if (json.oportunidades.length === 0) {
-          setErroRadar("Nenhum edital novo localizado com os termos técnicos de SST hoje.");
+      if (res.ok && json?.sucesso && Array.isArray(json.oportunidades)) {
+        const oportunidades = json.oportunidades.filter(
+          (item: unknown) => item && typeof item === "object" && !Array.isArray(item)
+        );
+        setLicitacoes(oportunidades);
+        if (oportunidades.length === 0 && json.oportunidades.length > 0) {
+          setErroRadar("O portal retornou dados inválidos. Tente novamente.");
+        } else if (oportunidades.length === 0) {
+          setErroRadar("A consulta não encontrou editais de SST.");
         }
       } else {
-        setErroRadar(json.erro || "Falha na resposta do servidor governamental.");
+        setErroRadar(
+          typeof json?.erro === "string"
+            ? json.erro
+            : "Não foi possível consultar os editais. Tente novamente."
+        );
       }
-    } catch (err) {
-      setErroRadar("Falha crítica na conexão com a base de dados do Governo.");
+    } catch {
+      setErroRadar("Não foi possível consultar os editais. Tente novamente.");
     } finally {
       setLoadingRadar(false);
     }
@@ -155,7 +218,7 @@ function ComercialSession() {
             Inteligência Comercial
           </h1>
           <p className="text-muted-foreground font-medium uppercase text-[9px] tracking-widest mt-2 flex items-center gap-2">
-            <Sparkles className="size-3 text-accent" /> Gestão de Oportunidades e Vendas SST 2026.
+            <Sparkles className="size-3 text-accent" /> Gestão de oportunidades e vendas de SST
           </p>
         </div>
         <Badge className="bg-primary text-white font-black uppercase text-[10px] tracking-widest h-10 px-4 border border-white/10 shadow-lg">
@@ -164,24 +227,25 @@ function ComercialSession() {
       </header>
 
       {/* PROPOSTAS ESTRATÉGICAS EM DESTAQUE */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div
+        className={cn(
+          "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5",
+          activeTab === "cards" && "hidden"
+        )}
+      >
         <Link href="/comercial/infobip-sipat" className="group">
           <Card className="rounded-3xl border-2 border-orange-200/80 bg-linear-to-br from-white via-orange-50/20 to-orange-100/30 p-6 shadow-md hover:shadow-xl hover:scale-[1.02] transition-all relative overflow-hidden h-full flex flex-col justify-between">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <Badge className="bg-orange-500 text-white font-black text-[9px] uppercase tracking-wider px-3 h-6">
-                  CLIENTE INFOBIP
+                  PREVENÇÃO
                 </Badge>
-                <span className="text-xs font-black font-headline text-emerald-700">
-                  R$ 3.878,91
-                </span>
               </div>
               <h3 className="font-black text-base text-primary uppercase leading-snug group-hover:text-orange-600 transition-colors">
-                Semana SIPAT 2026 — 3 Palestras & Quick Massage
+                Semana de prevenção de acidentes
               </h3>
               <p className="text-xs text-slate-600 font-medium">
-                Proposta técnica-comercial personalizada para a Infobip (Curitiba/PR) com 11h de
-                ações corporativas.
+                Consulte as atividades e a programação da SIPAT.
               </p>
             </div>
             <div className="pt-4 mt-2 border-t border-orange-100 flex items-center justify-between text-xs font-black text-orange-600 uppercase tracking-wider">
@@ -198,15 +262,12 @@ function ComercialSession() {
                 <Badge className="bg-emerald-600 text-white font-black text-[9px] uppercase tracking-wider px-3 h-6">
                   MIDDLEWARE NAI
                 </Badge>
-                <span className="text-xs font-black font-headline text-emerald-700">
-                  R$ 175/integrador
-                </span>
               </div>
               <h3 className="font-black text-base text-primary uppercase leading-snug group-hover:text-emerald-700 transition-colors">
-                Integrações ERP: TOTVS, Senior & NAI
+                Integrações com o ERP
               </h3>
               <p className="text-xs text-slate-600 font-medium">
-                Sincronização de vidas, ASO, atestados na folha e NAI-GED com setup grátis.
+                Veja como integrar o cadastro de funcionários e os documentos de SST.
               </p>
             </div>
             <div className="pt-4 mt-2 border-t border-emerald-100 flex items-center justify-between text-xs font-black text-emerald-700 uppercase tracking-wider">
@@ -223,16 +284,12 @@ function ComercialSession() {
                 <Badge className="bg-blue-600 text-white font-black text-[9px] uppercase tracking-wider px-3 h-6">
                   IN COMPANY
                 </Badge>
-                <span className="text-xs font-black font-headline text-emerald-700">
-                  R$ 12.000,00 /mês
-                </span>
               </div>
               <h3 className="font-black text-base text-primary uppercase leading-snug group-hover:text-blue-600 transition-colors">
                 Gestão Multidisciplinar Corporativa
               </h3>
               <p className="text-xs text-slate-600 font-medium">
-                Médico, Fisioterapeuta Ergonomista e Psicólogo do Trabalho alocados na operação do
-                cliente.
+                Consulte as especialidades e a escala de atendimento na empresa.
               </p>
             </div>
             <div className="pt-4 mt-2 border-t border-blue-100 flex items-center justify-between text-xs font-black text-blue-600 uppercase tracking-wider">
@@ -249,16 +306,12 @@ function ComercialSession() {
                 <Badge className="bg-slate-900 text-white font-black text-[9px] uppercase tracking-wider px-3 h-6">
                   OBRAS & ENGENHARIA
                 </Badge>
-                <span className="text-xs font-black font-headline text-emerald-700">
-                  Escala 12x36h
-                </span>
               </div>
               <h3 className="font-black text-base text-primary uppercase leading-snug group-hover:text-slate-900 transition-colors">
-                SESMT & Ambulatório Canteiro de Obras
+                SESMT e ambulatório em obras
               </h3>
               <p className="text-xs text-slate-600 font-medium">
-                Dimensionamento operacional para grandes empreendimentos, NR-18 e gestão de
-                emergências.
+                Planeje a equipe e a estrutura de atendimento do canteiro de obras.
               </p>
             </div>
             <div className="pt-4 mt-2 border-t border-slate-100 flex items-center justify-between text-xs font-black text-slate-700 uppercase tracking-wider">
@@ -400,8 +453,8 @@ function ComercialSession() {
                     </div>
                     <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
                       <p className="text-[10px] leading-relaxed text-slate-300 font-medium italic">
-                        "O escopo selecionado será processado pela NAI para gerar a precificação
-                        final baseada no perfil da unidade."
+                        O NAI usa os serviços selecionados e o perfil da unidade para calcular a
+                        proposta.
                       </p>
                     </div>
                   </div>
@@ -427,15 +480,20 @@ function ComercialSession() {
         </TabsContent>
 
         <TabsContent value="cards" className="mt-8">
-          <div className="min-h-[600px] glass-panel rounded-[3rem] p-8 relative">
+          <div className="min-h-[600px] min-w-0 glass-panel rounded-2xl p-3 md:p-6 relative">
             {isGlobalAdmin && (
               <ProspectImport tasks={commercialTasks} ready={!taskError && !loadingTasks} />
             )}
             {taskError ? (
-              <p role="alert" className="p-6 text-destructive">
+              <div role="alert" className="p-6 text-destructive">
                 Não foi possível carregar os cards. {taskError}
-              </p>
-            ) : loadingTasks ? (
+                {listError && (
+                  <Button type="button" variant="outline" className="ml-3" onClick={retry}>
+                    Tentar novamente
+                  </Button>
+                )}
+              </div>
+            ) : loadingTasks && !commercialTasks.length ? (
               <div className="flex flex-col items-center justify-center gap-6 py-24">
                 <Loader2 className="size-12 animate-spin text-primary opacity-20" />
                 <p className="text-[10px] font-black uppercase tracking-widest text-primary/40">
@@ -447,11 +505,7 @@ function ComercialSession() {
                 {commercialTasks.filter((task) => task.status !== "prospecting").length === 50 && (
                   <p className="mb-3 text-sm">Exibindo as 50 propostas mais recentes.</p>
                 )}
-                <KanbanBoard
-                  tasks={commercialTasks}
-                  columns={COMMERCIAL_COLUMNS}
-                  boardType="commercial"
-                />
+                <TaskWorkspace key={scope} tasks={commercialTasks} boardType="commercial" />
               </>
             )}
           </div>
@@ -493,80 +547,90 @@ function ComercialSession() {
               {erroRadar && (
                 <div className="p-6 bg-red-50 border border-red-100 rounded-3xl flex items-center gap-4 text-red-700 mb-8 shadow-inner">
                   <AlertTriangle className="size-6 shrink-0" />
-                  <p className="text-sm font-bold italic">"{erroRadar}"</p>
+                  <p className="text-sm font-bold italic">{erroRadar}</p>
                 </div>
               )}
 
               {licitacoes.length > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                  {licitacoes.map((item, index) => (
-                    <div
-                      key={index}
-                      className="p-6 bg-white rounded-[2.5rem] border border-slate-100 hover:border-primary/20 transition-all flex flex-col group shadow-xs"
-                    >
-                      <div className="flex justify-between items-start mb-4">
-                        <Badge
-                          variant="outline"
-                          className="bg-slate-50 border-primary/10 text-primary/60 text-[8px] font-black uppercase h-6 px-3"
-                        >
-                          ID: {item.numeroContratacao || "PNCP"}
-                        </Badge>
-                        <Badge className="bg-emerald-100 text-emerald-700 border-none text-[8px] font-black uppercase h-6 px-3">
-                          Edital Ativo
-                        </Badge>
-                      </div>
-
-                      <div className="flex items-center gap-3 mb-4">
-                        <Building2 className="size-4 text-slate-400" />
-                        <h3 className="font-black text-primary uppercase text-[11px] leading-tight line-clamp-2">
-                          {item.orgaoEntidade?.razaoSocial || "Órgão Público"}
-                        </h3>
-                      </div>
-
-                      <p className="text-xs text-slate-500 font-medium italic leading-relaxed line-clamp-3 mb-8 bg-slate-50 p-4 rounded-2xl border-2 border-dashed">
-                        "{item.objetoCompra}"
-                      </p>
-
-                      <div className="mt-auto space-y-4 pt-4 border-t border-dashed">
-                        <div className="grid grid-cols-2 gap-4">
-                          <div className="space-y-1">
-                            <p className="text-[8px] font-black text-slate-400 uppercase flex items-center gap-1">
-                              <Calendar size={10} /> Publicação
-                            </p>
-                            <p className="text-[10px] font-bold text-primary">
-                              {new Date(item.dataPublicacaoPncp).toLocaleDateString("pt-BR")}
-                            </p>
-                          </div>
-                          <div className="space-y-1 text-right">
-                            <p className="text-[8px] font-black text-slate-400 uppercase flex items-center gap-1 justify-end">
-                              <TrendingUp size={10} /> Estimado
-                            </p>
-                            <p className="text-[10px] font-bold text-accent">
-                              {item.valorTotalEstimado
-                                ? item.valorTotalEstimado.toLocaleString("pt-BR", {
-                                    style: "currency",
-                                    currency: "BRL",
-                                  })
-                                : "A consultar"}
-                            </p>
-                          </div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          className="w-full h-11 bg-primary/5 hover:bg-primary hover:text-white rounded-xl font-black uppercase text-[9px] tracking-widest transition-all gap-2"
-                          asChild
-                        >
-                          <a
-                            href={item.linkSistemaOrigem}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                  {licitacoes.map((item, index) => {
+                    const destino = linkDoEdital(item.linkSistemaOrigem);
+                    return (
+                      <div
+                        key={index}
+                        className="p-6 bg-white rounded-[2.5rem] border border-slate-100 hover:border-primary/20 transition-all flex flex-col group shadow-xs"
+                      >
+                        <div className="flex justify-between items-start mb-4">
+                          <Badge
+                            variant="outline"
+                            className="bg-slate-50 border-primary/10 text-primary/60 text-[8px] font-black uppercase h-6 px-3"
                           >
-                            Ver Edital Completo <ExternalLink className="size-3" />
-                          </a>
-                        </Button>
+                            ID:{" "}
+                            {typeof item.numeroContratacao === "number"
+                              ? item.numeroContratacao
+                              : textoDoEdital(item.numeroContratacao) || "PNCP"}
+                          </Badge>
+                          <Badge className="bg-emerald-100 text-emerald-700 border-none text-[8px] font-black uppercase h-6 px-3">
+                            Conferir prazo
+                          </Badge>
+                        </div>
+
+                        <div className="flex items-center gap-3 mb-4">
+                          <Building2 className="size-4 text-slate-400" />
+                          <h3 className="font-black text-primary uppercase text-[11px] leading-tight line-clamp-2">
+                            {textoDoEdital(item.orgaoEntidade?.razaoSocial) || "Órgão Público"}
+                          </h3>
+                        </div>
+
+                        <p className="text-xs text-slate-500 font-medium italic leading-relaxed line-clamp-3 mb-8 bg-slate-50 p-4 rounded-2xl border-2 border-dashed">
+                          {textoDoEdital(item.objetoCompra) || "Objeto não informado"}
+                        </p>
+
+                        <div className="mt-auto space-y-4 pt-4 border-t border-dashed">
+                          <div className="grid grid-cols-2 gap-4">
+                            <div className="space-y-1">
+                              <p className="text-[8px] font-black text-slate-400 uppercase flex items-center gap-1">
+                                <Calendar size={10} /> Publicação
+                              </p>
+                              <p className="text-[10px] font-bold text-primary">
+                                {dataDoEdital(item.dataPublicacaoPncp)}
+                              </p>
+                            </div>
+                            <div className="space-y-1 text-right">
+                              <p className="text-[8px] font-black text-slate-400 uppercase flex items-center gap-1 justify-end">
+                                <TrendingUp size={10} /> Estimado
+                              </p>
+                              <p className="text-[10px] font-bold text-accent">
+                                {typeof item.valorTotalEstimado === "number" &&
+                                Number.isFinite(item.valorTotalEstimado) &&
+                                item.valorTotalEstimado > 0
+                                  ? item.valorTotalEstimado.toLocaleString("pt-BR", {
+                                      style: "currency",
+                                      currency: "BRL",
+                                    })
+                                  : "A consultar"}
+                              </p>
+                            </div>
+                          </div>
+                          {destino ? (
+                            <Button
+                              variant="ghost"
+                              className="w-full h-11 bg-primary/5 hover:bg-primary hover:text-white rounded-xl font-black uppercase text-[9px] tracking-widest transition-all gap-2"
+                              asChild
+                            >
+                              <a href={destino} target="_blank" rel="noopener noreferrer">
+                                Ver Edital Completo <ExternalLink className="size-3" />
+                              </a>
+                            </Button>
+                          ) : (
+                            <p className="text-xs text-slate-600">
+                              Consulte o número do edital no PNCP para confirmar o prazo.
+                            </p>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : !loadingRadar && !erroRadar ? (
                 <div className="flex flex-col items-center justify-center py-24 opacity-20 text-center space-y-6">
