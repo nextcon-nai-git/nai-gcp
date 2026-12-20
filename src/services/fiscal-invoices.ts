@@ -3,7 +3,13 @@ import { z } from "zod/v3";
 import type { AuthContext } from "@/lib/auth/auth-context";
 import { requireFinancialAccess } from "@/lib/auth/financial-access";
 import { AuthError, badRequest } from "@/lib/auth/errors";
-import { InvoiceQuerySchema, type InvoiceQuery, type FiscalPage } from "@/lib/financial/nfse";
+import {
+  InvoiceQuerySchema,
+  type InvoiceQuery,
+  type FiscalPage,
+  type FiscalIssue,
+  fiscalIssueLabel,
+} from "@/lib/financial/nfse";
 import { omieConnectorSession } from "@/services/omie-financial";
 import { omieAmountUnits, omieUnitsToCents } from "@/lib/financial/omie-dre";
 
@@ -14,30 +20,65 @@ interface InvoiceReader {
 }
 const text = z.string().max(200);
 const digits = (v: string) => v.replace(/\D/g, "");
+const documentNumber = z.union([
+  text.trim(),
+  z.number().int().nonnegative().safe().transform(String),
+]);
+const invoiceId = z.number().int().positive().safe();
+const idOnly = z.object({ Cabecalho: z.object({ nCodNF: invoiceId }) });
+// A record may be returned before an NFS-e number exists. Never infer that a
+// document was billed or substitute a service order for the invoice number.
 const row = z.object({
   Cabecalho: z.object({
-    nCodNF: z.number().int().positive().safe(),
-    nNumeroNFSe: text,
-    nValorNFSe: z.number().finite().nonnegative().max(1e12),
+    nCodNF: invoiceId,
+    nNumeroNFSe: documentNumber.nullish().transform((v) => v ?? ""),
+    nValorNFSe: z.union([
+      z.number().finite().nonnegative().max(1e12),
+      z
+        .string()
+        .regex(/^\d{1,13}(?:\.\d{1,4})?$/)
+        .refine((v) => Number(v) <= 1e12),
+    ]),
     cStatusNFSe: z.enum(["C", "F", "N"]),
     cAmbienteNFSe: z.enum(["H", "P"]),
-    cCNPJEmissor: text.refine((v) => /^\d{14}$/.test(digits(v))),
-    cIMEmissor: text.default(""),
-    cCidadeEmissor: text.default(""),
-    cRazaoDestinatario: text,
+    cCNPJEmissor: text.refine((v) => /^[0-9.\/\s-]+$/.test(v) && /^\d{14}$/.test(digits(v))),
+    cIMEmissor: text.nullish(),
+    cCidadeEmissor: text.nullish(),
+    cRazaoDestinatario: text.trim().min(1),
   }),
   Emissao: z.object({ cDataEmissao: z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/) }),
-  OrdemServico: z.object({ nNumeroOS: text.default("") }).optional(),
+  OrdemServico: z.object({ nNumeroOS: documentNumber.nullish() }).nullish(),
 });
 const responseSchema = z.object({
   nPagina: z.number().int().min(1),
   nTotPaginas: z.number().int().nonnegative(),
   nRegistros: z.number().int().min(0).max(20),
   nTotRegistros: z.number().int().nonnegative(),
-  nfseEncontradas: z.array(row).max(20).default([]),
+  nfseEncontradas: z.array(z.unknown()).max(20).default([]),
 });
 const invalid = () =>
-  new AuthError("Não foi possível validar as notas para a empresa e o período consultados.", 503);
+  new AuthError("O Omie retornou paginação ou contagens inconsistentes. Consulte novamente.", 503);
+
+function issueFor(path: (string | number)[]): FiscalIssue["reason"] {
+  switch (path.at(-1)) {
+    case "nCodNF":
+    case "nNumeroNFSe":
+    case "cRazaoDestinatario":
+      return "identity";
+    case "cCNPJEmissor":
+    case "cAmbienteNFSe":
+      return "scope";
+    case "cDataEmissao":
+    case "Emissao":
+      return "date";
+    case "nValorNFSe":
+      return "amount";
+    case "cStatusNFSe":
+      return "status";
+    default:
+      return "format";
+  }
+}
 const omieReader: InvoiceReader = {
   async list(user, query) {
     const session = await omieConnectorSession(user);
@@ -64,29 +105,46 @@ const omieReader: InvoiceReader = {
         : data.nTotPaginas < query.page || data.nRegistros === 0)
     )
       throw invalid();
-    const seen = new Set<number>();
-    const invoices = data.nfseEncontradas.map((item) => {
+    // Reject both occurrences of an ambiguous ID, even if one copy fails
+    // validation elsewhere. A single malformed row must not hide its neighbors.
+    const counts = new Map<number, number>();
+    for (const raw of data.nfseEncontradas) {
+      const code = idOnly.safeParse(raw);
+      if (code.success) {
+        const id = code.data.Cabecalho.nCodNF;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    const omissions: FiscalIssue[] = [];
+    const invoices: FiscalPage["invoices"] = [];
+    data.nfseEncontradas.forEach((raw, index) => {
+      const omit = (reason: FiscalIssue["reason"]) => {
+        omissions.push({ position: index + 1, reason });
+      };
+      const parsedRow = row.safeParse(raw);
+      if (!parsedRow.success) return omit(issueFor(parsedRow.error.issues[0].path));
+      const item = parsedRow.data;
       const h = item.Cabecalho;
+      if (digits(h.cCNPJEmissor) !== digits(session.cnpj) || h.cAmbienteNFSe !== query.environment)
+        return omit("scope");
       const issuedOn = item.Emissao.cDataEmissao.split("/").reverse().join("-");
       const validDate = new Date(issuedOn + "T00:00:00Z");
       if (
-        digits(h.cCNPJEmissor) !== digits(session.cnpj) ||
-        h.cAmbienteNFSe !== query.environment ||
         issuedOn < query.start ||
         issuedOn > query.end ||
         !Number.isFinite(validDate.getTime()) ||
-        validDate.toISOString().slice(0, 10) !== issuedOn ||
-        seen.has(h.nCodNF)
+        validDate.toISOString().slice(0, 10) !== issuedOn
       )
-        throw invalid();
-      seen.add(h.nCodNF);
+        return omit("date");
+      if (counts.get(h.nCodNF) !== 1) return omit("duplicate");
+      if (h.cStatusNFSe === "F" && !h.nNumeroNFSe) return omit("identity");
       let amountCents: number;
       try {
         amountCents = omieUnitsToCents(omieAmountUnits(h.nValorNFSe));
       } catch {
-        throw invalid();
+        return omit("amount");
       }
-      return {
+      invoices.push({
         id: `omie:${h.nCodNF}`,
         number: h.nNumeroNFSe,
         customer: h.cRazaoDestinatario,
@@ -94,11 +152,18 @@ const omieReader: InvoiceReader = {
         amountCents,
         status: ({ C: "cancelled", F: "billed", N: "not_billed" } as const)[h.cStatusNFSe],
         issuerDocument: digits(h.cCNPJEmissor),
-        issuerMunicipalRegistration: h.cIMEmissor,
-        issuerCity: h.cCidadeEmissor,
+        issuerMunicipalRegistration: h.cIMEmissor ?? "",
+        issuerCity: h.cCidadeEmissor ?? "",
         orderNumber: item.OrdemServico?.nNumeroOS || "",
-      };
+      });
     });
+    if (!invoices.length && omissions.length && data.nTotPaginas === 1) {
+      const reasons = [...new Set(omissions.map((issue) => fiscalIssueLabel[issue.reason]))];
+      throw new AuthError(
+        `Nenhum registro pôde ser validado. ${reasons.join(". ")}. Confira no Omie.`,
+        503
+      );
+    }
     return {
       provider: "omie",
       company: session.company,
@@ -108,6 +173,7 @@ const omieReader: InvoiceReader = {
       pages: data.nTotPaginas,
       total: data.nTotRegistros,
       invoices,
+      ...(omissions.length ? { omissions } : {}),
     };
   },
 };

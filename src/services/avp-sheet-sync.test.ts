@@ -531,3 +531,51 @@ describe("edição manual e conflitos com a planilha", () => {
     expect(mock.transaction).not.toHaveBeenCalled();
   });
 });
+
+it("concilia situação, urgência e preços da mesma versão sem revelar campos privados", async () => {
+  const original = seed();
+  const path = `${meta}/versions/version-one/rows/${original.id}`;
+  mock.docs.set(path, {
+    ...original,
+    status: "AGENDADO",
+    urgencia: "URGENTE",
+    valorAso: "",
+    sourceRow: 75,
+    chavePix: "privado",
+    observacoes: "nota privada",
+  });
+  await patchAvpQueue(
+    "version-one:0",
+    [{ id: original.id, fields: { status: "EXAME FEITO", valorAso: "40,00" } }],
+    "operator"
+  );
+  const { review } = await getAvpSnapshot(true);
+  expect(review).toMatchObject({
+    spreadsheet: {
+      scheduled: 1,
+      completed: 0,
+      urgent: 1,
+      quoted: 0,
+      missing: 1,
+      atLeast40: 0,
+      cost: 0,
+    },
+    queue: {
+      scheduled: 0,
+      completed: 1,
+      urgent: 0,
+      quoted: 1,
+      missing: 0,
+      atLeast40: 1,
+      cost: 4000,
+    },
+    lines: { price: [75], status: [75], conflicts: [] },
+  });
+  expect(JSON.stringify(review)).not.toMatch(/privad|Pessoa|colaborador/);
+  expect((await getAvpSnapshot()).review).toBeUndefined();
+  mock.docs.set(path, { ...mock.docs.get(path), valorAso: "35" });
+  const changed = await getAvpSnapshot(true);
+  expect(changed.review?.lines).toMatchObject({ conflicts: [75], price: [], status: [75] });
+  expect(changed.items[0].valorAso).toBe("35");
+  expect(changed.review?.queue.margin).toBe(500);
+});

@@ -27,6 +27,7 @@ const capabilities: EsocialMessagingCapabilities = {
   grant: null,
   canManageCertificates: true,
   canManageGrants: true,
+  transmissionEnabled: true,
   productionEnabled: false,
   productionEligibleTypes: [],
   emailToClientsEnabled: false,
@@ -126,10 +127,27 @@ describe("mensageria eSocial", () => {
     expect(host.textContent).toContain("Envio de e-mail aos clientes desativado");
     expect(posts()).toHaveLength(0);
   });
+  it("informa quando o A1 e o recibo existem, mas o envio está desligado", async () => {
+    config = {
+      ...capabilities,
+      transmissionEnabled: false,
+      productionEligibleTypes: ["S2220"],
+      certificate: { ...certificate, configured: true, localValid: true },
+    };
+    events = [eventFixture("approved")];
+    await render();
+    expect(host.textContent).toContain("Envios desativados na instalação");
+    expect(host.textContent).not.toContain("pendente de homologação");
+    expect(button("Habilitar produção").disabled).toBe(true);
+    await click("Abrir");
+    expect(button("Transmitir evento").disabled).toBe(true);
+    expect(posts()).toHaveLength(0);
+  });
   it("mostra painel vazio e permite preparar sem A1", async () => {
     events = [];
     await render();
     expect(host.textContent).toContain("Nenhum evento preparado");
+    expect(host.textContent).toContain("Produção aguardando certificado A1");
     expect(button("Preparar evento").disabled).toBe(false);
     await click("Preparar evento");
     expect(host.querySelector('form[aria-label="Preparação do evento eSocial"]')).not.toBeNull();

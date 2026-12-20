@@ -19,6 +19,17 @@ import { AvpAsoReceipt } from "./avp-aso-receipt";
 import { z } from "zod/v3";
 import { AvpAsoComparison, type ComparableAso } from "./avp-aso-comparison";
 
+function isConfirmedPayment(r: AvpPayment) {
+  return r.confirmation === "Comprovante" && r.scope === "AVP";
+}
+
+function missingQuantityGroup(r: AvpPayment) {
+  if (r.quantity != null || !isConfirmedPayment(r)) return null;
+  if (isAvpCostAtLeast40(r.unitCents)) return "unit";
+  if (r.unitCents == null && isAvpCostAtLeast40(r.amountCents)) return "total";
+  return null;
+}
+
 type Stored = AvpEvidence & { uploaded?: boolean; linkConfirmation?: { reference: string } };
 export function AvpEvidencePanel({ kind }: { kind: "payment" | "aso" }) {
   const { user } = useUser();
@@ -36,6 +47,7 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
   const [reviewFilter, setReviewFilter] = React.useState("all");
   const [band, setBand] = React.useState("all");
   const [basis, setBasis] = React.useState("unit");
+  const [paymentGroup, setPaymentGroup] = React.useState("all");
   const [above, setAbove] = React.useState(false);
   const [page, setPage] = React.useState(1);
   const active = React.useRef(true);
@@ -118,7 +130,7 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
   }, [refresh, user]);
   React.useEffect(
     () => setPage(1),
-    [kind, search, band, basis, above, attachmentFilter, reviewFilter]
+    [kind, search, band, basis, above, paymentGroup, attachmentFilter, reviewFilter]
   );
   async function readIndex(file?: File) {
     const version = ++indexVersion.current;
@@ -315,6 +327,12 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
         if (reviewFilter !== "all" && r.review !== reviewFilter) return false;
       }
       if (r.kind === "payment") {
+        if (paymentGroup === "confirmed" && !isConfirmedPayment(r)) return false;
+        if (
+          (paymentGroup === "unit" || paymentGroup === "total") &&
+          missingQuantityGroup(r) !== paymentGroup
+        )
+          return false;
         const cents = basis === "unit" ? r.unitCents : r.amountCents;
         if (above && !isAvpCostAtLeast40(cents)) return false;
         if (band !== "all" && avpCostBand(cents) !== band) return false;
@@ -329,7 +347,9 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
           : 0
     );
   const visible = filtered.slice((page - 1) * 50, page * 50);
-  const confirmed = payments.filter((r) => r.confirmation === "Comprovante" && r.scope === "AVP");
+  const confirmed = payments.filter(isConfirmedPayment);
+  const unitUnknownQty = confirmed.filter((r) => missingQuantityGroup(r) === "unit").length;
+  const totalUnknownQty = confirmed.filter((r) => missingQuantityGroup(r) === "total").length;
   function exportCsv() {
     const url = URL.createObjectURL(
       new Blob([avpEvidenceCsv(filtered.filter((r): r is AvpPayment => r.kind === "payment"))], {
@@ -380,12 +400,12 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
                   .reduce((s, r) => s + (r.quantity ?? 0), 0)}
               </strong>
               <p className="text-xs">
-                Somente quantidades confirmadas.{" "}
-                {
-                  confirmed.filter((r) => isAvpCostAtLeast40(r.unitCents) && r.quantity == null)
-                    .length
-                }{" "}
-                pagamentos de R$ 40 ou mais com quantidade desconhecida.
+                Somente quantidades confirmadas. Comprovantes com preço por exame de R$ 40 ou mais e
+                quantidade desconhecida: {unitUnknownQty}.
+              </p>
+              <p className="mt-1 text-xs">
+                Comprovantes de R$ 40 ou mais no total sem preço por exame nem quantidade:{" "}
+                {totalUnknownQty}.
               </p>
             </div>
           </div>
@@ -400,8 +420,9 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
             ))}
           </div>
           <p className="text-xs text-slate-600">
-            R$ 40 é amarelo; R$ 50 e R$ 60 são vermelhos. O total do lote não é tratado como preço
-            de um exame. Registros sem quantidade ou vínculo confirmado exigem conferência.
+            Os indicadores acima consideram todos os comprovantes vinculados à AVP. Os filtros
+            abaixo se aplicam à tabela e à exportação. O total de um lote pode incluir vários
+            exames.
           </p>
         </>
       )}
@@ -440,6 +461,29 @@ function AvpEvidenceSession({ kind }: { kind: "payment" | "aso" }) {
         )}
         {kind === "payment" && (
           <>
+            <select
+              aria-label="Grupo de pagamentos"
+              value={paymentGroup}
+              onChange={(e) => {
+                const group = e.target.value;
+                setPaymentGroup(group);
+                if (group === "unit" || group === "total") {
+                  setBasis(group);
+                  setAbove(false);
+                  setBand("all");
+                }
+              }}
+              className="min-w-0 max-w-full rounded border p-2"
+            >
+              <option value="all">Comprovantes e solicitações</option>
+              <option value="confirmed">Comprovantes AVP ({confirmed.length})</option>
+              <option value="unit">
+                AVP · R$ 40 ou mais por exame, sem quantidade ({unitUnknownQty})
+              </option>
+              <option value="total">
+                AVP · total de R$ 40 ou mais, sem preço unitário nem quantidade ({totalUnknownQty})
+              </option>
+            </select>
             <select
               aria-label="Base do semáforo"
               value={basis}

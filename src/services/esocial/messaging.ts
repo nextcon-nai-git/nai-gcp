@@ -379,6 +379,7 @@ async function capabilities(
     grant: (grantSnapshot?.data() as EsocialGrant) || null,
     canManageCertificates: canManageEsocialConnection(user),
     canManageGrants: canManageEsocialConnection(user),
+    transmissionEnabled: isEsocialTransmissionEnabled(),
     productionEnabled: Boolean(
       isEsocialTransmissionEnabled() &&
       certificate.localValid &&
@@ -1398,6 +1399,7 @@ export async function mutateEsocialMessage(user: AuthContext, input: unknown) {
     const current = await currentEsocialUser(user, data.companyId);
     requireEsocialAdministrator(current);
     const c = await capabilities(current, data.companyId);
+    if (!c.transmissionEnabled) throw new AuthError(ESOCIAL_TRANSMISSION_DISABLED_MESSAGE, 503);
     if (
       !c.certificate.id ||
       !c.certificate.localValid ||

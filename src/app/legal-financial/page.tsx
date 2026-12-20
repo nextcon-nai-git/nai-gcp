@@ -4,53 +4,35 @@ import * as React from "react";
 import {
   Scale,
   Calculator,
-  TrendingDown,
   Landmark,
-  FileText,
   Loader2,
   Gavel,
-  DollarSign,
-  User,
+  FileSpreadsheet,
+  ArrowUpRight,
+  ArrowDownRight,
+  PieChart,
+  Sparkles,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
-import { useCollection, useUser, useMemoFirebase, useFirestore, useDoc } from "@/firebase";
-import { collection, query, orderBy, doc, where } from "firebase/firestore";
+import { useCollection, useMemoFirebase, useFirestore } from "@/firebase";
+import { collection, query, orderBy } from "firebase/firestore";
 import { cn } from "@/lib/utils";
 import { useSgi } from "@/contexts/sgi-context";
 
-import { DreFinancialStatement } from "@/actions/dre-excel-parser";
+import type { DreFinancialStatement } from "@/actions/dre-excel-parser";
 import Link from "next/link";
-import { useToast } from "@/hooks/use-toast";
-import {
-  FileSpreadsheet,
-  ArrowUpRight,
-  ArrowDownRight,
-  PieChart,
-  Sparkles,
-  Upload,
-  Scale as ScaleIcon,
-} from "lucide-react";
+const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
 export default function LegalFinancial() {
-  const { user } = useUser();
   const db = useFirestore();
-  const { toast } = useToast();
   const { activeClientId } = useSgi();
   const [fapValue, setFapValue] = React.useState([0.74]);
   const [payroll, setPayroll] = React.useState(150000);
-  const [dreData, setDreData] = React.useState<DreFinancialStatement | null>(null);
-  const [isProcessingDre, setIsProcessingDre] = React.useState(false);
-
-  const profileRef = useMemoFirebase(() => {
-    if (!db || !user) return null;
-    return doc(db, "users", user.uid);
-  }, [db, user]);
-  const { data: profile } = useDoc(profileRef);
-
+  const [dreData] = React.useState<DreFinancialStatement | null>(null);
   // Busca perícias reais do Firestore protegendo a hierarquia multi-tenant
   const expertisesQuery = useMemoFirebase(() => {
     if (!db || !activeClientId || activeClientId === "unauthorized" || activeClientId === "all") {
@@ -62,17 +44,21 @@ export default function LegalFinancial() {
     );
   }, [db, activeClientId]);
 
-  const { data: expertises, isLoading: loadingExpertises } = useCollection(expertisesQuery);
+  const {
+    data: expertises,
+    isLoading: loadingExpertises,
+    error: expertisesError,
+  } = useCollection(expertisesQuery);
 
   const totalRiskValue = React.useMemo(() => {
-    if (!expertises) return 0;
+    if (expertisesError || loadingExpertises || !expertises?.length) return null;
     return expertises.reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
-  }, [expertises]);
+  }, [expertises, expertisesError, loadingExpertises]);
 
-  const potentialSavings = (payroll * 0.02 * (1 - fapValue[0])).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
+  // Projeção de 12 folhas iguais. Arredondamento apenas na exibição.
+  const monthlyDifference = payroll * 0.02 * (1 - fapValue[0]);
+  const annualDifference = monthlyDifference * 12;
+  const isIncrease = monthlyDifference < 0;
 
   return (
     <div className="space-y-6 animate-in slide-in-from-right-4 duration-500 pb-20">
@@ -102,7 +88,7 @@ export default function LegalFinancial() {
 
           <Badge className="bg-[#090e24] text-[#f59e0b] font-black uppercase text-[10px] tracking-widest px-4 h-10 flex items-center border border-[#f59e0b]/20 shadow-lg">
             Risco em Monitoramento:{" "}
-            {totalRiskValue.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+            {totalRiskValue === null ? "Não apurado" : currency.format(totalRiskValue)}
           </Badge>
         </div>
       </div>
@@ -225,44 +211,74 @@ export default function LegalFinancial() {
               <Calculator className="size-5 text-accent" />
               <CardTitle className="text-lg uppercase font-headline">Calculadora FAP</CardTitle>
             </div>
-            <CardDescription className="text-white/60">
-              Simule reduções tributárias via Gestão NAI.
+            <CardDescription className="text-white/90">
+              Simulação com RAT de 2%, FAP de referência 1,00 e 12 folhas mensais iguais.
             </CardDescription>
           </CardHeader>
           <CardContent className="p-8 space-y-8 text-left">
             <div className="space-y-4">
               <div className="flex justify-between">
-                <label className="text-[10px] font-black uppercase text-slate-400">
+                <label
+                  htmlFor="roi-payroll"
+                  className="text-[10px] font-black uppercase text-slate-600"
+                >
                   Folha Mensal Estimada
                 </label>
-                <span className="text-sm font-bold text-primary">
-                  R$ {payroll.toLocaleString("pt-BR")}
-                </span>
+                <span className="text-sm font-bold text-primary">{currency.format(payroll)}</span>
               </div>
               <Input
+                id="roi-payroll"
                 type="number"
                 min={0}
+                step="0.01"
                 value={payroll}
-                onChange={(e) => setPayroll(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => {
+                  const amount = e.target.valueAsNumber;
+                  setPayroll(Number.isFinite(amount) && amount > 0 ? amount : 0);
+                }}
                 className="h-12 bg-slate-50 border-none rounded-xl font-bold shadow-inner"
               />
             </div>
 
             <div className="space-y-4">
               <div className="flex justify-between">
-                <label className="text-[10px] font-black uppercase text-slate-400">
+                <span id="roi-target" className="text-[10px] font-black uppercase text-slate-600">
                   Fator FAP Alvo
-                </label>
-                <span className="text-sm font-bold text-accent">{fapValue[0].toFixed(2)}</span>
+                </span>
+                <span className="text-sm font-bold text-primary">
+                  {fapValue[0].toFixed(2).replace(".", ",")}
+                </span>
               </div>
-              <Slider value={fapValue} onValueChange={setFapValue} max={2} min={0.5} step={0.01} />
+              <Slider
+                aria-labelledby="roi-target"
+                value={fapValue}
+                onValueChange={setFapValue}
+                max={2}
+                min={0.5}
+                step={0.01}
+              />
             </div>
 
-            <div className="p-6 bg-primary/5 rounded-4xl border-2 border-primary/10 flex flex-col items-center gap-2 shadow-inner">
-              <p className="text-[9px] text-muted-foreground font-black uppercase tracking-widest">
-                Economia Anual Estimada
+            <div
+              aria-live="polite"
+              aria-atomic="true"
+              className="p-6 bg-primary/5 rounded-4xl border-2 border-primary/10 flex flex-col items-center gap-2 shadow-inner text-center"
+            >
+              <p className="text-xs text-muted-foreground font-black uppercase tracking-widest">
+                {isIncrease ? "Aumento anual estimado" : "Economia anual estimada"}
               </p>
-              <h2 className="text-4xl font-headline font-black text-primary">{potentialSavings}</h2>
+              <h2
+                className={cn(
+                  "max-w-full break-words text-2xl sm:text-4xl font-headline font-black",
+                  isIncrease ? "text-amber-800" : "text-primary"
+                )}
+              >
+                {currency.format(Math.abs(annualDifference))}
+              </h2>
+              <p className="text-sm text-slate-700">
+                {isIncrease ? "Aumento mensal" : "Economia mensal"} de{" "}
+                {currency.format(Math.abs(monthlyDifference))}
+              </p>
             </div>
           </CardContent>
         </Card>
@@ -280,7 +296,12 @@ export default function LegalFinancial() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0 flex-1 overflow-y-auto max-h-[600px] scrollbar-thin">
-            {loadingExpertises ? (
+            {expertisesError ? (
+              <p role="alert" className="p-6 text-sm text-destructive">
+                Não foi possível consultar as perícias desta empresa. Verifique o acesso e tente
+                novamente.
+              </p>
+            ) : loadingExpertises ? (
               <div className="flex flex-col items-center py-20 gap-2 opacity-20">
                 <Loader2 className="size-10 animate-spin text-primary" />
                 <p className="text-[10px] font-black uppercase tracking-widest">
@@ -325,7 +346,7 @@ export default function LegalFinancial() {
                           Alegado
                         </p>
                         <p className="text-[10px] font-bold text-primary truncate italic">
-                          "{item.disease}"
+                          “{item.disease}”
                         </p>
                       </div>
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">

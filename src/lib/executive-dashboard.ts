@@ -1,3 +1,4 @@
+import { parseTaskStatus } from "@/types/kanban";
 import type { AvpUnitLink, AvpWorkforce } from "./avp-workforce";
 import type { GrupoAvpAso } from "@/lib/grupo-avp-asos-data";
 import { avpCostSummary } from "@/lib/avp-costs";
@@ -139,18 +140,6 @@ export function summarizeTasks(
   const end = new Date(`${today}T12:00:00Z`);
   end.setUTCDate(end.getUTCDate() + 7);
   const nextWeek = end.toISOString().slice(0, 10);
-  const openStatuses = new Set([
-    "prospecting",
-    "to_review",
-    "sent",
-    "approved",
-    "implementation",
-    "started",
-    "todo",
-    "doing",
-    "review",
-    "efficacy_check",
-  ]);
   const result: TaskSummary = {
     total: 0,
     open: 0,
@@ -163,15 +152,17 @@ export function summarizeTasks(
     truncated,
   };
   for (const { id, data } of records) {
-    if (data.isDeleted === true) continue;
+    if (data.isDeleted === true || data.deletedAt) continue;
     result.total++;
-    const status = String(data.status || "").toLowerCase();
+    const rawStatus = typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+    if (["cancelled", "canceled", "cancelado", "cancelada"].includes(rawStatus)) continue;
+    const status = parseTaskStatus(rawStatus);
     if (status === "done") {
       result.completed++;
       continue;
     }
-    if (["archived", "cancelled", "canceled"].includes(status)) continue;
-    if (!openStatuses.has(status)) {
+    if (status === "archived") continue;
+    if (!status) {
       result.unknownStatus++;
       continue;
     }

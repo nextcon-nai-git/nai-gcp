@@ -96,6 +96,7 @@ export interface EsocialMessagingCapabilities {
   grant: EsocialGrant | null;
   canManageCertificates: boolean;
   canManageGrants: boolean;
+  transmissionEnabled: boolean;
   productionEnabled: boolean;
   productionEligibleTypes: EsocialEventType[];
   emailToClientsEnabled: false;

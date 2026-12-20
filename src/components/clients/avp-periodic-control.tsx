@@ -6,7 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
 import { formatBrlCents, isAvpCostAtLeast40 } from "@/lib/avp-costs";
-import type { AvpPeriodicControl, AvpObservedPrice } from "@/lib/avp-periodic-control";
+import type {
+  AvpPeriodicControl,
+  AvpObservedPrice,
+  PeriodicPerson,
+} from "@/lib/avp-periodic-control";
 import { ClinicContractDialog } from "./clinic-contract-dialog";
 import { AvpPeriodicWork } from "./avp-periodic-work";
 import { AVP_COST_BANDS, avpCostBand } from "@/lib/avp-evidence";
@@ -40,6 +44,43 @@ function Price({ price }: { price: AvpObservedPrice }) {
 const selectClass =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground";
 const cellClass = "p-3 text-left align-top text-sm";
+
+function campaignReview(p: PeriodicPerson) {
+  const current = p.progress ?? periodicProgress(p.status, p.asoReceivedAt);
+  const source =
+    p.sourceProgress ??
+    (p.sourceStatus != null ? periodicProgress(p.sourceStatus, p.asoReceivedAt) : current);
+  const missingDate = source === "received" && !p.asoReceivedAt?.trim();
+  const conflict = Boolean(p.progressConflict || p.sourceAppointmentConflict);
+  return {
+    current,
+    source,
+    missingDate,
+    conflict,
+    review: current !== source || conflict || missingDate || current === "unknown",
+  };
+}
+
+function campaignTotals(people: PeriodicPerson[]) {
+  const keys = [...Object.keys(AVP_PERIODIC_PROGRESS), "unknown"];
+  const map = new Map(keys.map((k) => [k, { source: 0, current: 0 }]));
+  let changed = 0,
+    review = 0,
+    conflicts = 0,
+    missingDates = 0;
+  for (const person of people) {
+    const item = campaignReview(person);
+    const from = map.get(item.source);
+    const to = map.get(item.current);
+    if (from) from.source++;
+    if (to) to.current++;
+    if (item.source !== item.current) changed++;
+    if (item.review) review++;
+    if (item.conflict) conflicts++;
+    if (item.missingDate) missingDates++;
+  }
+  return { map, changed, review, conflicts, missingDates };
+}
 
 export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => void } = {}) {
   const { user } = useUser();
@@ -146,12 +187,16 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
       (priceFilter !== "above40" || c.prices.some((p) => isAvpCostAtLeast40(p.cents))) &&
       (priceFilter !== "missing" || !c.prices.some((p) => p.clinical && p.cents !== null))
   );
+  const campaign = useMemo(() => campaignTotals(data?.people ?? []), [data]);
   const people = (data?.people || []).filter(
     (p) =>
       (!city || p.cityKey === city) &&
       matches(`${p.name} ${p.city} ${p.unit}`) &&
       (peopleFilter === "all" || p.classification === peopleFilter) &&
-      (progressFilter === "all" || (p.progress || periodicProgress(p.status)) === progressFilter)
+      (progressFilter === "all" ||
+        (progressFilter === "reconcile"
+          ? campaignReview(p).review
+          : (p.progress || periodicProgress(p.status)) === progressFilter))
   );
   const selectedCity = useMemo(() => data?.cities.find((c) => c.key === city), [data, city]);
   const exportCities = () => {
@@ -256,7 +301,8 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
         <>
           <p className="text-xs text-muted-foreground">
             Consulta: {new Date(data.checkedAt).toLocaleString("pt-BR")} · {data.summary.sourceRows}{" "}
-            linhas · {data.summary.duplicates} repetições de CPF e admissão.{" "}
+            linhas · {data.summary.duplicates} repetições · {data.people.length} vínculos
+            consolidados.{" "}
             {data.sync &&
               `Próxima consulta a partir de ${new Date(data.sync.nextCheckAt).toLocaleTimeString("pt-BR")}.`}
           </p>
@@ -274,6 +320,59 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
               </Card>
             ))}
           </div>
+          <details className="rounded-xl border bg-card p-4 text-sm">
+            <summary className="cursor-pointer font-semibold">
+              Comparar campanha e operação · {campaign.review} vínculos para conferir
+            </summary>
+            <p className="my-2 text-xs text-muted-foreground">
+              Campanha inteira, antes dos filtros. Uma pessoa pode ter mais de um vínculo. Os totais
+              agrupam linhas da planilha por vínculo.
+            </p>
+            <table className="w-full max-w-xl text-right">
+              <thead>
+                <tr>
+                  <th className="text-left">Etapa</th>
+                  <th>Planilha</th>
+                  <th>NAI</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...campaign.map].map(([key, counts]) => (
+                  <tr key={key} className="border-t">
+                    <th className="py-1 text-left font-normal">
+                      {key === "unknown"
+                        ? "Status a conferir"
+                        : AVP_PERIODIC_PROGRESS[key as keyof typeof AVP_PERIODIC_PROGRESS].label}
+                    </th>
+                    <td>{counts.source}</td>
+                    <td>{counts.current}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="my-2">
+              Etapa diferente da fonte: {campaign.changed} · Conflitos: {campaign.conflicts} ·
+              Recebidos sem data na fonte: {campaign.missingDates}.
+            </p>
+            <p className="mb-3 text-xs text-muted-foreground">
+              A conferência inclui também os status desconhecidos. Um vínculo pode ter mais de um
+              alerta.
+            </p>
+            <Button
+              variant="outline"
+              disabled={!campaign.review}
+              onClick={() => {
+                setSearch("");
+                setCity("");
+                setPeopleFilter("all");
+                setProgressFilter("reconcile");
+                setView("people");
+                setPage(0);
+              }}
+            >
+              Ver vínculos para conferir
+            </Button>
+          </details>
           <div className="flex flex-wrap gap-2">
             {[
               ["map", "Mapa de periódicos"],
@@ -325,7 +424,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
               <strong>
                 {selectedCity.city}/{selectedCity.uf}:
               </strong>{" "}
-              {selectedCity.total} pessoas únicas · {selectedCity.cancelled} canceladas ·{" "}
+              {selectedCity.total} vínculos · {selectedCity.cancelled} canceladas ·{" "}
               {selectedCity.review} para conferência · {selectedCity.action}.
             </p>
           )}
@@ -343,6 +442,7 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 </option>
               ))}
               <option value="unknown">Status a conferir</option>
+              <option value="reconcile">Diferenças e pendências da campanha</option>
             </select>
           )}
           {view === "map" && (
@@ -656,12 +756,12 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                 value={peopleFilter}
                 onChange={(e) => setPeopleFilter(e.target.value)}
               >
-                <option value="all">Todos os registros únicos</option>
+                <option value="all">Todos os vínculos</option>
                 <option value="review">Validar convocação</option>
                 <option value="listed">Sem ressalva de conferência na fonte</option>
                 <option value="cancelled">Cancelados na fonte</option>
               </select>
-              <p className="text-sm">Pessoas no filtro: {people.length}</p>
+              <p className="text-sm">Vínculos no filtro: {people.length}</p>
               <div className="overflow-auto rounded border">
                 <table className="w-full">
                   <thead className="bg-muted">
@@ -692,6 +792,17 @@ export function AvpPeriodicControlPanel({ onOpenCosts }: { onOpenCosts?: () => v
                           {p.status}
                           {p.progressSource === "workflow" && (
                             <p className="text-xs text-muted-foreground">Fonte: {p.sourceStatus}</p>
+                          )}
+                          {campaignReview(p).review && (
+                            <p className="text-xs font-medium text-amber-900">
+                              {campaignReview(p).missingDate &&
+                                "Recebimento indicado sem data na planilha. "}
+                              {p.sourceAppointmentConflict &&
+                                "Agendamentos divergentes na planilha. "}
+                              {p.sourceRows.length > 0 &&
+                                p.duplicateRows === 0 &&
+                                `Linha da fonte: ${p.sourceRows.join(", ")}`}
+                            </p>
                           )}
                           {p.asoReceivedAt && (
                             <p className="text-xs">

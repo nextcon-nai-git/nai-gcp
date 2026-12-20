@@ -161,3 +161,24 @@ it("acrescenta apenas os totais da campanha ao resumo autorizado e preserva a fi
   });
   expect(m.auth).toHaveBeenCalledTimes(4);
 });
+
+it.each([true, false])(
+  "revalida acesso financeiro antes de expor a comparação da fila · interno %s",
+  async (internal) => {
+    const review = { spreadsheet: { cost: 8000 } };
+    m.sync.mockResolvedValue({ started: false });
+    m.campaign.mockResolvedValue(null);
+    m.snapshot.mockResolvedValue({ revision: "v1", items: [], review });
+    const operator = { uid: "operator", role: "SUPER_ADMIN", tenantId: null, servedCompanies: [] };
+    m.auth
+      .mockResolvedValueOnce(operator)
+      .mockResolvedValueOnce(
+        internal ? operator : { ...operator, role: "CLIENT_ADMIN", tenantId: "GRUPO_AVP" }
+      );
+    const res = await GET(
+      new NextRequest("https://nai.test/api/clients/grupo-avp/queue?campaign=1")
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).review).toEqual(internal ? review : undefined);
+  }
+);

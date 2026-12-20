@@ -16,17 +16,25 @@ export async function GET(req: NextRequest) {
     const includeCampaign = req.nextUrl.searchParams.get("campaign") === "1";
     const [snapshot, campaign] = await Promise.all([
       syncAvpSource(req.nextUrl.searchParams.get("force") === "1", user.uid).then(() =>
-        getAvpSnapshot()
+        getAvpSnapshot(includeCampaign && canAccessAvpEvidence(user))
       ),
       includeCampaign ? readAvpQueueCampaign().catch(() => null) : null,
     ]);
     // The source refresh can outlive suspension or removal from the AVP portfolio.
-    requireAvpAccess(await requireAuth(req));
+    const current = await requireAuth(req);
+    requireAvpAccess(current);
     const campaignCount =
       campaign && snapshot.revision ? countAdditionalCampaignExams(snapshot.items, campaign) : null;
-    return NextResponse.json(includeCampaign ? { ...snapshot, campaignCount } : snapshot, {
-      headers: { "Cache-Control": "private, no-store" },
-    });
+    const review =
+      includeCampaign && canAccessAvpEvidence(current) && current.uid === user.uid
+        ? snapshot.review
+        : undefined;
+    return NextResponse.json(
+      { ...snapshot, review, ...(includeCampaign ? { campaignCount } : {}) },
+      {
+        headers: { "Cache-Control": "private, no-store" },
+      }
+    );
   } catch (error) {
     if (error instanceof AuthError) return handleAuthError(error);
     return NextResponse.json(

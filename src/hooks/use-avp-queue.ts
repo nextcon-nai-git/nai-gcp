@@ -9,6 +9,7 @@ import {
 import { useUser } from "@/firebase";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
 import type { AvpCampaignCount } from "@/lib/avp-queue-exam-counts";
+import type { AvpQueueReview } from "@/lib/avp-queue-review";
 import { avpElapsedDays } from "@/lib/avp-costs";
 
 const stringFields: (keyof GrupoAvpAso)[] = [
@@ -89,6 +90,7 @@ export function useAvpQueue(userId: string | null) {
   const [queue, setQueue] = useState<{
     owner: string | null;
     items: GrupoAvpAso[];
+    review?: AvpQueueReview;
     campaignCount?: AvpCampaignCount | null;
   }>({
     owner: null,
@@ -216,6 +218,7 @@ export function useAvpQueue(userId: string | null) {
             owner: scope,
             items: result.items as GrupoAvpAso[],
             campaignCount: result.campaignCount ?? null,
+            review: result.review,
           };
           current.current = next;
           setQueue(next);
@@ -386,6 +389,7 @@ export function useAvpQueue(userId: string | null) {
   );
   return {
     campaignCount: ready && queue.owner === scope ? (queue.campaignCount ?? null) : null,
+    review: ready && queue.owner === scope ? queue.review : undefined,
     asosList: visibleItems,
     updateAsos,
     syncState,

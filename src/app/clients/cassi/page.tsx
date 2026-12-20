@@ -4,8 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import {
   Building2,
-  Users,
-  MapPin,
   Clock,
   CheckCircle2,
   AlertTriangle,
@@ -33,11 +31,13 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { PcmsoPrices } from "./pcmso-prices";
 import { CASSI_OFFICIAL_CONTRACT, HEALTH_OPERATION_CARDS } from "@/lib/cassi-contract-data";
 
 export default function CassiOperationsHubPage() {
   const { toast } = useToast();
-  const [copiedAccount, setCopiedAccount] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState("cards_operacao");
+  const [copiedCodes, setCopiedCodes] = React.useState(false);
   const copyTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   React.useEffect(() => () => clearTimeout(copyTimer.current), []);
 
@@ -61,23 +61,23 @@ export default function CassiOperationsHubPage() {
     doctorUf: "",
   });
 
-  const handleCopyBank = async () => {
-    setCopiedAccount(false);
+  const handleCopyCodes = async () => {
+    setCopiedCodes(false);
     clearTimeout(copyTimer.current);
     try {
       await navigator.clipboard.writeText(
-        "Banco do Brasil (001) | Agência: 3722 | C/C: 13005630-6 | NXC SAUDE EMPRESARIAL LTDA"
+        "1.01.01.012 • Consulta em consultório\n0.096.03.0151 • Avaliação clínica de saúde ocupacional"
       );
-      setCopiedAccount(true);
+      setCopiedCodes(true);
       toast({
-        title: "Dados bancários copiados",
-        description: "Confira os dados no contrato antes de utilizar.",
+        title: "Códigos TISS copiados",
+        description: "Confira o procedimento na tabela de preços.",
       });
-      copyTimer.current = setTimeout(() => setCopiedAccount(false), 2500);
+      copyTimer.current = setTimeout(() => setCopiedCodes(false), 2500);
     } catch {
       toast({
         title: "Não foi possível copiar",
-        description: "Selecione e copie os dados do contrato manualmente.",
+        description: "Selecione e copie os códigos da tabela manualmente.",
         variant: "destructive",
       });
     }
@@ -94,18 +94,7 @@ export default function CassiOperationsHubPage() {
               <Badge className="bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-widest px-3 py-1 shadow-md">
                 CONTRATO OFICIAL CASSI • BANCO DO BRASIL
               </Badge>
-              <Badge
-                variant="outline"
-                className="text-amber-300 border-amber-400/30 text-[10px] font-bold uppercase"
-              >
-                ANS Nº 34665-9 (AUTOGESTÃO)
-              </Badge>
-              <Badge
-                variant="outline"
-                className="text-white/80 border-white/20 text-[10px] font-mono"
-              >
-                CNPJ: 33.719.485/0001-27
-              </Badge>
+
               <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
                 VIGÊNCIA: 01/05/2026 A 30/04/2027
               </Badge>
@@ -122,21 +111,6 @@ export default function CassiOperationsHubPage() {
               prazos, kit ambulatorial e orientações de faturamento TISS. A execução dos
               atendimentos e as devolutivas precisam ser confirmadas nos sistemas responsáveis.
             </p>
-
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 pt-1">
-              <span className="flex items-center gap-1.5">
-                <MapPin size={14} className="text-amber-400" />
-                Sede CASSI: SIG Quadra 4, Lote 575, Brasília - DF
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Users size={14} className="text-amber-400" />
-                Gestora CASSI: Sra. Emilia Figueiredo Bezerra Braga
-              </span>
-              <span className="flex items-center gap-1.5">
-                <ShieldCheck size={14} className="text-emerald-400" />
-                Contratada: NXC SAÚDE (Thiago Coneglian)
-              </span>
-            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0">
@@ -160,15 +134,11 @@ export default function CassiOperationsHubPage() {
 
             <Button
               variant="outline"
-              onClick={handleCopyBank}
+              onClick={handleCopyCodes}
               className="bg-slate-900/60 hover:bg-slate-800 text-amber-300 border-amber-400/30 text-xs font-semibold rounded-2xl flex items-center justify-center gap-2"
             >
-              {copiedAccount ? (
-                <Check size={14} className="text-emerald-400" />
-              ) : (
-                <Copy size={14} />
-              )}
-              Conta BB (Ag 3722 / CC 13005630-6)
+              {copiedCodes ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+              Copiar códigos TISS
             </Button>
           </div>
         </div>
@@ -266,7 +236,7 @@ export default function CassiOperationsHubPage() {
       </div>
 
       {/* TABS PRINCIPAIS DO COCKPIT */}
-      <Tabs defaultValue="cards_operacao" className="space-y-6">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="bg-slate-900/90 border border-slate-800 p-1 rounded-2xl flex flex-wrap gap-1 h-auto">
           <TabsTrigger
             value="cards_operacao"
@@ -325,13 +295,13 @@ export default function CassiOperationsHubPage() {
                 variant="outline"
                 className="border-amber-400/40 text-amber-300 text-xs px-3 py-1"
               >
-                Código 1.01.01.012: Valor a cadastrar
+                Código 1.01.01.012
               </Badge>
               <Badge
                 variant="outline"
                 className="border-blue-400/40 text-blue-300 text-xs px-3 py-1"
               >
-                Código 0.096.03.0151: Valor a cadastrar
+                Código 0.096.03.0151
               </Badge>
             </div>
           </div>
@@ -383,9 +353,13 @@ export default function CassiOperationsHubPage() {
                     <div className="bg-slate-950/70 p-3.5 rounded-2xl border border-slate-800 space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-slate-400">Valor Contratual:</span>
-                        <span className="font-black text-emerald-400 text-sm">
-                          R$ {card.contractPrice.toFixed(2)}
-                        </span>
+                        <button
+                          type="button"
+                          className="font-bold underline text-emerald-400"
+                          onClick={() => setActiveTab("faturamento_tiss")}
+                        >
+                          Consultar tabela TISS
+                        </button>
                       </div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-slate-400">SLA Contratual:</span>
@@ -565,30 +539,7 @@ export default function CassiOperationsHubPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                {CASSI_OFFICIAL_CONTRACT.pricingTable.map((pt, i) => (
-                  <div
-                    key={i}
-                    className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-bold text-amber-300 text-sm">
-                        Código {pt.code}
-                      </span>
-                      <span className="text-xl font-black text-emerald-400">
-                        {pt.valueFormatted}
-                      </span>
-                    </div>
-                    <span className="text-xs font-bold text-white block">{pt.description}</span>
-                    <div className="text-[11px] text-slate-400">
-                      <strong>Aplica-se a:</strong>
-                      <ul className="list-disc list-inside mt-1 space-y-0.5 text-slate-300">
-                        {pt.appliedTo.map((app, j) => (
-                          <li key={j}>{app}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                ))}
+                <PcmsoPrices />
               </CardContent>
             </Card>
 
@@ -637,11 +588,9 @@ export default function CassiOperationsHubPage() {
                   <strong className="text-amber-300 block font-bold">
                     Conta Bancária para Recebimento:
                   </strong>
-                  <p className="font-mono text-emerald-400">
-                    Banco do Brasil (001) | Agência: 3722 | C/C: 13005630-6
-                  </p>
-                  <p className="text-slate-400 text-[11px]">
-                    Titular: NXC SAUDE EMPRESARIAL LTDA (CNPJ 44.337.647/0001-89)
+                  <p>
+                    Confira a conta e o titular diretamente no contrato assinado antes de qualquer
+                    operação.
                   </p>
                 </div>
               </CardContent>
@@ -852,17 +801,12 @@ export default function CassiOperationsHubPage() {
                   <p className="font-bold text-white">
                     CAIXA DE ASSISTÊNCIA DOS FUNCIONÁRIOS DO BANCO DO BRASIL - CASSI
                   </p>
-                  <p>CNPJ: 33.719.485/0001-27 | Registro ANS: 34665-9 (Autogestão)</p>
-                  <p>Endereço: SIG Quadra 4, Lote 575, Brasília - DF, CEP 70.610-910</p>
-                  <p>Dados pessoais disponíveis no cadastro autenticado.</p>
+                  <p>Consulte o contrato assinado para confirmar os dados cadastrais.</p>
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
                   <strong className="text-emerald-400 block font-bold">CONTRATADA:</strong>
-                  <p className="font-bold text-white">NXC SAUDE EMPRESARIAL LTDA</p>
-                  <p>CNPJ: 44.337.647/0001-89</p>
-                  <p>Endereço: Rua General Mario Tourinho, 1733, Curitiba - PR, CEP 80740-000</p>
-                  <p>Dados pessoais disponíveis no cadastro autenticado.</p>
+                  <p>Confira os dados cadastrais da contratada no contrato assinado.</p>
                   <p>Foro Eleito: Cidade de Curitiba / PR (Cláusula Sétima)</p>
                 </div>
 
@@ -870,8 +814,7 @@ export default function CassiOperationsHubPage() {
                   <strong className="text-slate-400 block font-bold">
                     Testemunhas Contratuais:
                   </strong>
-                  <p>Dados pessoais disponíveis no cadastro autenticado.</p>
-                  <p>Dados pessoais disponíveis no cadastro autenticado.</p>
+                  <p>Confira as assinaturas na via original do contrato.</p>
                 </div>
               </CardContent>
             </Card>
@@ -891,8 +834,7 @@ export default function CassiOperationsHubPage() {
                   <strong className="text-amber-300 block font-bold">
                     Encarregado de Dados CASSI:
                   </strong>
-                  <p>E-mail: tratamentodedados@cassi.com.br</p>
-                  <p>Política: cassi.com.br/images/2020/Politica_de_Privacidade.pdf</p>
+                  <p>Consulte os canais de privacidade oficiais da CASSI.</p>
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">

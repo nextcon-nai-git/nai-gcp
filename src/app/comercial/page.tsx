@@ -115,6 +115,7 @@ function ComercialSession() {
 
   const [licitacoes, setLicitacoes] = React.useState<Oportunidade[]>([]);
   const [loadingRadar, setLoadingRadar] = React.useState(false);
+  const [resumoRadar, setResumoRadar] = React.useState("");
   const [erroRadar, setErroRadar] = React.useState("");
 
   const profileRef = useMemoFirebase(() => {
@@ -180,6 +181,7 @@ function ComercialSession() {
   const buscarLicitacoes = async () => {
     setLoadingRadar(true);
     setErroRadar("");
+    setResumoRadar("");
     setLicitacoes([]);
 
     try {
@@ -191,10 +193,17 @@ function ComercialSession() {
           (item: unknown) => item && typeof item === "object" && !Array.isArray(item)
         );
         setLicitacoes(oportunidades);
+        if (Number.isSafeInteger(json.consultados)) {
+          const cobertura = json.parcial ? "Consulta parcial" : "Consulta concluída";
+          const aviso = json.indisponivel ? " Algumas páginas do PNCP ficaram indisponíveis." : "";
+          setResumoRadar(
+            `${cobertura}. Registros consultados no PNCP (${json.consultados}). Editais de SST exibidos (${oportunidades.length}).${aviso}`
+          );
+        }
         if (oportunidades.length === 0 && json.oportunidades.length > 0) {
           setErroRadar("O portal retornou dados inválidos. Tente novamente.");
         } else if (oportunidades.length === 0) {
-          setErroRadar("A consulta não encontrou editais de SST.");
+          setErroRadar("A consulta não encontrou editais de SST nas páginas verificadas.");
         }
       } else {
         setErroRadar(
@@ -527,7 +536,8 @@ function ComercialSession() {
                   </CardTitle>
                 </div>
                 <CardDescription className="text-sm font-medium text-slate-400">
-                  Monitoramento PNCP de oportunidades governamentais.
+                  Pregões eletrônicos, dispensas e credenciamentos do PNCP. Até três páginas por
+                  modalidade e 15 resultados por consulta.
                 </CardDescription>
               </div>
               <Button
@@ -544,6 +554,11 @@ function ComercialSession() {
               </Button>
             </CardHeader>
             <CardContent className="p-8 md:p-10 min-h-[400px]">
+              {resumoRadar && (
+                <p role="status" className="mb-4 text-sm text-slate-700">
+                  {resumoRadar}
+                </p>
+              )}
               {erroRadar && (
                 <div className="p-6 bg-red-50 border border-red-100 rounded-3xl flex items-center gap-4 text-red-700 mb-8 shadow-inner">
                   <AlertTriangle className="size-6 shrink-0" />

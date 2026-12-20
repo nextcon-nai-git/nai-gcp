@@ -801,3 +801,33 @@ describe("addendum consolidation", () => {
     }
   );
 });
+it("corrige o título com o nome anterior e a justificativa sem reenviar a revisão", async () => {
+  await render();
+  await selectRecord();
+  const form = Array.from(host.querySelectorAll("form")).find((f) =>
+    f.textContent?.includes("Salvar identificação")
+  )!;
+  const name = form.elements.namedItem("recordName") as HTMLInputElement;
+  expect(name.value).toBe("Contrato teste");
+  (form.elements.namedItem("renameReason") as HTMLTextAreaElement).value = "Correção conferida";
+  const submit = async () =>
+    act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  const previous = state.fetch.mock.calls.length;
+  await submit();
+  expect(state.fetch.mock.calls.length).toBe(previous);
+  name.value = "Contrato teste · unidade Sul";
+  state.fetch.mockResolvedValueOnce(reply(book));
+  await submit();
+  const sent = JSON.parse(state.fetch.mock.calls.at(-1)![1].body);
+  expect(sent).toMatchObject({
+    action: "rename",
+    previousName: "Contrato teste",
+    recordId: "r1",
+    name: name.value,
+    reason: "Correção conferida",
+    expectedVersion: book.version,
+  });
+  expect(sent).not.toHaveProperty("terms");
+});

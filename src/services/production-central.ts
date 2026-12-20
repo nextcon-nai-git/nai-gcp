@@ -156,7 +156,7 @@ export async function saveProductionCommand(user: AuthContext, payload: unknown)
   const command = parsed.data;
   const write = () => commitCommand(user, command);
   if (
-    ["revise", "replan", "linkFinance", "task", "billing", "card", "active"].includes(
+    ["rename", "revise", "replan", "linkFinance", "task", "billing", "card", "active"].includes(
       command.action
     )
   )
