@@ -24,6 +24,15 @@ vi.mock("@/hooks/use-financial-contracts", () => ({
         companyName: "Empresa sintética",
         title: "Contrato sintético",
         value: 1,
+        statusLabel: "Ativo",
+      },
+      { id: "no-amount", companyName: "Empresa Ágata", title: "", value: null, statusLabel: null },
+      {
+        id: "explicit",
+        companyName: "Empresa Beta",
+        title: "Teste",
+        value: 0,
+        statusLabel: "Inativo",
       },
     ],
     isLoading: false,
@@ -363,4 +372,21 @@ it("cancela a consulta e descarta respostas atrasadas ao trocar de empresa", asy
   expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
   await act(async () => pending.resolve(Response.json(report)));
   expect(view.container.textContent).not.toMatch(/Série sintética|2,22/);
+});
+
+it("diferencia fichas incompletas de contratos com valor zero e permite localizar pendências", async () => {
+  await view.render(<Page />);
+  await selectTab("Contratos");
+  const table = () => view.container.querySelector("tbody")?.textContent;
+  expect(table()).toMatch(/Empresa ÁgataSem títuloA conferirA conferir/);
+  expect(table()).toMatch(/Empresa BetaTesteR\$\s*0,00Inativo/);
+  expect(view.container.textContent).toContain("3 registros · 1 a conferir");
+  const box = view.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => box.click());
+  expect(table()).toContain("Empresa Ágata");
+  expect(table()).not.toContain("Empresa Beta");
+  await view.input('input[type="search"]', "agata");
+  expect(table()).toContain("Empresa Ágata");
+  await view.click("Limpar filtros");
+  expect(table()).toContain("Empresa Beta");
 });

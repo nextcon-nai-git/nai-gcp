@@ -1,7 +1,14 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { useUser } from "@/firebase";
-type Contract = { id: string; companyName: string; title: string; value: number };
+type Contract = {
+  id: string;
+  companyName: string;
+  title: string;
+  value: number | null;
+  statusLabel?: string | null;
+  fixedMonthly?: boolean;
+};
 export function useFinancialContracts(scope: string) {
   const { user } = useUser();
   const key = `${user?.uid || ""}:${scope}`;
