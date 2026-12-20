@@ -925,3 +925,46 @@ describe("approved contractual scheduling through production commands", () => {
     }
   );
 });
+
+describe("correção do título na negociação", () => {
+  const rename = {
+    action: "rename",
+    previousName: "Serviço",
+    name: "Serviço · Unidade Sul",
+    reason: "Conferido com a fonte original",
+  };
+  it("preserva todos os dados aprovados, só acompanha o nome automático do ciclo e registra a alteração", () => {
+    const before = initial();
+    const expected = structuredClone(before.records[0]);
+    expected.name = rename.name;
+    expected.cycles[0].service = rename.name;
+    const after = apply(before, rename);
+    expect(after.records[0]).toEqual(expected);
+    expect(before.records[0].name).toBe("Serviço");
+    expect(after.audit.at(-1)?.reason).toBe(rename.reason);
+    expect(JSON.parse(after.audit.at(-1)!.details)).toMatchObject(rename);
+    expect(after.version).toBe(before.version + 1);
+  });
+  it("preserva rótulo personalizado e rejeita atualizações sem mudança ou com base desatualizada", () => {
+    const b = initial();
+    b.records[0].cycles[0].service = "Prestação local";
+    const result = apply(b, rename);
+    expect(result.records[0].cycles[0].service).toBe("Prestação local");
+    expect(() => apply(result, rename)).toThrow(/nome do registro mudou/);
+    expect(() => apply(b, { ...rename, name: "Serviço" })).toThrow(/igual/);
+    expect(() => apply(b, { ...rename, expectedVersion: 0 })).toThrow(/Outra sessão/);
+  });
+  it("bloqueia negociação encerrada, contrato formalizado e ciclos com valores ou vínculo financeiro", () => {
+    expect(() => apply(signed(), rename)).toThrow(/negociação inicial/);
+    const b = initial();
+    const r = b.records[0];
+    r.active = false;
+    expect(() => apply(b, rename)).toThrow(/Reative/);
+    r.active = true;
+    r.financeContractId = "link";
+    expect(() => apply(b, rename)).toThrow(/negociação inicial/);
+    r.financeContractId = "";
+    r.cycles[0].measuredCents = 100;
+    expect(() => apply(b, rename)).toThrow(/negociação inicial/);
+  });
+});

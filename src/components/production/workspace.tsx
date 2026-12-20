@@ -1251,6 +1251,54 @@ function RecordView({
           central não substituem emissão fiscal nem lançamentos do ERP.
         </p>
       </div>
+      {record.active &&
+        !record.formalizedAt &&
+        !record.financeContractId &&
+        record.cycles.length === 1 && (
+          <details className="rounded border p-4">
+            <summary>Corrigir identificação do registro</summary>
+            <form
+              className="mt-3 space-y-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                const name = value(data, "recordName");
+                const reason = value(data, "renameReason");
+                if (name.length < 3 || reason.length < 3 || name === record.name) {
+                  setError(
+                    "Informe um nome diferente e uma justificativa com pelo menos três caracteres cada."
+                  );
+                  return;
+                }
+                setError("");
+                await mutate({
+                  action: "rename",
+                  recordId: record.id,
+                  previousName: record.name,
+                  name,
+                  reason,
+                });
+              }}
+            >
+              <fieldset className="space-y-3" disabled={disabled}>
+                <p className="text-sm">
+                  Corrija o título antes da formalização. O ciclo inicial acompanha a mudança quando
+                  usa o mesmo nome. Os valores, os documentos e as tarefas são preservados. O
+                  histórico registra os dois nomes e o motivo.
+                </p>
+                <Field
+                  name="recordName"
+                  label="Nome correto do registro"
+                  defaultValue={record.name}
+                  required
+                  maxLength={180}
+                />
+                <TextField name="renameReason" label="Motivo e fonte da correção" required />
+                <Button type="submit">Salvar identificação</Button>
+              </fieldset>
+            </form>
+          </details>
+        )}
       <details className="rounded border p-4">
         <summary>Revisar dados iniciais antes da formalização</summary>
         <p className="my-2 text-sm">

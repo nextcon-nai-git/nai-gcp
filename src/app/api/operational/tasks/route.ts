@@ -5,7 +5,7 @@ import { parseClaims } from "@/lib/auth/claims";
 import { badRequest, forbidden } from "@/lib/auth/errors";
 import { privateFailure, privateHeaders } from "@/lib/http/private-api";
 import { canReadDossierTask, isBritaniaFapAdmin } from "@/lib/auth/britania-fap-access";
-import { COMMERCIAL_COLUMNS, normalizeTaskStatus } from "@/types/kanban";
+import { COMMERCIAL_STATUS_VALUES, parseTaskStatus } from "@/types/kanban";
 import { Timestamp } from "firebase-admin/firestore";
 
 function creationTime(task: Record<string, unknown>) {
@@ -67,13 +67,7 @@ export async function GET(request: NextRequest) {
     const lists = await Promise.all(
       sources.map(async (source) => {
         const ordered = commercial
-          ? source.where("status", "in", [
-              ...COMMERCIAL_COLUMNS.map((column) => column.id),
-              "propostas",
-              "enviado",
-              "aprovado",
-              "implantacao",
-            ])
+          ? source.where("status", "in", COMMERCIAL_STATUS_VALUES)
           : source.orderBy(recent ? "createdAt" : "dueDate", recent ? "desc" : "asc");
         const visible: Record<string, unknown>[] = [];
         // Fetch the next page if private records occupy the first fifty slots.
@@ -96,7 +90,7 @@ export async function GET(request: NextRequest) {
                 continue;
               visible.push({
                 ...data,
-                ...(commercial ? { status: normalizeTaskStatus(data.status) } : {}),
+                status: parseTaskStatus(data.status) ?? data.status,
                 id: d.id,
                 companyId: parts[1],
               });

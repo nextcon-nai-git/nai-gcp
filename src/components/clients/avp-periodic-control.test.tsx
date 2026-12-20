@@ -190,3 +190,52 @@ it("atualiza a consulta a cada hora enquanto aberta e interrompe após sair da c
     vi.useRealTimers();
   }
 });
+
+it("separa vínculo e pessoa e permite conferir mudança da esteira e recebimento sem data", async () => {
+  const data = fixture("Vínculo sem alteração");
+  const first = data.people[0];
+  data.people.push(
+    {
+      ...first,
+      id: "workflow",
+      name: "Atualizado no NAI",
+      sourceRows: [6],
+      status: "Agendado",
+      progress: "scheduled",
+      progressSource: "workflow",
+      sourceStatus: "Não iniciado",
+      sourceProgress: "pending",
+    },
+    {
+      ...first,
+      id: "missing",
+      name: "Recebido sem data",
+      sourceRows: [7],
+      status: "ASO recebido",
+      progress: "received",
+      asoReceivedAt: "",
+    },
+    {
+      ...first,
+      id: "conflict",
+      name: "Caso a conferir",
+      sourceRows: [8],
+      progressConflict: "Identidade a conferir",
+      progress: "unknown",
+    }
+  );
+  data.summary.sourceRows = 4;
+  vi.mocked(fetch).mockResolvedValueOnce(response(data));
+  await render();
+  expect(host.textContent).toContain("4 vínculos consolidados");
+  expect(host.textContent).toContain("3 vínculos para conferir");
+  expect(host.textContent).toContain("Etapa diferente da fonte: 1");
+  expect(host.textContent).toContain("Conflitos: 1");
+  expect(host.textContent).toContain("Recebidos sem data na fonte: 1");
+  await click("Ver vínculos para conferir");
+  expect(host.textContent).toContain("Atualizado no NAI");
+  expect(host.textContent).toContain("Linha da fonte: 7");
+  expect(host.textContent).toContain("Caso a conferir");
+  expect(host.textContent).not.toContain("Vínculo sem alteração");
+  expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+});

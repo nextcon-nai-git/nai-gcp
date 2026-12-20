@@ -52,7 +52,9 @@ it("loads all pages before computing totals and keeps unknown exam quantities se
     (p) => p.textContent === "Exames de R$ 40 ou mais"
   )!.parentElement!;
   expect(metric.querySelector("strong")?.textContent).toBe("2");
-  expect(metric.textContent).toContain("1 pagamentos de R$ 40 ou mais com quantidade desconhecida");
+  expect(metric.textContent).toContain(
+    "preço por exame de R$ 40 ou mais e quantidade desconhecida: 1"
+  );
 });
 it("downloads an ASO with its indexed human-readable filename", async () => {
   const aso = {
@@ -154,4 +156,34 @@ it("compares manually selected ASO evidence across pages without changing record
   expect(dialog.textContent).toContain("SHA-256 idêntico");
   expect(dialog.textContent).toContain("Pendente de anexo");
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
+
+it("separa preço por exame de total sem preço conhecido nos comprovantes AVP", async () => {
+  const rows = [
+    { ...payment, clinic: "Unitário conhecido" },
+    { ...payment, clinic: "Só total", amountCents: 4000, unitCents: null },
+    { ...payment, clinic: "Solicitação", confirmation: "Solicitado" },
+    { ...payment, clinic: "Outro grupo", scope: "Revisar vínculo", unitCents: null },
+    { ...payment, clinic: "Abaixo da faixa", amountCents: 3999, unitCents: null },
+    { ...payment, clinic: "Preço menor", unitCents: 3000 },
+    { ...payment, clinic: "Qtd conhecida", quantity: 2, unitCents: null },
+  ].map((item, i) => ({ ...item, id: String(i).repeat(64) }));
+  mocks.fetch.mockResolvedValueOnce(reply({ records: rows, nextCursor: null }));
+  await act(async () => root.render(<AvpEvidencePanel kind="payment" />));
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="Grupo de pagamentos"]')!;
+  const basis = host.querySelector<HTMLSelectElement>('select[aria-label="Base do semáforo"]')!;
+  expect(host.textContent).toContain("quantidade desconhecida: 1");
+  expect(host.textContent).toContain("sem preço por exame nem quantidade: 1");
+  for (const [key, clinic] of [
+    ["total", "Só total"],
+    ["unit", "Unitário conhecido"],
+  ]) {
+    await act(async () => {
+      group.value = key;
+      group.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(basis.value).toBe(key);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(host.querySelector("tbody")?.textContent).toContain(clinic);
+  }
 });

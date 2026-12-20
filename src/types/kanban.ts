@@ -63,56 +63,91 @@ export const SGI_OPERATIONAL_COLUMNS: { id: Status; title: string; color: string
 
 export const KANBAN_COLUMNS = OPERATIONAL_COLUMNS; // Fonte canônica padrão
 
-/**
- * Normaliza qualquer status legado ou string com acentos para a taxonomia canônica.
- * Previne perda visual ou desaparecimento de cards ao alternar fluxos de trabalho.
- */
-export function normalizeTaskStatus(rawStatus: string | undefined | null): Status {
-  if (!rawStatus) return "todo";
-  const clean = rawStatus.trim().toLowerCase();
+// Firestore filters by exact spelling before the application can normalize a card.
+// Include the historical labels written by older boards as well as their IDs.
+export const COMMERCIAL_STATUS_VALUES = [
+  ...COMMERCIAL_COLUMNS.map(({ id }) => id),
+  ...COMMERCIAL_COLUMNS.map(({ title }) => title),
+  "propostas",
+  "enviado",
+  "aprovado",
+  "implantacao",
+  "implantação",
+  "Implantação",
+  "Implantacao",
+  "IMPLANTAÇÃO",
+  "IMPLANTACAO",
+  "prospeccao",
+  "prospecção",
+  "Propostas",
+  "Enviado",
+  "Aprovado",
+];
+
+/** Unknown values must remain distinguishable from an actual planning task in reports. */
+export function parseTaskStatus(rawStatus: unknown): Status | null {
+  if (typeof rawStatus !== "string") return null;
+  const clean = rawStatus
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\s+/g, " ");
 
   switch (clean) {
+    case "prospeccao":
     case "prospecting":
       return "prospecting";
     case "planejamento":
     case "todo":
     case "a_fazer":
       return "todo";
-    case "execução":
+    case "em execucao":
     case "execucao":
     case "doing":
     case "em_andamento":
       return "doing";
-    case "revisão":
+    case "revisao tecnica":
+    case "revisao / eficacia":
     case "revisao":
     case "review":
     case "efficacy_check":
       return "review";
-    case "concluído":
+    case "protocolado / concluido":
     case "concluido":
     case "done":
     case "finalizado":
     case "protocolado":
       return "done";
+    case "propostas a revisar":
     case "propostas":
     case "to_review":
       return "to_review";
+    case "propostas enviadas":
     case "sent":
     case "enviado":
       return "sent";
+    case "propostas aprovadas":
     case "approved":
     case "aprovado":
       return "approved";
+    case "implantacao projeto":
     case "implementation":
     case "implantacao":
       return "implementation";
     case "archived":
     case "arquivado":
       return "archived";
+    case "triagem / backlog":
     case "started":
     case "iniciado":
       return "started";
     default:
-      return "todo";
+      return null;
   }
+}
+
+/** Legacy board callers expect a default column. */
+export function normalizeTaskStatus(rawStatus: string | undefined | null): Status {
+  return parseTaskStatus(rawStatus) ?? "todo";
 }

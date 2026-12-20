@@ -482,6 +482,19 @@ function CompanyWorkspace({
       </p>
     );
   const capabilities = workspace.capabilities;
+  const readyA1 =
+    capabilities.certificate.configured &&
+    capabilities.certificate.localValid &&
+    capabilities.certificate.vaultConfigured;
+  const productionStatus = !capabilities.transmissionEnabled
+    ? "Envios desativados na instalação"
+    : !readyA1
+      ? "Produção aguardando certificado A1"
+      : capabilities.productionEnabled
+        ? "Produção habilitada para eventos homologados"
+        : capabilities.productionEligibleTypes.length
+          ? "Produção aguardando liberação do administrador"
+          : "Produção pendente de homologação";
   return (
     <div className="space-y-5">
       <GrantSettings
@@ -511,10 +524,7 @@ function CompanyWorkspace({
             {capabilities.monitorConfigured
               ? "Consulta periódica configurada"
               : "Consulta manual disponível"}{" "}
-            · Produção{" "}
-            {capabilities.productionEnabled
-              ? "habilitada para eventos homologados"
-              : "pendente de homologação"}
+            · {productionStatus}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -560,8 +570,9 @@ function CompanyWorkspace({
               variant="outline"
               disabled={
                 busy ||
+                !capabilities.transmissionEnabled ||
                 !capabilities.productionEligibleTypes.length ||
-                !capabilities.certificate.localValid
+                !readyA1
               }
               onClick={() => setProductionOpen(true)}
             >
@@ -570,13 +581,26 @@ function CompanyWorkspace({
           )}
         </div>
       </div>
-      {!capabilities.certificate.configured || !capabilities.certificate.localValid ? (
+      {!readyA1 ? (
         <p
           role="status"
           className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
         >
-          A1 pendente. Você pode preparar e aprovar eventos; a transmissão aguarda um certificado
-          válido.
+          A1 pendente. Você pode preparar e aprovar eventos. Confira o certificado e o armazenamento
+          seguro na seção Certificado A1.
+        </p>
+      ) : null}
+      {!capabilities.transmissionEnabled ? (
+        <p role="status" className="text-sm text-amber-900">
+          O envio exige liberação da operação, inclusive no ambiente restrito. Instalar o A1 não
+          libera transmissões automaticamente.
+        </p>
+      ) : readyA1 &&
+        !capabilities.productionEnabled &&
+        !capabilities.productionEligibleTypes.length ? (
+        <p role="status" className="text-sm text-amber-900">
+          A liberação exige recibo de aceitação em produção restrita para este cliente, tipo de
+          evento e certificado.
         </p>
       ) : null}
       {error && (
@@ -902,6 +926,7 @@ function EventDetails({
   const form = ESOCIAL_EVENT_FORMS[event.eventType];
   const transmissionReady =
     !unconfirmed &&
+    capabilities.transmissionEnabled === true &&
     capabilities.certificate.configured &&
     capabilities.certificate.localValid &&
     capabilities.certificate.vaultConfigured &&

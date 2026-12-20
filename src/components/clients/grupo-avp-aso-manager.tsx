@@ -50,6 +50,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useUser } from "@/firebase";
+import { AvpQueueReviewPanel } from "./avp-queue-review";
 import { useAvpQueue } from "@/hooks/use-avp-queue";
 import { countAvpQueueExams, type AvpCampaignCount } from "@/lib/avp-queue-exam-counts";
 import { buildAvpQueueCsv } from "@/lib/avp-queue-export";
@@ -98,7 +99,7 @@ export function GrupoAvpAsoManager({
   const { toast } = useToast();
   const today = useBrasiliaDate();
   const { user } = useUser();
-  const { asosList, campaignCount, updateAsos, syncState, refresh, source } = useAvpQueue(
+  const { asosList, campaignCount, review, updateAsos, syncState, refresh, source } = useAvpQueue(
     user?.uid ?? null
   );
   const [costFilter, setCostFilter] = React.useState("ALL");
@@ -531,6 +532,7 @@ export function GrupoAvpAsoManager({
           </span>
         )}
       </div>
+      {available && review && <AvpQueueReviewPanel review={review} />}
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <Button
           variant={costFilter === "ABOVE_40" ? "default" : "outline"}

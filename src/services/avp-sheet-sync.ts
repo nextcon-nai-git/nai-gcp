@@ -2,6 +2,7 @@ import "server-only";
 import { auth as googleAuth, sheets as googleSheets } from "googleapis/build/src/apis/sheets";
 import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/lib/firebase-admin";
+import { reviewAvpQueue } from "@/lib/avp-queue-review";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
 import {
   avpSourceRowId,
@@ -206,7 +207,7 @@ export async function syncAvpSource(
   }
 }
 
-export async function getAvpSnapshot() {
+export async function getAvpSnapshot(includeReview = false) {
   const ref = metaRef();
   return adminDb.runTransaction(
     async (tx) => {
@@ -215,6 +216,7 @@ export async function getAvpSnapshot() {
       if (!data.sourceVersion)
         return {
           items: [] as GrupoAvpAso[],
+          review: undefined,
           conflicts: [],
           orphanedOverrides: 0,
           revision: "",
@@ -237,8 +239,10 @@ export async function getAvpSnapshot() {
         .map((doc) => doc.data() as GrupoAvpAso)
         .sort((a, b) => (a.sourceRow || 0) - (b.sourceRow || 0));
       const overrides = new Map(overrideDocs.docs.map((doc) => [doc.id, doc.data() as Override]));
+      const applied = applyAvpOverrides(items, overrides);
       return {
-        ...applyAvpOverrides(items, overrides),
+        ...applied,
+        review: includeReview ? reviewAvpQueue(items, applied.items, applied.conflicts) : undefined,
         refreshInProgress,
         revision: `${data.sourceVersion}:${data.manualRevision || "0"}`,
         source: AVP_SOURCE,

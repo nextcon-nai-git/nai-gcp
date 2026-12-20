@@ -50,7 +50,7 @@ import {
   query,
   orderBy,
   where,
-  updateDoc,
+  runTransaction,
   deleteDoc,
   deleteField,
 } from "firebase/firestore";
@@ -58,10 +58,23 @@ import { useSgi } from "@/contexts/sgi-context";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { cn } from "@/lib/utils";
 import { STORAGE_PATHS } from "@/lib/storage-paths";
-import { OPERATIONAL_COLUMNS, COMMERCIAL_COLUMNS } from "@/types/kanban";
+import { OPERATIONAL_COLUMNS, COMMERCIAL_COLUMNS, parseTaskStatus } from "@/types/kanban";
 import { displayTaskDate, downloadTaskCalendar, taskDate } from "@/lib/task-workspace";
 import { Textarea } from "@/components/ui/textarea";
 import { PgrAgentReview } from "@/components/pgr-agent-review";
+
+// Compare the fields that the user touched against their values at open, not
+// against a newer snapshot rendered while the editor was open.
+function sameField(field: keyof OpsTask, a: unknown, b: unknown) {
+  if (a === b) return true;
+  if (field === "status") return !!parseTaskStatus(a) && parseTaskStatus(a) === parseTaskStatus(b);
+  if (field === "checklist" && Array.isArray(a) && Array.isArray(b)) {
+    const canonical = (items: NonNullable<OpsTask["checklist"]>) =>
+      items.map(({ id, text, checked, mandatory }) => [id, text, checked, mandatory]);
+    return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  }
+  return false;
+}
 
 interface TaskEditDialogProps {
   isOpen: boolean;
@@ -76,6 +89,7 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
   const storage = useStorage();
   const [isSaving, setIsSaving] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
+  const [original] = React.useState(task);
   const [editedTask, setEditedTask] = React.useState<OpsTask>(task);
   const [newChecklistItem, setNewChecklistItem] = React.useState("");
 
@@ -211,7 +225,12 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
     if (!db || !task.companyId || isSaving || isDeleting) return;
     setIsSaving(true);
     try {
-      if (editedTask.companyId !== task.companyId)
+      if (
+        original.companyId !== task.companyId ||
+        original.id !== task.id ||
+        original.sourceType !== task.sourceType ||
+        editedTask.companyId !== task.companyId
+      )
         throw new Error(
           "O vínculo do cliente pertence ao registro de origem e não pode ser trocado neste editor."
         );
@@ -248,9 +267,6 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
         type: editedTask.type,
         status: editedTask.status,
         ...(editedTask.priority ? { priority: editedTask.priority } : {}),
-        companyId: editedTask.companyId,
-        companyName:
-          companies?.find((c) => c.id === editedTask.companyId)?.name || editedTask.companyName,
         responsibleId: editedTask.responsibleId || "",
         responsibleName: responsible?.name || editedTask.responsibleName || "A definir",
         dueDate: editedTask.dueDate || "",
@@ -265,24 +281,72 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
         agentEnabled: editedTask.agentEnabled || false,
       };
 
-      if (task.sourceType === "pgr") {
-        if (!user) throw new Error("Entre novamente para salvar este card.");
-        if (editedTask.companyId !== task.companyId)
-          throw new Error(
-            "O cliente do card é definido pelo documento e não pode ser trocado aqui."
+      type Field = keyof typeof updateData;
+      const pgrFields = new Set<Field>([
+        "title",
+        "status",
+        "priority",
+        "responsibleId",
+        "responsibleName",
+        "dueDate",
+        "checklist",
+        "lastComment",
+      ]);
+      const fields = (Object.keys(updateData) as Field[]).filter((field) => {
+        if (imported && !pgrFields.has(field)) return false;
+        if (field === "responsibleId" || field === "responsibleName")
+          return (
+            editedTask.responsibleId !== original.responsibleId ||
+            editedTask.responsibleName !== original.responsibleName
           );
-        await updatePgrTask(user, task.companyId, task.id, {
-          title: updateData.title,
-          status: updateData.status,
-          priority: updateData.priority,
-          responsibleId: updateData.responsibleId,
-          responsibleName: updateData.responsibleName,
-          dueDate: updateData.dueDate,
-          checklist: updateData.checklist,
-          lastComment: updateData.lastComment,
-        });
+        if (field === "progress")
+          return !sameField("checklist", editedTask.checklist, original.checklist);
+        return !sameField(field, original[field], editedTask[field]);
+      });
+      if (!fields.length) {
+        toast({ title: "Nenhuma alteração para salvar" });
+        onOpenChange(false);
+        return;
+      }
+      const patch = Object.fromEntries(fields.map((field) => [field, updateData[field]]));
+      const checkConflicts = (current: Partial<OpsTask>) => {
+        if (
+          fields.some(
+            (field) =>
+              !sameField(field, current[field], original[field]) &&
+              !sameField(field, current[field], editedTask[field])
+          )
+        ) {
+          throw new Error(
+            "Outra pessoa alterou o mesmo campo. Copie sua edição e reabra o card para conferir a versão atual."
+          );
+        }
+      };
+      if (imported) {
+        if (!user) throw new Error("Entre novamente para salvar este card.");
+        checkConflicts(task);
+        await updatePgrTask(user, task.companyId, task.id, patch);
       } else {
-        await updateDoc(taskRef, updateData);
+        await runTransaction(db, async (tx) => {
+          const snapshot = await tx.get(taskRef);
+          const current = snapshot.data();
+          if (
+            !current ||
+            current.isDeleted ||
+            current.deletedAt ||
+            current.sourceType !== original.sourceType ||
+            (current.companyId && current.companyId !== original.companyId)
+          ) {
+            throw new Error("Este card foi removido ou mudou de origem. Atualize o quadro.");
+          }
+          checkConflicts(current);
+          tx.update(taskRef, {
+            ...patch,
+            companyId: original.companyId,
+            // Older imports without this field disappear from queries ordered by dueDate.
+            ...(current.dueDate === undefined && !("dueDate" in patch) ? { dueDate: "" } : {}),
+          });
+        });
         notifyTaskUpdated();
       }
       toast({ title: "Task Atualizada", description: "Alterações protocoladas no SGI." });

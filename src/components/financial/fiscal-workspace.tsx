@@ -3,7 +3,12 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
-import { fiscalStatusLabel, type FiscalPage, type InvoiceQuery } from "@/lib/financial/nfse";
+import {
+  fiscalIssueLabel,
+  fiscalStatusLabel,
+  type FiscalPage,
+  type InvoiceQuery,
+} from "@/lib/financial/nfse";
 const card = "rounded-xl border border-slate-700 bg-slate-900 p-5";
 const field = "mt-2 block w-full rounded-lg border border-slate-600 bg-slate-950 p-3 text-white";
 async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -30,6 +35,7 @@ function FiscalSession() {
   const { user } = useUser();
   const [result, setResult] = useState<FiscalPage | null>(null);
   const [query, setQuery] = useState<InvoiceQuery | null>(null);
+  const [pendingPages, setPendingPages] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const epoch = useRef(0),
@@ -41,6 +47,7 @@ function FiscalSession() {
     running.current = false;
     setResult(null);
     setQuery(null);
+    setPendingPages([]);
     setError("");
     setBusy(false);
     return () => {
@@ -72,6 +79,7 @@ function FiscalSession() {
     ) {
       setResult(null);
       setQuery(null);
+      setPendingPages([]);
     }
     try {
       const token = await abortable(user.getIdToken(), abort.signal);
@@ -90,11 +98,18 @@ function FiscalSession() {
       if (response.status === 401 || response.status === 403) {
         setResult(null);
         setQuery(null);
+        setPendingPages([]);
       }
       const data = await abortable(response.json(), abort.signal);
       if (current !== epoch.current) return;
       if (!response.ok) throw new Error(data.error || "Consulta indisponível.");
-      setResult(data);
+      const page: FiscalPage = data;
+      setPendingPages((previous) => {
+        const pages = previous.filter((n) => n !== page.page && n <= page.pages);
+        if (page.omissions?.length) pages.push(page.page);
+        return pages.sort((a, b) => a - b);
+      });
+      setResult(page);
       setQuery(q);
     } catch (e) {
       if (current === epoch.current)
@@ -228,7 +243,49 @@ function FiscalSession() {
             {result.total} registros no Omie. “Faturada” é o status do ERP e não substitui a
             conferência da autorização fiscal.
           </p>
-          {result.invoices.length === 0 ? (
+          {pendingPages.length > 0 && (
+            <div
+              role="alert"
+              className="mt-4 rounded-lg border border-amber-500/50 bg-amber-950/40 p-4 text-sm text-amber-100"
+            >
+              <p className="font-semibold">
+                Consulta parcial · confira as pendências no Omie antes de fechar o período.
+              </p>
+              {result.omissions && result.omissions.length > 0 && (
+                <>
+                  <p className="mt-2">
+                    Página {result.page} · {result.invoices.length} de{" "}
+                    {result.invoices.length + result.omissions.length} registros validados. As
+                    posições abaixo seguem a ordem recebida do Omie.
+                  </p>
+                  <ul className="mt-1 list-inside list-disc">
+                    {result.omissions.map(({ position, reason }) => (
+                      <li key={position}>
+                        Posição {position} · {fiscalIssueLabel[reason]}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span>Reconsultar páginas com pendências</span>
+                {pendingPages.map((n) => (
+                  <Button
+                    type="button"
+                    key={n}
+                    disabled={busy}
+                    variant="outline"
+                    onClick={() => void load({ ...query, page: n })}
+                  >
+                    Reconsultar página {n}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+          {result.invoices.length === 0 && result.omissions?.length ? (
+            <p className="mt-5">Nenhuma nota desta página passou na validação.</p>
+          ) : result.invoices.length === 0 ? (
             <p className="mt-5">Nenhuma nota encontrada neste período e ambiente.</p>
           ) : (
             <div className="mt-5 overflow-x-auto">

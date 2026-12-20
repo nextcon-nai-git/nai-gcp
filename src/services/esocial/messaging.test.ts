@@ -951,6 +951,24 @@ describe("recibos, recuperação e retificações", () => {
     expect(m.send).toHaveBeenCalledTimes(1);
     expect(m.query).not.toHaveBeenCalled();
   });
+  it("não registra liberação de produção enquanto a transmissão estiver desligada", async () => {
+    await accepted();
+    vi.stubEnv("ESOCIAL_TRANSMISSION_ENABLED", "false");
+    const workspace = await getEsocialWorkspace(user, { companyId: "ONE" });
+    expect(workspace.capabilities).toMatchObject({
+      transmissionEnabled: false,
+      productionEnabled: false,
+    });
+    m.transaction.mockClear();
+    await expect(
+      mutateEsocialMessage(user, {
+        action: "enable_production",
+        companyId: "ONE",
+        confirmed: true,
+      })
+    ).rejects.toMatchObject({ status: 503 });
+    expect(m.transaction).not.toHaveBeenCalled();
+  });
   it("recibo restrito só libera produção após ação explícita e para o mesmo tipo/certificado", async () => {
     const result = await accepted();
     await mutateEsocialMessage(user, {

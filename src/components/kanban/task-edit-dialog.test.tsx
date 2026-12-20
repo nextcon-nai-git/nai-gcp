@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   db: {},
   updatePgrTask: vi.fn().mockResolvedValue(undefined),
   updateDoc: vi.fn(),
+  current: undefined as OpsTask | undefined,
   deleteDoc: vi.fn(),
   onOpenChange: vi.fn(),
   toast: vi.fn(),
@@ -26,7 +27,13 @@ vi.mock("firebase/firestore", () => ({
   query: () => ({}),
   orderBy: () => ({}),
   where: () => ({}),
-  updateDoc: state.updateDoc,
+  runTransaction: async (_db: unknown, run: (tx: unknown) => Promise<void>) => {
+    await run({
+      get: async () => ({ data: () => state.current }),
+      update: state.updateDoc,
+    });
+    await state.updateDoc.mock.results.at(-1)?.value;
+  },
   deleteDoc: state.deleteDoc,
   deleteField: () => ({ deleteField: true }),
 }));
@@ -103,6 +110,7 @@ afterEach(async () => {
 });
 
 async function render(task: OpsTask) {
+  state.current = task;
   await act(async () =>
     root.render(<TaskEditDialog task={task} isOpen onOpenChange={state.onOpenChange} />)
   );
@@ -166,20 +174,73 @@ const actionButton = (action: "save" | "delete") =>
   )!;
 const manualTask = (): OpsTask => ({ ...fixture(), sourceType: undefined });
 
+async function editTitle(title: string) {
+  const input = inputWith(manualTask().title);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, title);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 describe("Confirmed persistence for manual operation cards", () => {
+  it("only writes the local edit after another operator changes the description and checklist", async () => {
+    const task = { ...manualTask(), description: "Original" };
+    await render(task);
+    await editTitle("Título atualizado");
+    await render({ ...task, description: "Outra pessoa editou", checklist: [], version: "2" });
+    await act(async () => actionButton("save").click());
+    expect(state.updateDoc).toHaveBeenCalledWith(
+      {},
+      {
+        title: "Título atualizado",
+        companyId: task.companyId,
+      }
+    );
+  });
+  it("rejects a simultaneous edit of the same field even before the UI refreshes", async () => {
+    const task = manualTask();
+    await render(task);
+    await editTitle("Meu título");
+    state.current = { ...task, title: "Outro título" };
+    await act(async () => actionButton("save").click());
+    expect(state.updateDoc).not.toHaveBeenCalled();
+    expect(state.onOpenChange).not.toHaveBeenCalled();
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: expect.stringContaining("mesmo campo") })
+    );
+    expect(inputWith("Meu título")).toBeTruthy();
+  });
+  it("does not send a stale update for an untouched card", async () => {
+    await render(manualTask());
+    await act(async () => actionButton("save").click());
+    expect(state.updateDoc).not.toHaveBeenCalled();
+    expect(state.onOpenChange).toHaveBeenCalledWith(false);
+  });
+  it("also sends only the edited fields to the PGR endpoint", async () => {
+    const task = fixture();
+    await render(task);
+    await editTitle("Atualizar encaminhamento");
+    await render({ ...task, lastComment: "Comentário novo" });
+    await act(async () => actionButton("save").click());
+    expect(state.updatePgrTask).toHaveBeenCalledWith(state.user, task.companyId, task.id, {
+      title: "Atualizar encaminhamento",
+    });
+  });
   it("saves an imported contract task with pending priority without undefined fields or invented risk", async () => {
     const task = manualTask();
     delete (task as Partial<OpsTask>).priority;
     delete (task as Partial<OpsTask>).dueDate;
     delete task.riskDegree;
     await render(task);
+    await editTitle("Editar contrato");
     await act(async () => actionButton("save").click());
     const payload = state.updateDoc.mock.calls[0][1];
     expect(Object.values(payload)).not.toContain(undefined);
     expect(payload).not.toHaveProperty("priority");
+    expect(payload).not.toHaveProperty("riskDegree");
     expect(payload).toMatchObject({
       dueDate: "",
-      riskDegree: { deleteField: true },
+      title: "Editar contrato",
       companyId: task.companyId,
     });
     const client = Array.from(element.querySelectorAll('button[role="combobox"]')).find((button) =>
@@ -198,6 +259,7 @@ describe("Confirmed persistence for manual operation cards", () => {
       const mutation = action === "save" ? state.updateDoc : state.deleteDoc;
       mutation.mockReturnValueOnce(pending);
       await render(manualTask());
+      if (action === "save") await editTitle("Salvar meu título");
       await act(async () => actionButton(action).click());
       expect(mutation).toHaveBeenCalledOnce();
       expect(state.toast).not.toHaveBeenCalled();
@@ -228,11 +290,14 @@ describe("Confirmed persistence for manual operation cards", () => {
       const mutation = action === "save" ? state.updateDoc : state.deleteDoc;
       mutation.mockRejectedValueOnce(new Error("Permission denied"));
       await render(manualTask());
+      if (action === "save") await editTitle("Salvar meu título");
       await act(async () => actionButton(action).click());
       expect(state.onOpenChange).not.toHaveBeenCalled();
       expect(state.toast).toHaveBeenCalledOnce();
       expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" }));
-      expect(inputWith("Revisão do documento")).toBeDefined();
+      expect(
+        inputWith(action === "save" ? "Salvar meu título" : "Revisão do documento")
+      ).toBeDefined();
       expect(actionButton("save").disabled).toBe(false);
       expect(actionButton("delete").disabled).toBe(false);
     }

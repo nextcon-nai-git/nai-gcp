@@ -192,3 +192,39 @@ describe("read-only fiscal consultation", () => {
     }
   );
 });
+
+describe("páginas fiscais com pendências", () => {
+  const partial = { ...result, omissions: [{ position: 2, reason: "scope" }], total: 3 };
+  it("mantém o aviso entre páginas e retira a pendência depois de nova validação", async () => {
+    await v.render(<FiscalWorkspace />);
+    m.fetch.mockResolvedValueOnce(response(partial));
+    await query();
+    expect(v.container.textContent).toContain("Consulta parcial");
+    expect(v.container.textContent).toContain("Posição 2 · Emissor ou ambiente incompatível");
+    expect(v.container.textContent).toContain("1 de 2 registros validados");
+    expect(v.container.textContent).toContain("NF-10");
+    m.fetch.mockResolvedValueOnce(response({ ...result, page: 2, total: 3 }));
+    await v.click("Próxima");
+    expect(v.container.textContent).toContain("Página 2 de 2");
+    expect(v.container.textContent).toContain("Reconsultar página 1");
+    expect(v.container.textContent).not.toContain("Posição 2");
+    await v.click("Reconsultar página 1");
+    expect(JSON.parse(m.fetch.mock.lastCall![1].body)).toMatchObject({
+      page: 1,
+      start: "2026-10-01",
+      end: "2026-10-18",
+    });
+    expect(v.container.textContent).not.toContain("Consulta parcial");
+  });
+  it("distingue uma página bloqueada de um período sem notas e deixa avançar", async () => {
+    await v.render(<FiscalWorkspace />);
+    m.fetch.mockResolvedValueOnce(response({ ...partial, invoices: [] }));
+    await query();
+    expect(v.container.textContent).toContain("Nenhuma nota desta página passou na validação.");
+    expect(v.container.textContent).not.toContain("Nenhuma nota encontrada");
+    expect(v.button("Próxima").disabled).toBe(false);
+    await v.input('[name="environment"]', "H");
+    await v.submit();
+    expect(v.container.textContent).not.toContain("Reconsultar página 1");
+  });
+});

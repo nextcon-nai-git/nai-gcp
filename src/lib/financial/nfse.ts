@@ -37,6 +37,19 @@ export type FiscalInvoice = {
   issuerCity: string;
   orderNumber: string;
 };
+export const fiscalIssueLabel = {
+  scope: "Emissor ou ambiente incompatível",
+  date: "Data de emissão inválida ou fora do período",
+  duplicate: "Identificador repetido na página",
+  identity: "Identificação da nota incompleta",
+  status: "Situação fiscal não reconhecida",
+  amount: "Valor ausente ou com precisão inválida",
+  format: "Estrutura incompleta",
+} as const;
+export type FiscalIssue = {
+  position: number;
+  reason: keyof typeof fiscalIssueLabel;
+};
 export type FiscalPage = {
   provider: "omie";
   company: string;
@@ -46,6 +59,8 @@ export type FiscalPage = {
   pages: number;
   total: number;
   invoices: FiscalInvoice[];
+  /** Positions are one-based within the original Omie page. No unverified data is sent. */
+  omissions?: FiscalIssue[];
 };
 export const fiscalStatusLabel = {
   billed: "Faturada no Omie",

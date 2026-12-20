@@ -281,3 +281,29 @@ it("keeps usable notices when the PNCP returns a numeric date or malformed text"
     vi.unstubAllGlobals();
   }
 });
+
+it("indica consulta parcial do PNCP sem ocultar os resultados disponíveis", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        sucesso: true,
+        consultados: 50,
+        parcial: true,
+        indisponivel: true,
+        oportunidades: [{ numeroContratacao: "PNCP-TESTE", objetoCompra: "Medicina do trabalho" }],
+      }),
+    })
+  );
+  try {
+    await view.render(<Page />);
+    await tab("Radar PNCP");
+    await view.click("Capturar Oportunidades");
+    expect(view.container.textContent).toContain("Consulta parcial");
+    expect(view.container.textContent).toContain("indisponíveis");
+    expect(view.container.textContent).toContain("PNCP-TESTE");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

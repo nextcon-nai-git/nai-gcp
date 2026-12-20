@@ -308,6 +308,15 @@ export const CommandSchema = z.discriminatedUnion("action", [
       reason: note,
     })
     .strict(),
+  z
+    .object({
+      ...common,
+      action: z.literal("rename"),
+      previousName: label,
+      name: label.min(3),
+      reason: note,
+    })
+    .strict(),
   z.object({ ...common, action: z.literal("active"), active: z.boolean(), reason: note }).strict(),
 ]);
 export type Command = z.infer<typeof CommandSchema>;
@@ -431,6 +440,32 @@ export function applyCommand(
     if (!record) fail("Registro não encontrado.");
     if (!record.active && command.action !== "active")
       fail("Reative o contrato com justificativa antes de alterar.");
+    if (command.action === "rename") {
+      if (record.name !== command.previousName)
+        throw new ProductionError("O nome do registro mudou. Atualize a central.", 409);
+      if (record.name === command.name) fail("O novo nome é igual ao atual.");
+      // Only the original, automatically named cycle may follow the draft's display name.
+      // The source, obligations, existing service descriptions and signed history are immutable.
+      const first = record.cycles.find((c) => c.id === command.recordId + "_initial");
+      if (
+        record.formalizedAt ||
+        record.financeContractId ||
+        record.commercial.some(complete) ||
+        record.cycles.length !== 1 ||
+        !first ||
+        first.cards.some(complete) ||
+        first.measuredCents ||
+        first.invoicedCents ||
+        first.adjustmentCents ||
+        first.receivedCents ||
+        first.financeTitleId
+      )
+        fail(
+          "Só é possível corrigir a identificação de uma negociação inicial sem execução ou vínculo financeiro."
+        );
+      if (first.service === record.name) first.service = command.name;
+      record.name = command.name;
+    }
     if (command.action === "revise") {
       if (
         record.formalizedAt ||

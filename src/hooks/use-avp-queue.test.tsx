@@ -239,3 +239,17 @@ describe("AVP queue requests stay in the initiating session", () => {
     expect(JSON.parse(writes[1][1].body).revision).toBe("confirmed-revision");
   });
 });
+
+it("keeps the comparison scoped to the server response and clears it when the session changes", async () => {
+  const review = { spreadsheet: { cost: 8200 } };
+  m.fetch.mockResolvedValueOnce(
+    response({ status: "CONNECTED", revision: "v1", items: [source], review })
+  );
+  await view.render(<Probe />);
+  expect(queue.review).toEqual(review);
+  expect(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")).not.toContain("8200");
+  m.servedCompanies = [];
+  m.fetch.mockResolvedValueOnce(new Response("{}", { status: 403 }));
+  await view.render(<Probe />);
+  expect(queue.review).toBeUndefined();
+});
