@@ -312,6 +312,19 @@ describe("AVP queue action review", () => {
       expect.objectContaining({ title: "Alteração disponível nesta aba" })
     );
   });
+  it("finds the spreadsheet line even if there is no request number", async () => {
+    m.rows[0] = { ...m.rows[0], sourceRow: 842, numero: "" };
+    m.rows[1] = { ...m.rows[1], sourceRow: 8420, numero: "842" };
+    await render();
+    const field = 'input[placeholder^="Buscar por colaborador"]';
+    await v.input(field, "842");
+    expect(table()).toContain("Pessoa Ágata");
+    expect(table()).toContain("Pessoa Beta");
+    await v.input(field, "Linha 842");
+    expect(table()).toContain("Linha 842");
+    expect(table()).toContain("Pessoa Ágata");
+    expect(table()).not.toContain("Pessoa Beta");
+  });
   it("exposes synchronization conflicts and performs an explicit refresh", async () => {
     m.sync.error = "Fonte indisponível";
     m.sync.conflicts = 2;

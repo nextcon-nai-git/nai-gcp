@@ -269,7 +269,19 @@ export function GrupoAvpAsoManager({
         const matchClinica = normalizeNavigationSearch(item.nomeClinica).includes(query);
         const matchGestor = item.telefoneGestor.includes(query);
         const matchNum = item.numero.includes(query);
-        if (!matchColab && !matchCidade && !matchClinica && !matchGestor && !matchNum) {
+        // A source line is independent of the optional request number.
+        const lineQuery = /^linha\s*#?\s*(\d+)$/.exec(query);
+        const lineMatch = !!item.sourceRow && String(item.sourceRow) === (lineQuery?.[1] ?? query);
+        if (
+          lineQuery
+            ? !lineMatch
+            : !matchColab &&
+              !matchCidade &&
+              !matchClinica &&
+              !matchGestor &&
+              !matchNum &&
+              !lineMatch
+        ) {
           return false;
         }
       }
@@ -528,8 +540,8 @@ export function GrupoAvpAsoManager({
         {syncState.error && <span className="text-red-700 basis-full">{syncState.error}</span>}
         {syncState.conflicts > 0 && (
           <span className="text-amber-800 basis-full">
-            {syncState.conflicts} campo(s) em conflito. A fila usa a planilha até a revisão pela
-            equipe.
+            {syncState.conflicts} campo(s) mudaram na fonte e na fila. A fila usa a planilha até a
+            revisão pela equipe. Confira cada divergência antes de decidir.
           </span>
         )}
         {syncState.orphanedOverrides > 0 && (
@@ -709,7 +721,7 @@ export function GrupoAvpAsoManager({
           <div className="relative flex-1">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
             <Input
-              placeholder="Buscar por colaborador, cidade, clínica, telefone ou nº..."
+              placeholder="Buscar por colaborador, cidade, clínica, telefone, nº ou linha da planilha..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="pl-10 h-11 rounded-2xl bg-slate-50 border-slate-200 text-xs font-medium focus:bg-white transition-colors"
@@ -964,7 +976,12 @@ export function GrupoAvpAsoManager({
                       <td className="py-3 px-4 text-center">
                         <div className="flex flex-col items-center">
                           <span className="font-mono font-bold text-slate-700 text-xs">
-                            {item.numero ? `#${item.numero}` : "-"}
+                            {item.numero ? `#${item.numero}` : item.sourceRow ? null : "-"}
+                            {item.sourceRow && (
+                              <span className="block whitespace-nowrap text-xs font-normal text-slate-600">
+                                Linha {item.sourceRow}
+                              </span>
+                            )}
                           </span>
                           {item.urgencia === "URGENTE" && (
                             <span className="text-[8px] font-black uppercase text-rose-600 bg-rose-100 px-1 rounded mt-0.5">
