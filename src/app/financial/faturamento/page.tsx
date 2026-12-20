@@ -43,6 +43,7 @@ import { BankStatementConciliation } from "@/components/financial/bank-statement
 import { DRE_PERIOD_2026, DreStatementTab } from "@/components/financial/dre-statement-tab";
 import { DreHistoryComparison } from "./dre-history-comparison";
 import { useSgi } from "@/contexts/sgi-context";
+import { normalizeNavigationSearch } from "@/lib/navigation";
 import { useFinancialContracts } from "@/hooks/use-financial-contracts";
 
 export default function FinancialModule() {
@@ -93,6 +94,21 @@ function BillingSession({
     refresh: refreshContracts,
   } = useFinancialContracts(activeClientId);
 
+  const [term, setTerm] = React.useState("");
+  const [pendingOnly, setPendingOnly] = React.useState(false);
+  const catalog = contracts ?? [];
+  const missing = (c: (typeof catalog)[number]) =>
+    typeof c.value !== "number" || !Number.isFinite(c.value) || !c.statusLabel;
+  const search = normalizeNavigationSearch(term);
+  const visible = catalog.filter(
+    (c) =>
+      (!pendingOnly || missing(c)) &&
+      (!search ||
+        normalizeNavigationSearch([c.companyName, c.title, c.statusLabel].join(" ")).includes(
+          search
+        ))
+  );
+  const incomplete = catalog.filter(missing).length;
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-20 text-left">
       <Link href="/financial" className="inline-flex text-sm text-cyan-200 hover:underline">
@@ -511,12 +527,17 @@ function BillingSession({
                   {isCorporate ? "Contratos da carteira" : "Contratos da empresa selecionada"}
                 </CardTitle>
                 <CardDescription className="text-xs font-bold uppercase tracking-[0.3em] text-slate-400">
-                  Dossiês comerciais e financeiros.
+                  Valores cadastrados no acervo. Consulte as notas para conferir o faturamento
+                  efetivo.
                 </CardDescription>
               </div>
               <div className="relative w-full md:w-80">
                 <Badge className="bg-primary/5 text-primary border-none font-black text-[9px] h-8 px-5 rounded-full">
-                  {contracts?.length || 0} Ativos
+                  {loadingContracts
+                    ? "Consultando…"
+                    : contractsError
+                      ? "Consulta pendente"
+                      : `${catalog.length} registros · ${incomplete} a conferir`}
                 </Badge>
               </div>
             </CardHeader>
@@ -536,66 +557,126 @@ function BillingSession({
                   </p>
                 </div>
               ) : (
-                <Table>
-                  <TableHeader className="bg-slate-50/50 text-[10px] font-black uppercase tracking-widest">
-                    <TableRow className="hover:bg-transparent border-none">
-                      <TableHead className="pl-10 py-6">Empresa / Unidade</TableHead>
-                      <TableHead>Título do Acordo</TableHead>
-                      <TableHead>Faturamento Médio</TableHead>
-                      <TableHead className="text-center">Status SGI</TableHead>
-                      <TableHead className="pr-10 text-right"></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {contracts?.map((contract) => (
-                      <TableRow
-                        key={contract.id}
-                        className="hover:bg-slate-50 transition-all group border-b last:border-none cursor-pointer"
+                <>
+                  <div className="flex flex-wrap items-center gap-4 border-b px-5 py-4 sm:px-10 text-sm text-slate-800">
+                    <label className="flex flex-col gap-1 font-medium">
+                      Buscar contrato
+                      <input
+                        type="search"
+                        className="rounded-lg border border-slate-300 px-3 py-2"
+                        placeholder="Empresa, título ou situação"
+                        value={term}
+                        onChange={(e) => setTerm(e.target.value)}
+                      />
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={pendingOnly}
+                        onChange={(e) => setPendingOnly(e.target.checked)}
+                      />
+                      Conferir valor ou situação
+                    </label>
+                    <span role="status">
+                      {visible.length} de {catalog.length} registros
+                    </span>
+                    {(term || pendingOnly) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setTerm("");
+                          setPendingOnly(false);
+                        }}
                       >
-                        <TableCell className="pl-10 py-8">
-                          <div className="flex items-center gap-5">
-                            <div className="size-14 rounded-2xl bg-primary/5 flex items-center justify-center text-primary group-hover:bg-primary group-hover:text-white transition-all shadow-inner group-hover:shadow-2xl group-hover:rotate-6">
-                              <Building2 size={24} />
-                            </div>
-                            <p className="font-black text-sm text-primary uppercase font-headline tracking-tight">
-                              {contract.companyName}
-                            </p>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-xs font-bold text-slate-500 uppercase tracking-tight">
-                          {contract.title}
-                        </TableCell>
-                        <TableCell className="text-lg font-black text-primary font-headline tabular-nums">
-                          {(Number(contract.value) || 0).toLocaleString("pt-BR", {
-                            style: "currency",
-                            currency: "BRL",
-                          })}
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <Badge className="bg-emerald-100 text-emerald-700 border-none font-black text-[9px] h-7 px-4 rounded-xl uppercase shadow-xs">
-                            Ativo
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="pr-10 text-right">
-                          <Button
-                            asChild
-                            variant="ghost"
-                            size="icon"
-                            className="size-12 rounded-2xl text-slate-300 hover:text-primary hover:bg-white hover:shadow-xl transition-all"
+                        Limpar filtros
+                      </Button>
+                    )}
+                    <p className="basis-full text-xs text-slate-600">
+                      A conferir indica valor ausente ou inconsistente, ou situação não
+                      identificada. O zero aparece apenas quando informado no cadastro. Confira o
+                      documento e a vigência antes de cobrar.
+                    </p>
+                  </div>
+                  {visible.length === 0 ? (
+                    <p className="p-8 text-slate-700">Nenhum contrato encontrado neste recorte.</p>
+                  ) : (
+                    <Table>
+                      <TableHeader className="bg-slate-50/50 text-[10px] font-black uppercase tracking-widest">
+                        <TableRow className="hover:bg-transparent border-none">
+                          <TableHead className="pl-10 py-6">Empresa / Unidade</TableHead>
+                          <TableHead>Título do Acordo</TableHead>
+                          <TableHead>Valor cadastrado</TableHead>
+                          <TableHead className="text-center">Status SGI</TableHead>
+                          <TableHead className="pr-10 text-right"></TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {visible.map((contract) => (
+                          <TableRow
+                            key={contract.id}
+                            className="hover:bg-slate-50 transition-all group border-b last:border-none cursor-pointer"
                           >
-                            <Link
-                              href="/contracts"
-                              aria-label="Abrir acervo de contratos"
-                              title="Abrir acervo de contratos"
-                            >
-                              <ChevronRight size={24} />
-                            </Link>
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                            <TableCell className="pl-10 py-8">
+                              <div className="flex items-center gap-5">
+                                <div className="size-14 rounded-2xl bg-primary/5 flex items-center justify-center text-primary group-hover:bg-primary group-hover:text-white transition-all shadow-inner group-hover:shadow-2xl group-hover:rotate-6">
+                                  <Building2 size={24} />
+                                </div>
+                                <p className="font-black text-sm text-primary uppercase font-headline tracking-tight">
+                                  {contract.companyName}
+                                </p>
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs font-bold text-slate-500 uppercase tracking-tight">
+                              {contract.title || "Sem título"}
+                            </TableCell>
+                            <TableCell className="text-lg font-black text-primary font-headline tabular-nums">
+                              {typeof contract.value === "number" &&
+                              Number.isFinite(contract.value) ? (
+                                contract.value.toLocaleString("pt-BR", {
+                                  style: "currency",
+                                  currency: "BRL",
+                                })
+                              ) : (
+                                <span className="text-sm text-amber-800">A conferir</span>
+                              )}
+                              {contract.fixedMonthly && (
+                                <span className="block text-xs text-slate-600">Mensal fixo</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <Badge
+                                className={
+                                  contract.statusLabel === "Ativo"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-slate-100 text-slate-800"
+                                }
+                              >
+                                {contract.statusLabel || "A conferir"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="pr-10 text-right">
+                              <Button
+                                asChild
+                                variant="ghost"
+                                size="icon"
+                                className="size-12 rounded-2xl text-slate-300 hover:text-primary hover:bg-white hover:shadow-xl transition-all"
+                              >
+                                <Link
+                                  href="/contracts"
+                                  aria-label="Abrir acervo de contratos"
+                                  title="Abrir acervo de contratos"
+                                >
+                                  <ChevronRight size={24} />
+                                </Link>
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </>
               )}
             </CardContent>
           </Card>

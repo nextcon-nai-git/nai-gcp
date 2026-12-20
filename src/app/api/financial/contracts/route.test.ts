@@ -70,3 +70,40 @@ it("rejects expired authentication before reading contracts", async () => {
   expect((await GET(request("linked"))).status).toBe(401);
   expect(mocks.readContracts).not.toHaveBeenCalled();
 });
+
+it("preserva zero explícito e distingue registro ausente, mensalidade e divergência", async () => {
+  mocks.profile = { role: "SUPER_ADMIN" };
+  const rows = [
+    { value: 0, status: "inactive" },
+    { title: "Sem base", status: "reservado" },
+    { valueCents: 3171, frequency: "monthly", billingType: "fixed_monthly", status: "ACTIVE" },
+    { value: 15, valueCents: 1400 },
+    { value: "" },
+    { value: true },
+    { value: "1.222" },
+    { value: 52, currency: "USD" },
+    { value: "2.30", valueCents: 230, status: "Pendente" },
+  ];
+  mocks.readContracts.mockResolvedValueOnce({
+    size: rows.length,
+    docs: rows.map((row, i) => ({ ref: { path: "synthetic/" + i }, data: () => row })),
+  });
+  const res = await GET(request("all"));
+  expect(res.status).toBe(200);
+  const { contracts } = await res.json();
+  expect(contracts.map((c: { value: number | null }) => c.value)).toEqual([
+    31.71,
+    2.3,
+    0,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ]);
+  expect(contracts[0]).toMatchObject({ statusLabel: "Ativo", fixedMonthly: true });
+  expect(contracts[2]).toMatchObject({ statusLabel: "Inativo", fixedMonthly: false });
+  expect(contracts[3].statusLabel).toBeNull();
+  expect(JSON.stringify(contracts)).not.toContain("reservado");
+});
