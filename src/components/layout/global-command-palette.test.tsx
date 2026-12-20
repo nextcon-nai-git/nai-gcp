@@ -1,5 +1,6 @@
 import React, { act } from "react";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import { additionalStaffShortcuts } from "@/lib/navigation";
 import { ui } from "../../../tests/ui/harness";
 const m = vi.hoisted(() => ({ push: vi.fn(), setClient: vi.fn(), close: vi.fn(), global: false }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: m.push }) }));
@@ -114,6 +115,82 @@ describe("global command navigation", () => {
     await v.click("Limpar");
     await key("Enter");
     expect(m.push).toHaveBeenCalledWith("/health-control");
+  });
+  it.each([
+    ["sao jose", "00.000.000/0000-17"],
+    ["razao sao", "00.000.000/0000-17"],
+    ["nome fantasia", "00.000.000/0000-17"],
+    ["00000000000017", "00.000.000/0000-17"],
+    ["00.000.000/0000-17", "00000000000017"],
+  ])("encontra a unidade por %s sem confundir o rótulo e a razão social", async (query, cnpj) => {
+    const company = {
+      id: "unit",
+      name: "Nome fantasia",
+      razaoSocial: "Razão Sintética",
+      displayName: "Loja",
+      city: "São José",
+      cnpj,
+    };
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} companies={[company]} />);
+    await v.input('input[role="combobox"]', query);
+    expect(document.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Loja"
+    );
+    await key("Enter");
+    expect(m.setClient).toHaveBeenCalledWith("unit");
+  });
+  it("mantém o item ativo visível para tecnologia assistiva e não sequestra Enter dos botões", async () => {
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    await v.input('input[role="combobox"]', "ASO");
+    const input = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const previous = input.getAttribute("aria-activedescendant");
+    await key("ArrowDown");
+    expect(input.getAttribute("aria-activedescendant")).not.toBe(previous);
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      document.querySelector('[role="option"][aria-selected="true"]')!.id
+    );
+    const clear = v.button("Limpar");
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    await act(async () => {
+      clear.focus();
+      clear.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(m.push).not.toHaveBeenCalled();
+    await v.click("Limpar");
+    expect(document.activeElement).toBe(input);
+  });
+  it("oferece atalhos internos de tarefas fiscais apenas à equipe global", async () => {
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    await v.input('input[role="combobox"]', "consultar nota fiscal");
+    expect(document.querySelector('[role="option"]')).toBeNull();
+    m.global = true;
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    await key("Enter");
+    expect(m.push).toHaveBeenCalledWith("/financial/notas-fiscais");
+  });
+  it("retira os atalhos adicionais ao perder a visão da equipe central", async () => {
+    m.global = true;
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    const titles = () =>
+      Array.from(
+        document.querySelectorAll('[role="option"] p:first-child'),
+        (el) => el.textContent
+      );
+    const before = titles();
+    expect(additionalStaffShortcuts.length).toBeGreaterThan(0);
+    for (const [, title] of additionalStaffShortcuts) expect(before).toContain(title);
+    m.global = false;
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    const after = titles();
+    for (const [, title] of additionalStaffShortcuts) expect(after).not.toContain(title);
+  });
+  it("limpa o termo anterior ao fechar a busca", async () => {
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    await v.input('input[role="combobox"]', "exemplo");
+    await v.render(<GlobalCommandPalette open={false} onOpenChange={m.close} />);
+    await v.render(<GlobalCommandPalette open onOpenChange={m.close} />);
+    expect(document.querySelector<HTMLInputElement>('input[role="combobox"]')!.value).toBe("");
   });
   it("ignores shortcuts while closed", async () => {
     await v.render(<GlobalCommandPalette open={false} onOpenChange={m.close} />);

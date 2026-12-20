@@ -8,7 +8,10 @@ const state = vi.hoisted(() => ({
   auth: { uid: "operator" },
   profile: { role: "ADMIN", tenantId: "current", companyId: "previous" },
   quote: vi.fn(),
+  pdf: vi.fn(),
+  token: vi.fn(),
   write: vi.fn(),
+  transaction: vi.fn(),
   tasks: vi.fn(),
   list: { data: [] as OpsTask[], loading: false, error: "" },
   retry: vi.fn(),
@@ -26,6 +29,8 @@ vi.mock("firebase/firestore", () => ({
   collection: (_db: unknown, ...path: string[]) => path.join("/"),
   doc: (_db: unknown, ...path: string[]) => path.join("/"),
   addDoc: state.write,
+  runTransaction: state.transaction,
+  serverTimestamp: () => 0,
 }));
 vi.mock("@/hooks/use-pgr-workspace", () => ({
   useOperationalTaskList: (...args: unknown[]) => {
@@ -43,7 +48,11 @@ vi.mock("@/components/kanban/task-edit-dialog", () => ({
 }));
 vi.mock("@/components/commercial/nai-sales-pitch", () => ({ NaiSalesPitch: () => null }));
 vi.mock("@/components/kanban/kanban-board", () => ({ KanbanBoard: () => null }));
-vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: async () => "test-token" }));
+vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: state.token }));
+vi.mock("@/lib/commercial/quote-pdf", () => ({
+  createQuotePdf: state.pdf,
+  quoteActivities: () => [],
+}));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock("@/actions/nai-quote", () => ({ gerarOrcamentoComNai: state.quote }));
 
@@ -65,6 +74,7 @@ beforeEach(() => {
   state.profile = { role: "ADMIN", tenantId: "current", companyId: "previous" };
   view = ui();
   state.quote.mockResolvedValue(result);
+  state.token.mockResolvedValue("test-token");
 });
 afterEach(async () => {
   await view.cleanup();
@@ -340,4 +350,173 @@ it("explica a cobertura alternativa e oferece buscas diretas mesmo sem resposta"
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("impede exportar o PDF antigo ao alterar empresa, vidas ou necessidades", async () => {
+  await view.render(<Page />);
+  await view.input('input[aria-label="Razão Social"]', "Empresa A");
+  for (const [field, value] of [
+    ['input[aria-label="Razão Social"]', "Empresa B"],
+    ['input[aria-label="Vidas"]', "78"],
+    ['textarea[aria-label="Necessidades / Dores"]', "Treinamento"],
+  ]) {
+    await view.submit();
+    expect(view.container.textContent).toContain("Exportar Dossiê PDF");
+    await view.input(field, value);
+    expect(view.container.textContent).toContain("Gere uma nova versão");
+    expect(view.container.textContent).not.toContain("Proposta sintética");
+    expect(view.container.textContent).not.toContain("Exportar Dossiê PDF");
+  }
+});
+
+it("descarta uma geração que termina depois de uma alteração e permite uma nova consulta", async () => {
+  const pending = deferred<unknown>();
+  state.quote.mockReturnValueOnce(pending.promise);
+  await view.render(<Page />);
+  await view.input('input[aria-label="Razão Social"]', "Empresa A");
+  await view.submit();
+  await view.input('input[aria-label="Razão Social"]', "Empresa B");
+  expect(view.button("Gerar Proposta de Elite").disabled).toBe(false);
+  await act(async () => pending.resolve(result));
+  expect(state.write).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("Gere uma nova versão");
+  await view.submit();
+  expect(state.write).toHaveBeenCalledTimes(1);
+  expect(state.write.mock.calls[0][1]).toMatchObject({
+    companyName: "Empresa B",
+    createdBy: "operator",
+  });
+  expect(state.write.mock.calls[0][1]).not.toHaveProperty("totalValue");
+  expect(view.container.textContent).toContain("Proposta para Empresa B");
+});
+
+it("grava a referência existente se a proposta só tiver uma opção e mostra mensalidade zero", async () => {
+  state.quote.mockResolvedValueOnce({
+    ...result,
+    orcamento: {
+      ...result.orcamento,
+      pacotes: [
+        { nome: "Básico", servicosInclusos: [], valorImplementacao: 124.37, valorMensal: 0 },
+      ],
+    },
+  });
+  await view.render(<Page />);
+  await view.input('input[aria-label="Vidas"]', "15");
+  await view.submit();
+  expect(state.write.mock.calls[0][1]).toMatchObject({
+    totalValue: 124.37,
+    description: expect.stringContaining("15 vidas"),
+  });
+  expect(state.write.mock.calls[0][1].description).toContain("pacote Básico");
+  expect(view.container.textContent).toContain("0,00 / mês");
+});
+
+async function importCsv(rows = 1) {
+  const input = view.container.querySelector<HTMLInputElement>(
+    'input[aria-label="Arquivo CSV de prospecção"]'
+  )!;
+  const csv = [
+    "Situação para o NAI;Empresa ou unidade;Histórico do contato;Evidências",
+    ...Array.from({ length: rows }, (_, i) => "Prospecção;Empresa " + i + ";Contato;Registro"),
+  ].join("\n");
+  Object.defineProperty(input, "files", { configurable: true, value: [{ text: async () => csv }] });
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+}
+async function openFunnel() {
+  state.profile = { role: "ADMIN", tenantId: "", companyId: "nextcon" };
+  window.history.replaceState(null, "", "/comercial?aba=funil");
+  await view.render(<Page />);
+}
+it("interrompe a prospecção antes de gravar se a sessão mudar durante a leitura do lote", async () => {
+  await openFunnel();
+  const pending = deferred<unknown>();
+  const set = vi.fn();
+  state.transaction.mockImplementationOnce((_db, run) => run({ get: () => pending.promise, set }));
+  await importCsv();
+  expect(state.transaction).toHaveBeenCalledTimes(1);
+  state.profile = { role: "ADMIN", tenantId: "outra", companyId: "outra" };
+  await view.render(<Page />);
+  await act(async () => pending.resolve({ exists: () => false }));
+  expect(set).not.toHaveBeenCalled();
+  expect(view.container.textContent).not.toContain("Importação concluída");
+});
+it("mostra quantas empresas foram confirmadas antes de interromper e permite retomar sem duplicatas", async () => {
+  await openFunnel();
+  const pending = deferred<unknown>();
+  const set = vi.fn();
+  state.transaction
+    .mockImplementationOnce((_db, run) => run({ get: async () => ({ exists: () => false }), set }))
+    .mockImplementationOnce((_db, run) => run({ get: () => pending.promise, set }));
+  await importCsv(21);
+  expect(set).toHaveBeenCalledTimes(20);
+  await view.click("Interromper importação");
+  await act(async () => pending.resolve({ exists: () => false }));
+  expect(set).toHaveBeenCalledTimes(20);
+  expect(view.container.textContent).toContain("20 criações confirmadas");
+  state.transaction.mockImplementation((_db, run) =>
+    run({ get: async (ref: string) => ({ exists: () => !ref.endsWith("-20") }), set })
+  );
+  await importCsv(21);
+  expect(set).toHaveBeenCalledTimes(21);
+  expect(view.container.textContent).toContain("1 criadas, 20 já registradas");
+});
+it("libera nova tentativa ao interromper a espera e ignora a resposta atrasada", async () => {
+  const pending = deferred<unknown>();
+  state.quote.mockReturnValueOnce(pending.promise);
+  await view.render(<Page />);
+  await view.submit();
+  await view.click("Interromper espera");
+  expect(view.container.textContent).toContain("Nenhum card criado nesta tentativa");
+  await view.submit();
+  expect(state.write).toHaveBeenCalledTimes(1);
+  await act(async () => pending.resolve(result));
+  expect(state.write).toHaveBeenCalledTimes(1);
+});
+it("limita o tempo da geração sem cancelar a gravação de um card em andamento", async () => {
+  vi.useFakeTimers();
+  try {
+    const quote = deferred<unknown>();
+    state.quote.mockReturnValueOnce(quote.promise);
+    await view.render(<Page />);
+    await view.submit();
+    await act(async () => vi.advanceTimersByTimeAsync(90000));
+    expect(view.container.textContent).toContain("Tempo limite");
+    await act(async () => quote.resolve(result));
+    expect(state.write).not.toHaveBeenCalled();
+    const write = deferred<unknown>();
+    state.write.mockReturnValueOnce(write.promise);
+    await view.submit();
+    await act(async () => vi.advanceTimersByTimeAsync(91000));
+    expect(view.container.textContent).toContain("Salvando o card no funil");
+    expect(view.container.textContent).not.toContain("Interromper espera");
+    await act(async () => write.resolve({}));
+    expect(view.container.textContent).toContain("Proposta sintética");
+    expect(state.write).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("descarta o PDF feito sob outra revisão da ficha", async () => {
+  const pending = deferred<unknown>();
+  const save = vi.fn();
+  state.pdf.mockReturnValueOnce(pending.promise);
+  await view.render(<Page />);
+  await view.submit();
+  await view.click("Exportar Dossiê PDF");
+  expect(state.pdf).toHaveBeenCalledOnce();
+  await view.input('select[aria-label="Grau de Risco"]', "2");
+  await act(async () => pending.resolve({ save }));
+  expect(save).not.toHaveBeenCalled();
+});
+it("não inicia a geração depois de mudar a sessão durante autenticação", async () => {
+  const token = deferred<string>();
+  state.token.mockReturnValueOnce(token.promise);
+  await view.render(<Page />);
+  await view.submit();
+  state.profile = { role: "ADMIN", tenantId: "outra", companyId: "outra" };
+  await view.render(<Page />);
+  await act(async () => token.resolve("token-anterior"));
+  expect(state.quote).not.toHaveBeenCalled();
+  expect(state.write).not.toHaveBeenCalled();
 });

@@ -4,33 +4,23 @@ import { getActionIdToken } from "@/lib/auth/action-token";
 import * as React from "react";
 import {
   Bot,
-  FileText,
   CheckCircle2,
-  AlertTriangle,
   Loader2,
   Sparkles,
   Zap,
-  Save,
   Download,
-  History,
-  FileCheck,
   ChevronRight,
-  User,
-  MapPin,
-  Mail,
-  Phone,
   LayoutGrid,
   TrendingDown,
   Scale,
   Calendar,
   ShieldCheck,
-  Briefcase,
 } from "lucide-react";
 import { gerarOrcamentoComNai } from "@/actions/nai-quote";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useUser, useFirestore, useDoc, useMemoFirebase } from "@/firebase";
@@ -69,20 +59,34 @@ export function NaiQuoteComponent({
 
   const [loading, setLoading] = React.useState(false);
   const submitting = React.useRef(false);
+  const revision = React.useRef(0);
+  const waiting = React.useRef<AbortController | null>(null);
+  const [generating, setGenerating] = React.useState(false);
+  const [notice, setNotice] = React.useState("");
+  // A previous request must not create a card or finish exporting after any edit.
+  React.useLayoutEffect(
+    () => () => {
+      revision.current += 1;
+      waiting.current?.abort();
+    },
+    [formData, selectedScope]
+  );
   const mounted = React.useRef(false);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
-  const activeScope = React.useRef(selectedScope);
-  React.useEffect(() => {
-    activeScope.current = selectedScope;
-  }, [selectedScope]);
-  const [generated, setOrcamento] = React.useState<ReviewedQuote | null>(null);
-
-  const orcamento = generated?.scope === selectedScope ? generated : null;
+  const [generated, setOrcamento] = React.useState<{
+    input: typeof formData;
+    quote: ReviewedQuote;
+  } | null>(null);
+  const [changed, setChanged] = React.useState(false);
+  const orcamento =
+    generated?.input === formData && generated.quote.scope === selectedScope
+      ? generated.quote
+      : null;
 
   const profileRef = useMemoFirebase(() => {
     if (!db || !user) return null;
@@ -96,24 +100,54 @@ export function NaiQuoteComponent({
     submitting.current = true;
     setLoading(true);
     setOrcamento(null);
+    setChanged(false);
+    setNotice("");
+    const submitted = revision.current;
+    const outdated = () => submitted !== revision.current;
 
+    // The server action cannot be revoked. Only stop waiting before a card write starts.
+    const controller = new AbortController();
+    waiting.current = controller;
+    setGenerating(true);
+    const { signal } = controller;
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 90000);
+    const stopped = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
     try {
-      const res = await gerarOrcamentoComNai(
-        {
-          ...formData,
-          servicosDesejados: selectedScope || undefined,
-          quantidadeFuncionarios: Number(formData.quantidadeFuncionarios),
-          grauDeRisco: Number(formData.grauDeRisco) as 1 | 2 | 3 | 4,
-        },
-        await getActionIdToken()
-      );
-
-      if (!mounted.current || activeScope.current !== selectedScope) return;
+      const token = await Promise.race([getActionIdToken(), stopped]);
+      signal.throwIfAborted();
+      if (outdated()) return;
+      const res = await Promise.race([
+        gerarOrcamentoComNai(
+          {
+            ...formData,
+            servicosDesejados: selectedScope || undefined,
+            quantidadeFuncionarios: Number(formData.quantidadeFuncionarios),
+            grauDeRisco: Number(formData.grauDeRisco) as 1 | 2 | 3 | 4,
+          },
+          token
+        ),
+        stopped,
+      ]);
+      signal.throwIfAborted();
+      clearTimeout(timeout);
+      waiting.current = null;
+      if (mounted.current) setGenerating(false);
+      if (outdated()) return;
       if (res.sucesso && res.orcamento) {
-        setOrcamento({ ...res.orcamento, company: formData.nomeEmpresa, scope: selectedScope });
+        setOrcamento({
+          input: formData,
+          quote: { ...res.orcamento, company: formData.nomeEmpresa, scope: selectedScope },
+        });
 
         if (db && profile) {
           const companyId = parseClaims(profile).tenantId || "leads";
+          const reference = res.orcamento.pacotes[1] ?? res.orcamento.pacotes[0];
           const taskData = {
             title: `Proposta de Elite: ${formData.nomeEmpresa}`,
             companyId,
@@ -123,7 +157,25 @@ export function NaiQuoteComponent({
             priority: "high",
             origin: "commercial_ai",
             createdAt: new Date().toISOString(),
-            totalValue: res.orcamento.pacotes[1]?.valorImplementacao || 0,
+            createdBy: user.uid,
+            description: [
+              formData.setor,
+              formData.quantidadeFuncionarios && formData.quantidadeFuncionarios + " vidas",
+              "Grau de risco " + formData.grauDeRisco,
+              selectedScope,
+              reference
+                ? "Implementação de referência do pacote " +
+                  reference.nome +
+                  ". Confirmar valores e escopo antes do envio."
+                : "Valores a conferir.",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            ...(reference &&
+            Number.isFinite(reference.valorImplementacao) &&
+            reference.valorImplementacao >= 0
+              ? { totalValue: reference.valorImplementacao }
+              : {}),
           };
 
           const tasksRef = collection(db, "companies", companyId, "tasks");
@@ -131,8 +183,9 @@ export function NaiQuoteComponent({
             await addDoc(tasksRef, taskData);
             if (!mounted.current) return;
             notifyTaskUpdated();
+            if (outdated()) return;
           } catch {
-            if (!mounted.current) return;
+            if (outdated()) return;
             toast({
               variant: "destructive",
               title: "Proposta gerada",
@@ -145,15 +198,35 @@ export function NaiQuoteComponent({
             title: "Dossiê Gerado!",
             description: "A NAI estruturou a proposta e criou o card no Funil de Vendas.",
           });
+        } else {
+          toast({
+            variant: "destructive",
+            title: "Proposta gerada",
+            description:
+              "O card não foi salvo no funil. Confira a sessão e o acesso à carteira comercial.",
+          });
         }
       } else {
         toast({ variant: "destructive", title: "Falha na NAI", description: res.mensagem });
       }
-    } catch (error) {
-      if (mounted.current) toast({ variant: "destructive", title: "Erro de Processamento" });
+    } catch {
+      if (!outdated())
+        setNotice(
+          signal.aborted
+            ? timedOut
+              ? "Tempo limite de 90 segundos atingido. Nenhum card criado. Tente novamente."
+              : "Espera interrompida. Nenhum card criado nesta tentativa."
+            : "Não foi possível gerar a proposta. Confira sua conexão e seu acesso e tente novamente."
+        );
     } finally {
+      clearTimeout(timeout);
+      waiting.current = null;
       submitting.current = false;
-      if (mounted.current) setLoading(false);
+      if (mounted.current) {
+        setGenerating(false);
+        setLoading(false);
+        setChanged(outdated());
+      }
     }
   }
 
@@ -176,7 +249,7 @@ export function NaiQuoteComponent({
             </div>
             <CardContent className="p-8">
               <form onSubmit={handleSubmit} className="space-y-5">
-                <div className="space-y-4">
+                <fieldset className="space-y-4" disabled={loading && !generating}>
                   <div className="space-y-1">
                     <label className="text-[9px] font-black uppercase text-slate-400 tracking-widest ml-1">
                       Razão Social
@@ -184,6 +257,7 @@ export function NaiQuoteComponent({
                     <Input
                       required
                       className="h-11 bg-slate-50 border-none rounded-xl font-bold shadow-inner"
+                      aria-label="Razão Social"
                       value={formData.nomeEmpresa}
                       onChange={(e) => setFormData({ ...formData, nomeEmpresa: e.target.value })}
                     />
@@ -197,6 +271,7 @@ export function NaiQuoteComponent({
                       required
                       placeholder="Ex: Construção Civil"
                       className="h-11 bg-slate-50 border-none rounded-xl font-bold shadow-inner"
+                      aria-label="Setor / Atividade"
                       value={formData.setor}
                       onChange={(e) => setFormData({ ...formData, setor: e.target.value })}
                     />
@@ -213,6 +288,7 @@ export function NaiQuoteComponent({
                         min={1}
                         step={1}
                         className="h-11 bg-slate-50 border-none rounded-xl font-bold shadow-inner"
+                        aria-label="Vidas"
                         value={formData.quantidadeFuncionarios}
                         onChange={(e) =>
                           setFormData({ ...formData, quantidadeFuncionarios: e.target.value })
@@ -225,6 +301,7 @@ export function NaiQuoteComponent({
                       </label>
                       <select
                         className="w-full h-11 bg-slate-50 border-none rounded-xl px-4 text-[11px] font-bold shadow-inner"
+                        aria-label="Grau de Risco"
                         value={formData.grauDeRisco}
                         onChange={(e) => setFormData({ ...formData, grauDeRisco: e.target.value })}
                       >
@@ -252,11 +329,12 @@ export function NaiQuoteComponent({
                       required
                       placeholder="Ex: Auditoria eSocial pendente, renovação PGR..."
                       className="min-h-[80px] bg-slate-50 border-none rounded-xl p-3 text-xs font-medium shadow-inner"
+                      aria-label="Necessidades / Dores"
                       value={formData.necessidades}
                       onChange={(e) => setFormData({ ...formData, necessidades: e.target.value })}
                     />
                   </div>
-                </div>
+                </fieldset>
 
                 <Button
                   type="submit"
@@ -270,22 +348,41 @@ export function NaiQuoteComponent({
                   )}
                   Gerar Proposta de Elite
                 </Button>
+                {generating && (
+                  <Button type="button" variant="outline" onClick={() => waiting.current?.abort()}>
+                    Interromper espera
+                  </Button>
+                )}
+                {notice && (
+                  <p role="status" className="text-sm text-slate-800">
+                    {notice}
+                  </p>
+                )}
               </form>
             </CardContent>
           </Card>
         </div>
 
         <div className="lg:col-span-2">
+          {!orcamento && !loading && (generated || changed) && (
+            <p
+              role="status"
+              className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+            >
+              Os dados da proposta mudaram. Gere uma nova versão para exportar o PDF. Os cards
+              anteriores permanecem no funil.
+            </p>
+          )}
           {!orcamento && !loading && (
-            <div className="h-full min-h-[600px] flex flex-col items-center justify-center text-center space-y-6 opacity-20 border-2 border-dashed rounded-[3rem] p-20 bg-white shadow-inner">
+            <div className="h-full min-h-[600px] flex flex-col items-center justify-center text-center space-y-6 border-2 border-dashed rounded-[3rem] p-20 bg-white shadow-inner">
               <Bot className="size-32 text-primary mb-4" />
               <div className="space-y-2 max-w-sm">
                 <p className="text-2xl font-black uppercase text-primary tracking-widest leading-tight">
                   Configurador de Propostas
                 </p>
                 <p className="text-sm font-bold text-slate-400">
-                  Preencha os dados à esquerda para que a NAI elabore a melhor estratégia de
-                  blindagem.
+                  Preencha a ficha da empresa para gerar uma proposta. O NAI cria um card para
+                  revisão no funil de vendas.
                 </p>
               </div>
             </div>
@@ -296,7 +393,7 @@ export function NaiQuoteComponent({
               <Loader2 className="size-24 animate-spin text-primary opacity-20" />
               <div className="space-y-2">
                 <p className="text-sm font-black uppercase tracking-[0.3em] text-primary animate-pulse">
-                  NAI Estruturando ROI e Cronograma...
+                  {generating ? "Elaborando proposta e cronograma…" : "Salvando o card no funil…"}
                 </p>
               </div>
             </div>
@@ -328,7 +425,7 @@ export function NaiQuoteComponent({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
                     <div className="p-6 bg-white/5 rounded-4xl border border-white/10 backdrop-blur-xs">
                       <p className="text-[10px] font-black uppercase text-white/40 mb-2">
-                        Saving Anual Projetado
+                        Economia anual estimada
                       </p>
                       <h2 className="text-4xl font-black text-emerald-400 font-headline">
                         {orcamento.roiEstimado.valorEconomiaAnual.toLocaleString("pt-BR", {
@@ -339,12 +436,12 @@ export function NaiQuoteComponent({
                       <div className="flex items-center gap-2 mt-3">
                         <ShieldCheck className="size-3 text-emerald-400" />
                         <span className="text-[9px] font-bold uppercase text-white/60">
-                          Baseado em Redução de RAT/FAP
+                          Estimativa sujeita a revisão comercial
                         </span>
                       </div>
                     </div>
                     <p className="text-sm italic text-slate-300 leading-relaxed font-medium">
-                      "{orcamento.roiEstimado.descricaoBeneficio}"
+                      {orcamento.roiEstimado.descricaoBeneficio}
                     </p>
                   </div>
                 </div>
@@ -399,7 +496,7 @@ export function NaiQuoteComponent({
                               currency: "BRL",
                             })}
                           </h4>
-                          {pacote.valorMensal && (
+                          {pacote.valorMensal != null && (
                             <Badge className="bg-accent text-primary font-black text-[8px] mt-2">
                               +{" "}
                               {pacote.valorMensal.toLocaleString("pt-BR", {
@@ -475,7 +572,7 @@ export function NaiQuoteComponent({
                     Dica Estratégica NAI:
                   </h4>
                   <p className="text-sm italic font-medium leading-relaxed">
-                    "{orcamento.dicaEstrategica}"
+                    {orcamento.dicaEstrategica}
                   </p>
                 </div>
               </div>
@@ -490,14 +587,16 @@ export function NaiQuoteComponent({
                 </Button>
                 <Button
                   onClick={async () => {
+                    const requested = revision.current;
                     try {
                       const pdf = await createQuotePdf(
                         orcamento.company,
                         orcamento.scope,
                         orcamento
                       );
-                      pdf.save("Proposta-NEXTCON.pdf");
+                      if (requested === revision.current) pdf.save("Proposta-NEXTCON.pdf");
                     } catch {
+                      if (requested !== revision.current) return;
                       toast({
                         variant: "destructive",
                         title: "Não foi possível exportar a proposta",

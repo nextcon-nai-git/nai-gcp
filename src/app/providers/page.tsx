@@ -56,6 +56,7 @@ import {
   ProviderAssessment,
   type ProviderAssessmentValues,
 } from "@/components/providers/provider-assessment";
+import { HomeCarePlanner } from "@/components/providers/home-care-planner";
 import { ProviderAccessState } from "@/components/providers/provider-access-state";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -401,18 +402,46 @@ function ProvidersManagementSession() {
     error: companiesError,
   } = useCollection(companiesQuery);
 
+  const scopedProviders = React.useMemo(
+    () =>
+      activeProvidersList.filter((p: ProviderItem) =>
+        isProviderAssociatedWithCompany(p, activeClientId)
+      ),
+    [activeProvidersList, activeClientId]
+  );
   const filteredProviders = React.useMemo(() => {
-    const term = searchTerm.toLowerCase();
-    const companyScope =
-      isGlobalAdmin && activeClientId === "unauthorized" ? "all" : activeClientId;
-    return activeProvidersList
+    const normalize = (value: unknown) =>
+      typeof value === "string"
+        ? value
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase()
+        : "";
+    const terms = normalize(searchTerm)
+      .trim()
+      .replace(/([a-z])\/(?=[a-z]{2}(?:\s|$))/g, "$1 ")
+      .split(/\s+/)
+      .filter(Boolean);
+    return scopedProviders
       .filter((p: ProviderItem) => {
-        if (!isProviderAssociatedWithCompany(p, companyScope)) return false;
-        return (
-          (p.name || p.displayName || "").toLowerCase().includes(term) ||
-          (p.cnpj || "").includes(term) ||
-          (p.profession || "").toLowerCase().includes(term) ||
-          (p.specialty || p.category || "").toLowerCase().includes(term)
+        if (!terms.length) return true;
+        const fields = [
+          p.name,
+          p.displayName,
+          p.profession,
+          p.specialty,
+          p.category,
+          p.operationalFunction,
+          p.city,
+          p.state,
+        ].map(normalize);
+        const identifier = normalize(String(p.cnpj || "")).replace(/[^a-z0-9]/g, "");
+        return terms.every(
+          (term) =>
+            fields.some((field) => field.includes(term)) ||
+            (/^[a-z0-9./-]+$/.test(term) &&
+              /\d/.test(term) &&
+              identifier.includes(term.replace(/[^a-z0-9]/g, "")))
         );
       })
       .sort((a: ProviderItem, b: ProviderItem) => {
@@ -422,7 +451,7 @@ function ProvidersManagementSession() {
         if (!aHasPhoto && bHasPhoto) return 1;
         return (a.name || a.displayName || "").localeCompare(b.name || b.displayName || "");
       });
-  }, [activeProvidersList, searchTerm, activeClientId, isGlobalAdmin]);
+  }, [scopedProviders, searchTerm]);
 
   React.useLayoutEffect(() => {
     setEditingProvider(null);
@@ -1199,10 +1228,14 @@ function ProvidersManagementSession() {
         </div>
       </header>
 
+      {user && !isLoading && !providersError && (
+        <HomeCarePlanner providers={scopedProviders} matches={filteredProviders} />
+      )}
       <div className="relative group">
         <Search className="absolute left-4 top-3.5 size-5 text-slate-300 group-focus-within:text-primary transition-colors" />
         <Input
-          placeholder="Pesquisar por nome, profissão ou especialidade..."
+          aria-label="Pesquisar prestadores"
+          placeholder="Nome, documento, profissão, especialidade ou cidade/UF..."
           className="pl-12 h-12 bg-white border-none shadow-xs rounded-xl font-medium"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
@@ -1383,6 +1416,11 @@ function ProvidersManagementSession() {
                             >
                               Acesso restrito de prestador · somente CNPJs e cards
                             </Link>
+                          )}
+                          {(provider.city || provider.state) && (
+                            <p className="mt-1 text-xs font-medium text-slate-600">
+                              {[provider.city, provider.state].filter(Boolean).join("/")}
+                            </p>
                           )}
                           <p className="text-[9px] text-slate-400 font-bold uppercase mt-1">
                             Vínculo: {provider.id}

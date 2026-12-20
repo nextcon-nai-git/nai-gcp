@@ -9,6 +9,8 @@ import {
   isNumericOmieOrder,
   fiscalStatusLabel,
   type FiscalPage,
+  type FiscalReceipt,
+  receiptLabel,
   type InvoiceQuery,
 } from "@/lib/financial/nfse";
 const card = "rounded-xl border border-slate-700 bg-slate-900 p-5";
@@ -26,6 +28,118 @@ async function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
     signal.removeEventListener("abort", cancel);
   }
 }
+function Receipt({ data }: { data: FiscalReceipt }) {
+  const number =
+    typeof data.receiptNumber === "string" && /^\d{1,10}$/.test(data.receiptNumber)
+      ? data.receiptNumber
+      : "";
+  const rps = receiptLabel(data.receiptStatus),
+    batch = receiptLabel(data.batchStatus);
+  if (!number && !rps && !batch) return null;
+  return (
+    <span className="mt-1 block text-xs">
+      {(number || rps) && (
+        <span className="block">
+          RPS{number ? " " + number : ""}
+          {rps ? " · " + rps : ""}
+        </span>
+      )}
+      {batch && <span className="block">Lote · {batch}</span>}
+    </span>
+  );
+}
+function money(cents: number) {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+type SummaryPage = Pick<FiscalPage, "cnpj" | "environment" | "page" | "pages" | "total"> & {
+  excluded: number;
+  entries: Pick<FiscalPage["invoices"][number], "id" | "status" | "issWithheld" | "amountCents">[];
+};
+function summarizePage(page: FiscalPage): SummaryPage {
+  const { cnpj, environment, pages, total } = page;
+  return {
+    cnpj,
+    environment,
+    pages,
+    total,
+    page: page.page,
+    excluded: page.omissions?.length || 0,
+    entries: page.invoices.map(({ id, status, issWithheld, amountCents }) => ({
+      id,
+      status,
+      issWithheld,
+      amountCents,
+    })),
+  };
+}
+function FiscalSummary({ parts }: { parts: SummaryPage[] }) {
+  const first = parts[0];
+  if (!first || !first.total) return null;
+  const rows = parts.flatMap((r) => r.entries);
+  const excluded = parts.reduce((n, r) => n + r.excluded, 0);
+  const all = parts.length === first.pages;
+  const seen = new Set(rows.map((i) => i.id));
+  if (
+    seen.size !== rows.length ||
+    rows.length + excluded > first.total ||
+    (all && rows.length + excluded !== first.total) ||
+    parts.some((r) => r.page < 1 || r.page > first.pages)
+  ) {
+    return (
+      <p className="mt-4 text-amber-200">
+        Totais indisponíveis. Os registros entre páginas mudaram ou estão repetidos. Reinicie a
+        consulta.
+      </p>
+    );
+  }
+  const billed = rows.filter((i) => i.status === "billed");
+  const buckets = [
+    ["Bruto faturado", billed],
+    ["Com retenção do ISS", billed.filter((i) => i.issWithheld === true)],
+    ["Sem retenção do ISS", billed.filter((i) => i.issWithheld === false)],
+    ["Retenção não informada", billed.filter((i) => i.issWithheld === undefined)],
+  ] as const;
+  const sums = buckets.map(([, items]) => items.reduce((sum, i) => sum + i.amountCents, 0));
+  if (sums.some((n) => !Number.isSafeInteger(n))) return <p>Totais fora do limite de precisão.</p>;
+  return (
+    <section
+      aria-label="Conferência do ISS"
+      className="mt-4 rounded-xl border border-slate-600 bg-slate-950/60 p-4 text-sm"
+    >
+      <h3 className="font-semibold">
+        {all && !excluded ? "Faturamento do período" : "Subtotal parcial"} · {parts.length} de{" "}
+        {first.pages} página(s) consultada(s)
+      </h3>
+      <p className="my-2 text-slate-300">
+        {billed.length} faturada(s) · {rows.filter((i) => i.status === "cancelled").length}{" "}
+        cancelada(s) · {rows.filter((i) => i.status === "not_billed").length} não faturada(s) ·{" "}
+        {excluded} pendente(s) de validação.
+      </p>
+      <dl className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        {buckets.map(([label, items], i) => (
+          <div key={label}>
+            <dt className="text-slate-300">
+              {label} ({items.length})
+            </dt>
+            <dd className="text-base font-bold tabular-nums">
+              {items.length ? money(sums[i]) : "—"}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-3 text-xs text-slate-300">
+        Valores brutos das notas faturadas, separados pela retenção indicada no Omie. O ISS devido e
+        o pagamento exigem conferência própria. O retorno do RPS e do lote não confirma autorização
+        fiscal.
+      </p>
+      {!all && (
+        <p className="mt-2 text-amber-200">
+          Avance pelas páginas para incluir os demais registros.
+        </p>
+      )}
+    </section>
+  );
+}
 export function FiscalWorkspace() {
   const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
   if (isUserLoading) return <p role="status">Verificando acesso às notas fiscais…</p>;
@@ -37,6 +151,7 @@ function FiscalSession() {
   const { user } = useUser();
   const [result, setResult] = useState<FiscalPage | null>(null);
   const [query, setQuery] = useState<InvoiceQuery | null>(null);
+  const [parts, setParts] = useState<SummaryPage[]>([]);
   const [pendingPages, setPendingPages] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -50,6 +165,7 @@ function FiscalSession() {
     setResult(null);
     setQuery(null);
     setPendingPages([]);
+    setParts([]);
     setError("");
     setBusy(false);
     return () => {
@@ -57,7 +173,7 @@ function FiscalSession() {
       controller.current?.abort();
     };
   }, [user]);
-  async function load(q: InvoiceQuery) {
+  async function load(q: InvoiceQuery, restart = false) {
     if (!user || running.current) return;
     const current = epoch.current;
     const abort = new AbortController();
@@ -82,6 +198,7 @@ function FiscalSession() {
       setResult(null);
       setQuery(null);
       setPendingPages([]);
+      setParts([]);
     }
     try {
       const token = await abortable(user.getIdToken(), abort.signal);
@@ -101,13 +218,28 @@ function FiscalSession() {
         setResult(null);
         setQuery(null);
         setPendingPages([]);
+        setParts([]);
       }
       const data = await abortable(response.json(), abort.signal);
       if (current !== epoch.current) return;
       if (!response.ok) throw new Error(data.error || "Consulta indisponível.");
       const page: FiscalPage = data;
+      const part = summarizePage(page);
+      const changed =
+        restart ||
+        !query ||
+        query.start !== q.start ||
+        query.end !== q.end ||
+        query.environment !== q.environment ||
+        query.provider !== q.provider ||
+        !result ||
+        result.cnpj !== part.cnpj ||
+        result.environment !== part.environment ||
+        result.total !== part.total ||
+        result.pages !== part.pages;
+      setParts((old) => (changed ? [part] : [...old.filter((r) => r.page !== part.page), part]));
       setPendingPages((previous) => {
-        const pages = previous.filter((n) => n !== page.page && n <= page.pages);
+        const pages = (changed ? [] : previous).filter((n) => n !== page.page && n <= page.pages);
         if (page.omissions?.length) pages.push(page.page);
         return pages.sort((a, b) => a - b);
       });
@@ -128,13 +260,16 @@ function FiscalSession() {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    void load({
-      provider: "omie",
-      page: 1,
-      start: String(form.get("start")),
-      end: String(form.get("end")),
-      environment: form.get("environment") as "H" | "P",
-    });
+    void load(
+      {
+        provider: "omie",
+        page: 1,
+        start: String(form.get("start")),
+        end: String(form.get("end")),
+        environment: form.get("environment") as "H" | "P",
+      },
+      true
+    );
   }
   return (
     <main className="min-h-screen space-y-6 bg-slate-950 p-6 text-slate-100">
@@ -245,6 +380,7 @@ function FiscalSession() {
             {result.total} registros no Omie. “Faturada” é o status do ERP e não substitui a
             conferência da autorização fiscal.
           </p>
+          {!error && !busy && <FiscalSummary parts={parts} />}
           {pendingPages.length > 0 && (
             <div
               role="alert"
@@ -274,6 +410,7 @@ function FiscalSession() {
                                 <span> · OS {diagnostic.orderNumber}</span>
                               )}{" "}
                               · Fora das notas validadas e dos totais financeiros.
+                              <Receipt data={diagnostic} />
                             </span>
                           )}
                       </li>
@@ -321,6 +458,7 @@ function FiscalSession() {
                       <td className="p-3">
                         {invoice.number || "Sem número"}
                         <p className="text-slate-400">OS {invoice.orderNumber || "—"}</p>
+                        <Receipt data={invoice} />
                       </td>
                       <td className="p-3">{invoice.customer}</td>
                       <td className="whitespace-nowrap p-3">
@@ -332,7 +470,21 @@ function FiscalSession() {
                           currency: "BRL",
                         })}
                       </td>
-                      <td className="p-3">{fiscalStatusLabel[invoice.status]}</td>
+                      <td className="p-3">
+                        {fiscalStatusLabel[invoice.status]}
+                        {invoice.status === "billed" && (
+                          <p className="mt-1 text-xs text-slate-300">
+                            {invoice.issWithheld === true
+                              ? "ISS retido"
+                              : invoice.issWithheld === false
+                                ? "ISS sem retenção"
+                                : "Retenção de ISS não informada"}
+                            {invoice.issCents !== undefined
+                              ? " · ISS " + money(invoice.issCents)
+                              : ""}
+                          </p>
+                        )}
+                      </td>
                       <td className="p-3">
                         {invoice.issuerCity || "Município não informado"}
                         <p className="text-slate-400">

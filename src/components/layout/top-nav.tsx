@@ -229,7 +229,14 @@ export function TopNav() {
   ]);
 
   const handleClientChange = (newClientId: string) => {
-    if (!canBrowseAllCompanies && !authorizedCompanies.includes(newClientId)) return;
+    if (isSgiLoading || directoryLoading || directoryError) return;
+    if (newClientId === "all") {
+      if (!canBrowseAllCompanies) return;
+    } else if (
+      !filteredCompanies.some((company) => company.id === newClientId) ||
+      (!canBrowseAllCompanies && !authorizedCompanies.includes(newClientId))
+    )
+      return;
     setActiveClientId(newClientId);
 
     // Most modules react to SGI context and must keep their current route.
@@ -354,12 +361,13 @@ export function TopNav() {
         <button
           type="button"
           onClick={(event) => openCommand(event.currentTarget)}
-          className="relative group flex-1 min-w-0 hidden md:flex items-center justify-between gap-2 h-10 px-3.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 rounded-xl transition-all cursor-pointer text-left shadow-inner"
+          aria-label="Buscar ações e clientes"
+          className="relative group flex shrink-0 md:flex-1 md:min-w-0 items-center justify-between gap-2 h-10 px-2 md:px-3.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 rounded-xl transition-all cursor-pointer text-left shadow-inner"
           title="Abrir busca global e comandos rápidos (⌘K)"
         >
           <div className="flex items-center gap-2.5 text-slate-400 group-hover:text-primary transition-colors min-w-0">
             <Search className="size-4 shrink-0 text-slate-400 group-hover:text-primary" />
-            <span className="text-xs font-medium text-slate-500 group-hover:text-slate-700 truncate">
+            <span className="hidden md:inline text-xs font-medium text-slate-500 group-hover:text-slate-700 truncate">
               Buscar ações, clientes, documentos (ASO, PGR)...
             </span>
           </div>
@@ -528,6 +536,7 @@ export function TopNav() {
 
       {/* Modal de Busca Global e Ações Rápidas (Cmd+K) */}
       <GlobalCommandPalette
+        key={user?.uid}
         open={commandOpen}
         onOpenChange={setCommandOpen}
         onCloseAutoFocus={(event) => {

@@ -110,6 +110,7 @@ import {
   applyAvpOverrides,
   getAvpSnapshot,
   patchAvpQueue,
+  resolveAvpConflict,
   readPrivateAvpSheet,
   syncAvpSource,
 } from "./avp-sheet-sync";
@@ -578,4 +579,96 @@ it("concilia situação, urgência e preços da mesma versão sem revelar campos
   expect(changed.review?.lines).toMatchObject({ conflicts: [75], price: [], status: [75] });
   expect(changed.items[0].valorAso).toBe("35");
   expect(changed.review?.queue.margin).toBe(500);
+});
+
+it("resolve apenas o campo escolhido, sem alterar a origem ou colocar valores na auditoria", async () => {
+  const item = seed();
+  const id = item.id;
+  const path = `${meta}/versions/version-one/rows/${id}`;
+  const revision = await patchAvpQueue(
+    "version-one:0",
+    [
+      {
+        id,
+        fields: { status: "AGENDADO", valorAso: "77", observacoes: "anotação local sintética" },
+      },
+    ],
+    "editor"
+  );
+  const changed = { ...item, status: "EXAME FEITO", valorAso: "66" };
+  mock.docs.set(path, changed);
+  const view = await getAvpSnapshot(true);
+  expect(view.review?.revision).toBe(revision);
+  expect(view.review?.disputes).toEqual([
+    { id, field: "status", line: 2, reason: "value", source: "EXAME FEITO", local: "AGENDADO" },
+    { id, field: "valorAso", line: 2, reason: "value", source: "66", local: "77" },
+  ]);
+  expect((await getAvpSnapshot()).review).toBeUndefined();
+  await expect(
+    patchAvpQueue(revision, [{ id, fields: { status: "AGENDADO" } }], "editor")
+  ).rejects.toThrow("REVIEW_REQUIRED");
+  await expect(
+    resolveAvpConflict(revision, { id, field: "observacoes", choice: "source" }, "revisor")
+  ).rejects.toThrow("CONFLICT");
+  const next = await resolveAvpConflict(
+    revision,
+    { id, field: "status", choice: "local" },
+    "revisor"
+  );
+  expect(next).not.toBe(revision);
+  expect((await getAvpSnapshot()).items[0]).toMatchObject({ status: "AGENDADO", valorAso: "66" });
+  expect((await getAvpSnapshot()).conflicts).toEqual([{ id, field: "valorAso" }]);
+  const other = { id, field: "valorAso", choice: "source" as const };
+  await expect(resolveAvpConflict(revision, other, "revisor")).rejects.toThrow("CONFLICT");
+  await resolveAvpConflict(next, other, "revisor");
+  expect((await getAvpSnapshot()).conflicts).toEqual([]);
+  expect(mock.docs.get(path)).toEqual(changed);
+  expect(mock.docs.get(`${meta}/overrides/${id}`)?.fields).toEqual({
+    status: "AGENDADO",
+    observacoes: "anotação local sintética",
+  });
+  const audit = [...mock.docs.values()].filter((doc) => doc.action === "QUEUE_CONFLICT_RESOLVED");
+  expect(audit).toHaveLength(2);
+  expect(audit[0]).toMatchObject({
+    actor: "revisor",
+    id,
+    field: "status",
+    choice: "local",
+    revision,
+  });
+  expect(JSON.stringify(audit)).not.toMatch(/anotação|AGENDADO|EXAME FEITO|Pessoa/);
+  mock.docs.set(path, { ...changed, status: "NÃO INICIADO" });
+  expect((await getAvpSnapshot()).conflicts).toEqual([{ id, field: "status" }]);
+});
+
+it("protege a chave Pix, recusa clínica alterada, identidade ambígua e sincronização concorrente", async () => {
+  const item = seed();
+  const id = item.id;
+  const path = `${meta}/versions/version-one/rows/${id}`;
+  const revision = await patchAvpQueue(
+    "version-one:0",
+    [{ id, fields: { chavePix: "sintetica-1234" } }],
+    "editor"
+  );
+  mock.docs.set(path, { ...item, nomeClinica: "Clínica sintética", chavePix: "sintetica-5678" });
+  const resolution = { id, field: "chavePix", choice: "local" as const };
+  expect((await getAvpSnapshot(true)).review?.disputes?.[0]).toMatchObject({
+    source: "••••5678",
+    local: "••••1234",
+    reason: "clinic",
+  });
+  await expect(resolveAvpConflict(revision, resolution, "revisor")).rejects.toThrow(
+    "CLINIC_CHANGED"
+  );
+  mock.docs.set(path, { ...item, sourceIdentityAmbiguous: true });
+  expect((await getAvpSnapshot(true)).review?.disputes?.[0]).toMatchObject({
+    local: "",
+    reason: "identity",
+  });
+  await expect(
+    resolveAvpConflict(revision, { ...resolution, choice: "source" }, "revisor")
+  ).rejects.toThrow("AMBIGUOUS_IDENTITY");
+  mock.docs.set(meta, { ...mock.docs.get(meta), leaseUntil: Date.now() + 10000 });
+  await expect(resolveAvpConflict(revision, resolution, "revisor")).rejects.toThrow("CONFLICT");
+  expect((await getAvpSnapshot()).revision).toBe(revision);
 });

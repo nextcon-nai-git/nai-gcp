@@ -461,6 +461,115 @@ describe("production workspace", () => {
     expect(host.textContent).not.toContain("Vence hoje");
     expect(host.textContent).toContain("Prazo vencido");
   });
+  it("separa o valor, a justificativa e a aprovação de cada replanejamento", async () => {
+    const data = structuredClone(book);
+    const record = data.records[0];
+    record.cycles[0].contractedCents = 12345;
+    record.cycles.push({
+      ...structuredClone(record.cycles[0]),
+      id: "cycle_two",
+      period: "2026-11",
+      contractedCents: 90500,
+    });
+    state.fetch.mockResolvedValue(reply({ book: data, companies: [company] }));
+    await render();
+    await selectRecord();
+    const select = Array.from(host.querySelectorAll("select")).find((s) =>
+      Array.from(s.options).some((o) => o.value === "cycle_two")
+    )!;
+    const replan = () =>
+      Array.from(host.querySelectorAll("form")).find((f) =>
+        f.textContent?.includes("Aplicar revisão ao ciclo planejado")
+      )!;
+    const amount = () => replan().querySelector<HTMLInputElement>('input[name="value"]')!;
+    const reason = () => replan().querySelector<HTMLTextAreaElement>('[name="reason"]')!;
+    const approval = () =>
+      replan().querySelector<HTMLInputElement>('input[type="checkbox"][required]')!;
+    expect(amount().value).toBe("905");
+    amount().value = "2000";
+    reason().value = "Motivo do segundo ciclo";
+    approval().checked = true;
+    await act(async () => {
+      select.value = "r1_initial";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(amount().value).toBe("123.45");
+    expect(reason().value).toBe("");
+    expect(approval().checked).toBe(false);
+    expect(state.fetch).toHaveBeenCalledTimes(1);
+  });
+  it("oculta e desabilita o editor de um contrato excluído da busca sem perder o rascunho", async () => {
+    const data = structuredClone(book);
+    data.records[0].companyName = "Indústria Simulada";
+    data.records.push({
+      ...structuredClone(data.records[0]),
+      id: "r2",
+      name: "Serviço adicional",
+      companyName: "Segunda matriz",
+    });
+    state.fetch.mockResolvedValue(reply({ book: data, companies: [company] }));
+    await render();
+    await selectRecord();
+    const input = Array.from(host.querySelectorAll("label"))
+      .find((l) => l.textContent?.includes("Buscar cliente, CNPJ ou contrato"))!
+      .querySelector("input")!;
+    const search = async (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          text
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const editor = host.querySelector("#production-record")!;
+    const draft = editor.querySelector<HTMLInputElement>('[name="measuredCents"]')!;
+    draft.value = "78.45";
+    await search(" industria  ");
+    expect(host.querySelector('option[value="r1"]')).not.toBeNull();
+    expect(editor.closest("[hidden]")).toBeNull();
+    await search("segunda");
+    expect(host.querySelector('option[value="r1"]')).toBeNull();
+    expect(host.querySelector('option[value="r2"]')).not.toBeNull();
+    expect(editor.closest("[hidden]")).not.toBeNull();
+    expect(draft.matches(":disabled")).toBe(true);
+    await click("Limpar busca do registro");
+    expect(editor.closest("[hidden]")).toBeNull();
+    expect(
+      host.querySelector<HTMLInputElement>('#production-record [name="measuredCents"]')!.value
+    ).toBe("78.45");
+    expect(state.fetch).toHaveBeenCalledTimes(1);
+  });
+  it("filtra os próximos sete dias pela data de Brasília, inclusive na virada de ano", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-01T02:59:59.500Z"));
+    const data = structuredClone(book);
+    const record = data.records[0];
+    record.commercial[0].due = "2026-12-31";
+    record.commercial[1].due = "2027-01-01";
+    record.commercial[2].due = "2027-01-07";
+    record.cycles[0].cards[0].due = "2027-01-08";
+    state.fetch.mockResolvedValue(reply({ book: data, companies: [company] }));
+    await render();
+    await click("Próximos 7 dias");
+    const rows = () =>
+      Array.from(host.querySelectorAll('[aria-label="Fila de prioridades"] tbody tr')).map(
+        (tr) => tr.textContent
+      );
+    expect(rows()).toEqual([
+      expect.stringContaining("01/01/2027"),
+      expect.stringContaining("07/01/2027"),
+    ]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(rows()).toEqual([
+      expect.stringContaining("07/01/2027"),
+      expect.stringContaining("08/01/2027"),
+    ]);
+    await click("Limpar filtros da fila");
+    expect(rows()).toHaveLength(9);
+    expect(state.fetch).toHaveBeenCalledTimes(1);
+  });
   it("never carries edited billing values into a different cycle", async () => {
     const cycles = structuredClone(book);
     cycles.records[0].cycles[0].measuredCents = 10000;

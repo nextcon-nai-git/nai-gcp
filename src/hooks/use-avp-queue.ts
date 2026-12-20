@@ -9,7 +9,7 @@ import {
 import { useUser } from "@/firebase";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
 import type { AvpCampaignCount } from "@/lib/avp-queue-exam-counts";
-import type { AvpQueueReview } from "@/lib/avp-queue-review";
+import type { AvpQueueReview, AvpResolution } from "@/lib/avp-queue-review";
 import { avpElapsedDays } from "@/lib/avp-costs";
 
 const stringFields: (keyof GrupoAvpAso)[] = [
@@ -264,6 +264,69 @@ export function useAvpQueue(userId: string | null) {
     };
   }, [refresh]);
 
+  const resolveConflict = useCallback(
+    async (expected: string, resolution: AvpResolution) => {
+      if (
+        !ready ||
+        !userId ||
+        user?.uid !== userId ||
+        identity.current !== scope ||
+        pendingWrites.current ||
+        !expected ||
+        expected !== revision.current ||
+        current.current.review?.revision !== expected ||
+        syncState.status !== "CONNECTED"
+      )
+        return;
+      const epoch = identityEpoch.current;
+      const active = () => identity.current === scope && epoch === identityEpoch.current;
+      pendingWrites.current++;
+      refreshGeneration.current++;
+      setSyncState((old) => ({ ...old, saving: true, error: null }));
+      let failed: string | null = null;
+      try {
+        const token = await user.getIdToken();
+        if (!active()) return;
+        const response = await fetch("/api/clients/grupo-avp/queue", {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: expected, resolution }),
+          signal: AbortSignal.timeout(75000),
+        });
+        if (!active()) return;
+        if (response.status === 401 || response.status === 403) {
+          revision.current = "";
+          const empty = { owner: scope, items: [] };
+          current.current = empty;
+          setQueue(empty);
+          try {
+            localStorage.removeItem("nai_grupo_avp_asos_cache:" + userId);
+          } catch {
+            /* The in-memory data was cleared. */
+          }
+        }
+        const data = await response.json();
+        if (!response.ok || !data.success || !data.revision)
+          throw new Error(data.error || "Não foi possível confirmar a decisão.");
+      } catch (error) {
+        failed =
+          error instanceof Error ? error.message : "Atualize a fila para conferir a decisão.";
+      } finally {
+        if (active()) {
+          // Never preview the chosen value optimistically. Read the committed version.
+          const next = { ...current.current, review: undefined };
+          current.current = next;
+          setQueue(next);
+          pendingWrites.current--;
+          setSyncState((old) => ({ ...old, saving: false }));
+          await refresh();
+          if (active() && failed) setSyncState((old) => ({ ...old, error: failed }));
+        }
+      }
+    },
+    [ready, userId, user, scope, syncState.status, refresh]
+  );
+
   const updateAsos = useCallback(
     (update: GrupoAvpAso[] | ((items: GrupoAvpAso[]) => GrupoAvpAso[])) => {
       if (!userId || !ready || identity.current !== scope) return false;
@@ -312,6 +375,22 @@ export function useAvpQueue(userId: string | null) {
             fields: avpQueueEditFields(source.get(item.id)!, item),
           }))
           .filter((item) => Object.keys(item.fields).length);
+        const disputes = current.current.review?.disputes;
+        if (
+          disputes?.length &&
+          changes.some((change) =>
+            disputes.some(
+              (item) => item.id === change.id && Object.hasOwn(change.fields, item.field)
+            )
+          )
+        ) {
+          setSyncState((old) => ({
+            ...old,
+            error:
+              "Há um campo em conflito. Abra “Conferir planilha e fila do NAI” e escolha qual valor manter antes de editar.",
+          }));
+          return false;
+        }
         if (changes.length > 100) {
           setSyncState((old) => ({
             ...old,
@@ -390,6 +469,7 @@ export function useAvpQueue(userId: string | null) {
   return {
     campaignCount: ready && queue.owner === scope ? (queue.campaignCount ?? null) : null,
     review: ready && queue.owner === scope ? queue.review : undefined,
+    resolveConflict,
     asosList: visibleItems,
     updateAsos,
     syncState,

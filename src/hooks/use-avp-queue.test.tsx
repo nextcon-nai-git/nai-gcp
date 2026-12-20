@@ -253,3 +253,105 @@ it("keeps the comparison scoped to the server response and clears it when the se
   await view.render(<Probe />);
   expect(queue.review).toBeUndefined();
 });
+
+const decision = { id: source.id, field: "status", choice: "local" as const };
+const disputed = {
+  status: "CONNECTED",
+  revision: "v1",
+  items: [source],
+  review: { revision: "v1", disputes: [{ ...decision, local: "private-local-value" }] },
+};
+
+it("recarrega o resultado da decisão individual, sem aplicar antes da resposta nem salvar a revisão em cache", async () => {
+  const write = deferred<Response>();
+  m.fetch
+    .mockResolvedValueOnce(response(disputed))
+    .mockReturnValueOnce(write.promise)
+    .mockResolvedValueOnce(
+      response({
+        status: "CONNECTED",
+        revision: "v2",
+        items: [{ ...source, status: "AGENDADO" }],
+      })
+    );
+  await view.render(<Probe />);
+  expect(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")).not.toContain(
+    "private-local-value"
+  );
+  await act(async () => {
+    await queue.resolveConflict("v0", decision);
+  });
+  expect(m.fetch).toHaveBeenCalledOnce();
+  let result: Promise<void>;
+  await act(async () => {
+    result = queue.resolveConflict("v1", decision);
+    await queue.resolveConflict("v1", decision);
+  });
+  expect(m.fetch).toHaveBeenCalledTimes(2);
+  expect(queue.asosList[0].status).toBe(source.status);
+  expect(queue.syncState.saving).toBe(true);
+  expect(JSON.parse(m.fetch.mock.calls[1][1].body)).toEqual({
+    revision: "v1",
+    resolution: decision,
+  });
+  await act(async () => {
+    write.resolve(response({ success: true, revision: "v2" }));
+    await result;
+  });
+  expect(m.fetch).toHaveBeenCalledTimes(3);
+  expect(queue.asosList[0].status).toBe("AGENDADO");
+  expect(queue.syncState.saving).toBe(false);
+  expect(queue.review).toBeUndefined();
+});
+
+it("não continua a decisão de uma sessão encerrada", async () => {
+  const write = deferred<Response>();
+  m.fetch.mockResolvedValueOnce(response(disputed)).mockReturnValueOnce(write.promise);
+  await view.render(<Probe />);
+  let result: Promise<void>;
+  await act(async () => {
+    result = queue.resolveConflict("v1", decision);
+  });
+  await changeSession("logout");
+  await act(async () => {
+    write.resolve(response({ success: true, revision: "v2" }));
+    await result;
+  });
+  expect(m.fetch).toHaveBeenCalledTimes(2);
+  expect(queue.asosList).toEqual([]);
+  expect(queue.review).toBeUndefined();
+});
+
+it("mantém a comparação visível e impede que o editor comum substitua uma divergência", async () => {
+  m.fetch.mockResolvedValueOnce(response(disputed));
+  await view.render(<Probe />);
+  await act(async () => {
+    expect(queue.updateAsos([{ ...source, status: "AGENDADO" }])).toBe(false);
+  });
+  expect(queue.syncState.error).toContain("Conferir planilha");
+  expect(queue.review?.revision).toBe("v1");
+  expect(queue.asosList[0].status).toBe(source.status);
+  expect(m.fetch).toHaveBeenCalledOnce();
+});
+
+it("descarta a decisão antiga após resposta concorrente e mostra a versão mais recente", async () => {
+  m.fetch
+    .mockResolvedValueOnce(response(disputed))
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "A fila mudou." }), { status: 409 })
+    )
+    .mockResolvedValueOnce(
+      response({ ...disputed, revision: "v2", review: { ...disputed.review, revision: "v2" } })
+    );
+  await view.render(<Probe />);
+  await act(async () => {
+    await queue.resolveConflict("v1", decision);
+  });
+  expect(queue.review?.revision).toBe("v2");
+  expect(queue.syncState.error).toBe("A fila mudou.");
+  expect(queue.syncState.saving).toBe(false);
+  await act(async () => {
+    await queue.resolveConflict("v1", decision);
+  });
+  expect(m.fetch).toHaveBeenCalledTimes(3);
+});

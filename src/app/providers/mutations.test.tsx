@@ -656,3 +656,122 @@ describe("provider operator writes", () => {
     expect(v.button("Salvar cadastro profissional").disabled).toBe(false);
   });
 });
+
+describe("escala de Home Care e pesquisa em prestadores", () => {
+  const text = () => v.container.textContent?.replace(/\s+/g, " ");
+  const start = async () => {
+    m.scope = "a";
+    m.providers = [
+      { ...provider(), city: "São Paulo", state: "SP", profession: "Técnico de enfermagem" },
+      { ...provider(), id: "other", name: "Outro vínculo", servedCompanies: ["b"] },
+      { ...provider(), id: "inactive", name: "Inativo", active: false },
+      { ...provider(), id: "archived", name: "Arquivado", isDeleted: true },
+    ];
+    await v.render(<Page />);
+    await v.click("Home Care");
+  };
+  const dates = async (from = "2024-02-26", to = "2024-03-04") => {
+    await v.input('[name="care-start"]', from);
+    await v.input('[name="care-end"]', to);
+  };
+  const day = async (i: number, row = 0) => {
+    const boxes = v.container
+      .querySelectorAll("fieldset")
+      [row].querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    await act(async () => boxes[i].click());
+  };
+  const choose = () => v.input('[name="care-provider"]', "provider-test");
+  it("filtra município, UF, profissão e documento sem misturar empresas", async () => {
+    await start();
+    await v.click("Home Care");
+    const input = '[aria-label="Pesquisar prestadores"]';
+    await v.input(input, "  tecnico sao paulo/SP ");
+    expect(text()).toContain("Profissional sintético");
+    expect(text()).not.toMatch(/Inativo|Outro vínculo|Arquivado/);
+    await v.input(input, "11.222.333/0001-81");
+    expect(text()).toContain("Profissional sintético");
+    await v.input(input, "11.222.333/0001-80");
+    expect(text()).not.toContain("Profissional sintético");
+  });
+  it("limita a simulação aos ativos autorizados e não soma um mesmo cadastro novamente", async () => {
+    await start();
+    const options = () => v.container.querySelector('[name="care-provider"]')?.textContent;
+    expect(options()).toContain("Profissional sintético");
+    expect(options()).not.toMatch(/Inativo|Outro vínculo|Arquivado/);
+    await choose();
+    expect(options()).not.toContain("Profissional sintético");
+    await dates();
+    await day(0);
+    await day(3);
+    await v.input('[name="care-daily"]', "2");
+    await v.input('[name="care-price"]', "10,05");
+    expect(text()).toContain("Total previsto · 6 sessões · R$ 60,30");
+    expect(text()).toContain("Realização não informada");
+    await v.input('[name="care-done"]', "4");
+    expect(text()).toContain("2 restantes");
+    await v.input('[name="care-done"]', "7");
+    expect(text()).toContain("1 acima do previsto");
+    await v.click("Home Care");
+    await v.click("Home Care");
+    expect(text()).toContain("60,30");
+    m.scope = "b";
+    await v.render(<Page />);
+    await v.click("Home Care");
+    expect(text()).not.toMatch(/60,30|Profissional sintético/);
+    expect(options()).toContain("Outro vínculo");
+    expect(m.reserve).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it("não soma preço inválido, data invertida, agenda vazia ou prestador que perdeu o vínculo", async () => {
+    await start();
+    await choose();
+    await dates("2024-03-04", "2024-03-03");
+    expect(text()).toContain("Confira a ordem");
+    await dates("2024-03-04", "2024-03-04");
+    await day(6);
+    expect(text()).toContain("não ocorrem");
+    await day(0);
+    await v.input('[name="care-price"]', "1.234");
+    expect(text()).toContain("Total pendente");
+    await v.input('[name="care-price"]', "15.55");
+    expect(text()).toContain("15,55");
+    m.providers = [];
+    await v.render(<Page />);
+    expect(text()).toContain("Prestador indisponível");
+    expect(text()).not.toContain("15,55");
+    await v.click("Remover da simulação");
+    expect(text()).not.toContain("Total pendente");
+  });
+  it("filtra a seleção sem apagar a escala e separa realizações por período", async () => {
+    await start();
+    const find = '[aria-label="Pesquisar prestadores"]';
+    await v.input(find, "outra cidade");
+    expect(text()).toContain("Prestadores ativos disponíveis na busca · 0");
+    await v.input(find, "sao paulo");
+    expect(text()).toContain("Prestadores ativos disponíveis na busca · 1");
+    await choose();
+    await dates();
+    await day(0);
+    await v.input('[name="care-price"]', "12,55");
+    await v.input('[name="care-done"]', "1");
+    await v.input(find, "outra cidade");
+    expect(text()).toContain("Total previsto · 2 sessões · R$ 25,10");
+    expect(text()).toContain("1 restante");
+    await v.input('[name="care-end"]', "2024-03-03");
+    expect(text()).toContain("Realização não informada");
+  });
+  it("orça vagas sem fingir a realização e totaliza somente se a equipe estiver precificada", async () => {
+    await start();
+    await dates();
+    await choose();
+    await day(0);
+    await v.input('[name="care-price"]', "10,05");
+    await v.input('[name="care-provider"]', "vacancy/Fisioterapia");
+    await day(6, 1);
+    expect(text()).toContain("Total pendente");
+    expect(v.container.querySelectorAll('[name="care-done"]')).toHaveLength(1);
+    await v.input("fieldset:nth-of-type(2) [name=care-price]", "30,5");
+    expect(text()).toContain("Total previsto · 3 sessões · R$ 50,60");
+    expect(text()).toContain("Vagas sem prestador na simulação · 1");
+  });
+});

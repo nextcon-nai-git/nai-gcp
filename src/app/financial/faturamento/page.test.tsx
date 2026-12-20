@@ -56,6 +56,25 @@ vi.mock("@/lib/santander-statement-data", () => ({
 }));
 vi.mock("@/components/financial/dre-statement-tab", () => ({
   DRE_PERIOD_2026: "Período sintético",
+  DRE_DATA_2026: ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto"].map(
+    (mes, i) => {
+      const receitaBruta = i === 0 ? 1 : i === 7 ? 3.25 : 0.5;
+      const despesasPessoal = i === 7 ? -4.25 : 0;
+      return {
+        mes,
+        receitaBruta,
+        despesasPessoal,
+        totalGeral: receitaBruta + despesasPessoal,
+        impostos: 0,
+        receitasFinanceiras: 0,
+        custoServicos: 0,
+        recuperacaoDespesas: 0,
+        despesasAdmin: 0,
+        despesasFinanceiras: 0,
+        despesasVendasMkt: 0,
+      };
+    }
+  ),
   DRE_TOTALS_2026: {
     receitaBruta: 7.25,
     impostos: 0,
@@ -151,15 +170,40 @@ it("oculta dados históricos quando a autorização muda sem troca da empresa", 
   expect(view.container.textContent).not.toContain("Contrato sintético");
 });
 
+const gross = "01. Receita Bruta de Vendas";
+const payroll = "01. Despesas com Pessoal";
+const firstSeven = Array.from({ length: 7 }, (_, i) => ({
+  month: "2026-0" + (i + 1),
+  amountCents: i === 0 ? 100 : 50,
+}));
 const report = {
   schemaVersion: 1,
   cnpj: "00000000000000",
   query: { start: "2026-01-01", end: "2026-08-31", dateBasis: "registration" },
   queriedAt: "2026-09-15T12:00:00.000Z",
-  rows: [{}],
+  rows: [
+    {
+      date: "2026-08-31",
+      account: gross,
+      amountDecimal: "0.5150",
+      amountCents: 52,
+      partyName: "Sigilo de teste",
+    },
+    ...firstSeven.map(({ month, amountCents }) => ({
+      date: month + "-01",
+      account: gross,
+      amountCents,
+    })),
+    { date: "2026-08-05", account: gross, amountDecimal: "0.5150", amountCents: 52 },
+    { date: "2026-08-21", account: payroll, amountDecimal: "-3.24", amountCents: -324 },
+  ],
   summary: {
     totalSignedCents: 179,
-    accounts: [{ account: "01. Receita Bruta de Vendas", amountCents: 503 }],
+    accounts: [
+      { account: gross, amountCents: 503 },
+      { account: payroll, amountCents: -324 },
+    ],
+    months: [...firstSeven, { month: "2026-08", amountCents: -221 }],
   },
 };
 async function compare() {
@@ -185,8 +229,118 @@ it("compara a DRE por registro em centavos e conserva a série histórica", asyn
   await view.render(<Page />);
   expect(view.container.textContent).not.toMatch(/2,22|Série sintética|DRE histórica/);
 });
+
+const monthlyTable = () =>
+  view.container.querySelector<HTMLTableElement>('table[aria-label="Comparação mensal da DRE"]')!;
+const monthlyValues = () =>
+  [...monthlyTable().tBodies[0].rows].map((row) => [...row.cells].map((cell) => cell.textContent));
+const chooseAccount = (value: string) => view.input("label select", value);
+
+it("destaca a diferença no mês correto, agrega os rateios antes de arredondar e preserva os sinais", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json(report));
+  vi.stubGlobal("fetch", fetcher);
+  await compare();
+  expect(monthlyValues()).toHaveLength(8);
+  expect(monthlyValues()[0]).toEqual(["Janeiro", "1,00", "1,00", "0,00"]);
+  expect(monthlyValues()[7]).toEqual(["Agosto", "1,03", "3,25", "2,22"]);
+  expect(
+    [...view.container.querySelectorAll('[aria-live="polite"] dd')].map((cell) => cell.textContent)
+  ).toEqual(["5,03", "7,25", "2,22"]);
+  expect(view.container.textContent).toContain("Diferenças em agosto.");
+  expect(view.container.textContent).not.toContain("Sigilo de teste");
+  await chooseAccount("totalGeral");
+  expect(monthlyValues()[7]).toEqual(["Agosto", "-2,21", "-1,00", "1,21"]);
+  expect(
+    [...view.container.querySelectorAll('[aria-live="polite"] dd')].map((cell) => cell.textContent)
+  ).toEqual(["1,79", "3,00", "1,21"]);
+  await chooseAccount("despesasPessoal");
+  expect(monthlyValues()[7]).toEqual(["Agosto", "-3,24", "-4,25", "-1,01"]);
+  expect(monthlyValues()[0]).toEqual(["Janeiro", "A conferir", "0,00", "—"]);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("confirma os meses coincidentes e remove a apuração anterior se o acesso expirar", async () => {
+  const matching = {
+    ...report,
+    rows: [
+      ...report.rows.filter((r) => r.date < "2026-08-01"),
+      { date: "2026-08-31", account: gross, amountCents: 325 },
+      { date: "2026-08-01", account: payroll, amountCents: -425 },
+    ],
+    summary: {
+      totalSignedCents: 300,
+      accounts: [
+        { account: gross, amountCents: 725 },
+        { account: payroll, amountCents: -425 },
+      ],
+      months: [...firstSeven, { month: "2026-08", amountCents: -100 }],
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(matching))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+  );
+  await compare();
+  expect(view.container.textContent).toContain("Os oito meses e o acumulado conferem.");
+  await view.click("Comparar com o Omie");
+  expect(monthlyTable()).toBeNull();
+  expect(view.container.textContent).not.toContain("Os oito meses e o acumulado conferem.");
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+});
+
+it("distingue ausência de lançamento de saldo apurado igual a zero", async () => {
+  const partial = {
+    ...report,
+    rows: [{ date: "2026-02-03", account: gross, amountCents: 0 }],
+    summary: {
+      totalSignedCents: 0,
+      months: [{ month: "2026-02", amountCents: 0 }],
+      accounts: [{ account: gross, amountCents: 0 }],
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(partial)));
+  await compare();
+  expect(monthlyValues()[0]).toEqual(["Janeiro", "A conferir", "1,00", "—"]);
+  expect(monthlyValues()[1]).toEqual(["Fevereiro", "0,00", "0,50", "0,50"]);
+});
+
+it("mantém contas de mesmo nome em revisão sem ocultar a soma conferida", async () => {
+  const repeated = {
+    ...report,
+    summary: {
+      ...report.summary,
+      accounts: [
+        { account: gross, amountCents: 400 },
+        { account: gross, amountCents: 103 },
+        report.summary.accounts[1],
+      ],
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(repeated)));
+  await compare();
+  expect(monthlyValues()[7]).toEqual(["Agosto", "A conferir", "3,25", "—"]);
+  await chooseAccount("totalGeral");
+  expect(monthlyValues()[7]).toEqual(["Agosto", "-2,21", "-1,00", "1,21"]);
+});
+
 it.each([
   { rows: [] },
+  { rows: [{ ...report.rows[0], date: "2026-09-01" }, ...report.rows.slice(1)] },
+  { rows: [{ ...report.rows[0], date: "2026-02-30" }, ...report.rows.slice(1)] },
+  { rows: [{ ...report.rows[0], amountCents: 51 }, ...report.rows.slice(1)] },
+  { summary: { ...report.summary, totalSignedCents: 180 } },
+  { summary: { ...report.summary, months: firstSeven } },
+  { summary: { ...report.summary, months: [...firstSeven, firstSeven[0]] } },
+  {
+    summary: {
+      ...report.summary,
+      months: [...firstSeven, { month: "2026-08", amountCents: -220 }],
+    },
+  },
+  { summary: { ...report.summary, accounts: [{ account: gross, amountCents: 502 }] } },
   { cnpj: "11111111111111" },
   { query: { ...report.query, dateBasis: "emission" } },
   { query: { ...report.query, end: "2026-08-30" } },

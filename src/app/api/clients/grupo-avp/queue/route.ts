@@ -1,3 +1,5 @@
+import { z } from "zod/v3";
+import { AVP_EDITABLE_FIELDS } from "@/lib/grupo-avp-asos-data";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/require-auth";
 import { canAccessAvpEvidence, requireAvpAccess } from "@/lib/auth/avp-access";
@@ -6,7 +8,12 @@ import { AuthError, forbidden, handleAuthError } from "@/lib/auth/errors";
 import { limitedBytes } from "@/lib/http/private-api";
 import { readAvpQueueCampaign } from "@/services/avp-periodic-sync";
 import { countAdditionalCampaignExams } from "@/lib/avp-queue-campaign";
-import { getAvpSnapshot, patchAvpQueue, syncAvpSource } from "@/services/avp-sheet-sync";
+import {
+  getAvpSnapshot,
+  patchAvpQueue,
+  syncAvpSource,
+  resolveAvpConflict,
+} from "@/services/avp-sheet-sync";
 
 export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
@@ -49,6 +56,19 @@ function requireQueueEditor(user: AuthContext) {
     throw forbidden("Seu perfil pode consultar, mas não editar esta fila.");
 }
 
+const decision = z
+  .object({
+    revision: z.string().min(1).max(200),
+    resolution: z
+      .object({
+        id: z.string().regex(/^avp_[a-f0-9]{32}$/),
+        field: z.enum(AVP_EDITABLE_FIELDS),
+        choice: z.enum(["source", "local"]),
+      })
+      .strict(),
+  })
+  .strict();
+
 export async function PATCH(req: NextRequest) {
   try {
     const user = await requireAuth(req);
@@ -66,6 +86,33 @@ export async function PATCH(req: NextRequest) {
     const body = JSON.parse(text);
     const current = await requireAuth(req);
     requireQueueEditor(current);
+    if (current.uid !== user.uid) throw forbidden();
+    if (body && Object.hasOwn(body, "resolution")) {
+      if (!canAccessAvpEvidence(user) || !canAccessAvpEvidence(current)) throw forbidden();
+      const selected = decision.parse(body);
+      // The stored version may predate a direct edit in Sheets. Recheck before deciding.
+      const sync = await syncAvpSource("financial-review", current.uid);
+      if (!sync.started || sync.error)
+        return NextResponse.json(
+          {
+            error:
+              "A leitura da planilha ainda não foi confirmada. Atualize a fila e tente novamente.",
+          },
+          { status: sync.started ? 503 : 409 }
+        );
+      const confirmed = await requireAuth(req);
+      requireQueueEditor(confirmed);
+      if (confirmed.uid !== current.uid || !canAccessAvpEvidence(confirmed)) throw forbidden();
+      const revision = await resolveAvpConflict(
+        selected.revision,
+        selected.resolution,
+        confirmed.uid
+      );
+      return NextResponse.json(
+        { success: true, revision },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
+    }
     if (
       !canAccessAvpEvidence(current) &&
       Array.isArray(body?.changes) &&
@@ -83,6 +130,19 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ success: true, revision });
   } catch (error) {
     if (error instanceof AuthError) return handleAuthError(error);
+    if (error instanceof Error && error.message === "CLINIC_CHANGED")
+      return NextResponse.json(
+        { error: "A clínica mudou. Confira a nova clínica antes de editar o pedido." },
+        { status: 409 }
+      );
+    if (error instanceof Error && error.message === "REVIEW_REQUIRED")
+      return NextResponse.json(
+        {
+          error:
+            "Este campo tem uma divergência. Resolva a pendência na comparação da fila antes de editar.",
+        },
+        { status: 409 }
+      );
     if (error instanceof Error && error.message === "AMBIGUOUS_IDENTITY")
       return NextResponse.json(
         {

@@ -99,9 +99,16 @@ export function GrupoAvpAsoManager({
   const { toast } = useToast();
   const today = useBrasiliaDate();
   const { user } = useUser();
-  const { asosList, campaignCount, review, updateAsos, syncState, refresh, source } = useAvpQueue(
-    user?.uid ?? null
-  );
+  const {
+    asosList,
+    campaignCount,
+    review,
+    resolveConflict,
+    updateAsos,
+    syncState,
+    refresh,
+    source,
+  } = useAvpQueue(user?.uid ?? null);
   const [costFilter, setCostFilter] = React.useState("ALL");
   const costSummary = React.useMemo(() => avpCostSummary(asosList), [asosList]);
 
@@ -521,8 +528,8 @@ export function GrupoAvpAsoManager({
         {syncState.error && <span className="text-red-700 basis-full">{syncState.error}</span>}
         {syncState.conflicts > 0 && (
           <span className="text-amber-800 basis-full">
-            {syncState.conflicts} campo(s) mudaram na fonte e na fila. A fonte foi preservada;
-            revise a edição antes de salvar novamente.
+            {syncState.conflicts} campo(s) em conflito. A fila usa a planilha até a revisão pela
+            equipe.
           </span>
         )}
         {syncState.orphanedOverrides > 0 && (
@@ -532,7 +539,13 @@ export function GrupoAvpAsoManager({
           </span>
         )}
       </div>
-      {available && review && <AvpQueueReviewPanel review={review} />}
+      {available && review && (
+        <AvpQueueReviewPanel
+          review={review}
+          onResolve={resolveConflict}
+          disabled={syncState.saving || syncState.status !== "CONNECTED"}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <Button
           variant={costFilter === "ABOVE_40" ? "default" : "outline"}

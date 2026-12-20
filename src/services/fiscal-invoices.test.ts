@@ -327,4 +327,51 @@ describe("validação individual das NFS-e", () => {
     const result = await listFiscalInvoices(admin, period);
     expect(result.omissions?.map((x) => x.diagnostic)).toEqual(invalid.map(() => ({ code: "R" })));
   });
+
+  it("separa retenção, situação fiscal e retorno do RPS sem expor o protocolo", async () => {
+    const RPS = {
+      nNumeroRPS: "0029",
+      cStatusRPS: "003",
+      nStatusLote: "004",
+      cProtocolo: "reservado",
+    };
+    const Valores = { cIssRetido: "S", nValorISS: "1.2150" };
+    page([
+      { ...makeRow(1), RPS, Valores },
+      { ...makeRow(2, { cStatusNFSe: "R" }), RPS, Valores },
+      { ...makeRow(3), Valores: { cIssRetido: "N", nValorISS: 0 } },
+    ]);
+    const res = await listFiscalInvoices(admin, period);
+    expect(res.invoices).toHaveLength(2);
+    expect(res.invoices[0]).toMatchObject({
+      receiptStatus: "003",
+      batchStatus: "004",
+      receiptNumber: "0029",
+      issWithheld: true,
+      issCents: 122,
+      status: "billed",
+    });
+    expect(res.invoices[1]).toMatchObject({ issWithheld: false, issCents: 0 });
+    expect(res.omissions?.[0]?.diagnostic).toEqual({
+      code: "R",
+      receiptStatus: "003",
+      batchStatus: "004",
+      receiptNumber: "0029",
+    });
+    expect(JSON.stringify(res)).not.toContain("reservado");
+  });
+  it("não transforma campos opcionais inválidos em ausência de retenção ou ISS zero", async () => {
+    const RPS = { nNumeroRPS: "reservado", cStatusRPS: "ABC", nStatusLote: "1234" };
+    const Valores = { nValorISS: "1.00005", cIssRetido: "?" };
+    page([
+      { ...makeRow(1), RPS, Valores },
+      { ...makeRow(2, { cStatusNFSe: "R", cAmbienteNFSe: "H" }), RPS: { cStatusRPS: "003" } },
+    ]);
+    const res = await listFiscalInvoices(admin, period);
+    expect(res.invoices).toHaveLength(1);
+    expect(res.omissions).toEqual([{ position: 2, reason: "scope" }]);
+    expect(JSON.stringify(res)).not.toMatch(
+      /issWithheld|issCents|receiptNumber|receiptStatus|batchStatus|reservado/
+    );
+  });
 });

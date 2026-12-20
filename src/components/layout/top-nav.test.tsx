@@ -152,6 +152,26 @@ describe("navigation tenant boundaries", () => {
     expect(m.select).not.toHaveBeenCalled();
     expect(m.push).not.toHaveBeenCalled();
   });
+  it("ignora unidade inativa ou removida mesmo na visão global", async () => {
+    m.all = true;
+    m.path = "/clients/a";
+    await v.render(<TopNav />);
+    const option = document.createElement("option");
+    option.value = "inactive";
+    v.container.querySelector("select")!.append(option);
+    await v.input("select", "inactive");
+    expect(m.select).not.toHaveBeenCalled();
+    expect(m.push).not.toHaveBeenCalled();
+  });
+  it("abre a busca pelo ícone com nome acessível", async () => {
+    await v.render(<TopNav />);
+    const button = v.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Buscar ações e clientes"]'
+    )!;
+    expect(button.classList.contains("hidden")).toBe(false);
+    await act(async () => button.click());
+    expect(v.button("Fechar busca teste")).toBeTruthy();
+  });
   it("allows global overview only with the explicit capability", async () => {
     m.all = true;
     m.path = "/clients/a";

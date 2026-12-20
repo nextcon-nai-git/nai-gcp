@@ -8,7 +8,6 @@ import {
   ArrowRight,
   Bot,
   Building2,
-  CheckCircle2,
   CheckSquare,
   ClipboardList,
   FileSpreadsheet,
@@ -101,7 +100,21 @@ function errorMessage(error: unknown, fallback: string) {
 
 /** Shared by the current NAI importa route and existing document-import bookmarks. */
 export default function NaiImportaPage() {
-  const { user } = useUser();
+  const profile = useUser();
+  const enabled = !!profile.user && !profile.isUserLoading && !profile.userError;
+  // An account can lose clinical access without a change to its Firebase UID.
+  const session = JSON.stringify([
+    profile.user?.uid,
+    profile.role,
+    profile.tenantId,
+    profile.companyId,
+    [...new Set(profile.servedCompanies || [])].sort(),
+    enabled,
+  ]);
+  return <NaiImportaWorkspace key={session} user={enabled ? profile.user : null} />;
+}
+
+function NaiImportaWorkspace({ user }: { user: ReturnType<typeof useUser>["user"] }) {
   const { activeClientId, setActiveClientId } = useSgi();
   const { toast } = useToast();
   const [file, setFile] = React.useState<File | null>(null);
@@ -165,46 +178,59 @@ export default function NaiImportaPage() {
               ? "A análise do agente ainda não foi concluída. Tente analisar novamente."
               : "";
 
-  React.useEffect(() => {
-    const run = ++serial.current;
-    const controller = new AbortController();
-    requestRef.current?.abort();
+  const previousClient = React.useRef(activeClientId);
+  React.useLayoutEffect(() => {
+    if (previousClient.current === activeClientId) return;
+    previousClient.current = activeClientId;
+    // Successful integration intentionally opens its own destination.
+    if (saved && !historyRecord && saved.companyId === activeClientId) return;
+    invalidateRequests();
     setDraft(null);
     setSaved(null);
     setFile(null);
     setRecords([]);
     setHistoryRecord(null);
     setHistoryCompany("");
-    setCompanies([]);
+    setHistoryError("");
     setSelectedCompany("");
     setConfirmed(false);
     setDueDate("");
     setIncludeProviders(true);
-    setError("");
+    setError(
+      saving
+        ? "O cliente mudou durante a gravação. Confira o histórico do cliente anterior antes de repetir a operação."
+        : ""
+    );
     setBusy(false);
     setSaving(false);
+    setDragging(false);
+  }, [activeClientId, saved, historyRecord, invalidateRequests, saving]);
+
+  React.useLayoutEffect(() => invalidateRequests, [invalidateRequests]);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
     if (user)
       void (async () => {
         try {
+          const headers = await pgrRequestHeaders(user);
+          if (controller.signal.aborted) return;
           const response = await fetch("/api/nai-importa/companies", {
-            headers: await pgrRequestHeaders(user),
+            headers,
             cache: "no-store",
             signal: controller.signal,
           });
           const data = await response.json();
           if (!response.ok)
             throw new Error(data.error || "Não foi possível consultar os clientes.");
-          if (run === serial.current) setCompanies(data.companies || []);
+          if (!controller.signal.aborted) setCompanies(data.companies || []);
         } catch (e) {
-          if (run === serial.current && !controller.signal.aborted)
+          if (!controller.signal.aborted)
             setError(errorMessage(e, "Consulta de clientes indisponível."));
         }
       })();
-    return () => {
-      invalidateRequests();
-      controller.abort();
-    };
-  }, [user, invalidateRequests]);
+    return () => controller.abort();
+  }, [user]);
 
   React.useEffect(() => {
     if (activeClientId !== "all" && companies.some((company) => company.id === activeClientId))
@@ -219,17 +245,25 @@ export default function NaiImportaPage() {
     if (user && historyCompany)
       void (async () => {
         try {
+          const headers = await pgrRequestHeaders(user);
+          if (controller.signal.aborted) return;
           const response = await fetch(
             "/api/nai-importa/history?companyId=" + encodeURIComponent(historyCompany),
             {
-              headers: await pgrRequestHeaders(user),
+              headers,
               cache: "no-store",
               signal: controller.signal,
             }
           );
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || "Histórico indisponível.");
-          if (!controller.signal.aborted) setRecords(data.records || []);
+          if (controller.signal.aborted) return;
+          if (
+            !Array.isArray(data.records) ||
+            data.records.some((record: SavedRecord) => record?.companyId !== historyCompany)
+          )
+            throw new Error("Não foi possível confirmar o cliente do histórico. Tente novamente.");
+          setRecords(data.records);
         } catch (e) {
           if (!controller.signal.aborted)
             setHistoryError(errorMessage(e, "Consulta do histórico indisponível."));
@@ -278,9 +312,12 @@ export default function NaiImportaPage() {
     try {
       const body = new FormData();
       body.set("file", normalizedFile);
+      const headers = await pgrRequestHeaders(user);
+      if (run !== serial.current) return;
+      controller.signal.throwIfAborted();
       const response = await fetch("/api/nai-importa/analyze", {
         method: "POST",
-        headers: await pgrRequestHeaders(user),
+        headers,
         body,
         signal: controller.signal,
       });
@@ -335,9 +372,11 @@ export default function NaiImportaPage() {
       );
       body.set("confirmed", "true");
       body.set("dueDate", dueDate);
+      const headers = await pgrRequestHeaders(user);
+      if (run !== serial.current) return;
       const response = await fetch("/api/nai-importa/save", {
         method: "POST",
-        headers: await pgrRequestHeaders(user),
+        headers,
         body,
       });
       const data = await response.json();
@@ -360,7 +399,7 @@ export default function NaiImportaPage() {
   }
 
   function openRecord(record: SavedRecord) {
-    if (saving || busy || !record.analysis) return;
+    if (saving || busy || !record.analysis || record.companyId !== historyCompany) return;
     serial.current++;
     requestRef.current?.abort();
     setDraft(null);
@@ -1111,7 +1150,15 @@ export default function NaiImportaPage() {
             <Select
               disabled={busy || saving}
               value={historyCompany}
-              onValueChange={setHistoryCompany}
+              onValueChange={(value) => {
+                if (value === historyCompany) return;
+                setRecords([]);
+                setHistoryCompany(value);
+                if (historyRecord) {
+                  setHistoryRecord(null);
+                  setSaved(null);
+                }
+              }}
             >
               <SelectTrigger id="nai-history-company">
                 <SelectValue placeholder="Selecione um cliente autorizado" />

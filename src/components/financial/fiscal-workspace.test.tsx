@@ -250,3 +250,79 @@ describe("páginas fiscais com pendências", () => {
     expect(v.container.querySelectorAll("tbody tr")).toHaveLength(1);
   });
 });
+
+describe("conferência do faturamento e do ISS", () => {
+  const one = {
+    ...result.invoices[0],
+    issWithheld: true,
+    issCents: 123,
+    receiptNumber: "0032",
+    receiptStatus: "004",
+  };
+  const two = { ...result.invoices[0], id: "two", issWithheld: false, amountCents: 1010 };
+  const three = { ...result.invoices[0], id: "three", status: "cancelled", amountCents: 9000 };
+  const summary = () => v.container.querySelector('[aria-label="Conferência do ISS"]')?.textContent;
+  it("soma só as faturadas, separa o ISS e substitui páginas revisitadas", async () => {
+    const first = { ...result, total: 3, invoices: [one, three] };
+    const second = { ...result, total: 3, page: 2, invoices: [two] };
+    await v.render(<FiscalWorkspace />);
+    m.fetch
+      .mockResolvedValueOnce(response(first))
+      .mockResolvedValueOnce(response(second))
+      .mockResolvedValueOnce(response(first));
+    await query();
+    expect(summary()).toContain("Subtotal parcial");
+    expect(v.container.textContent).toContain("RPS 0032 · 004 · processado com sucesso");
+    expect(v.container.textContent).toContain("ISS retido");
+    await v.click("Próxima");
+    expect(summary()).toContain("Faturamento do período");
+    expect(summary()).toContain("1.244,66");
+    expect(summary()).toContain("Com retenção do ISS (1)");
+    expect(summary()).toContain("Sem retenção do ISS (1)");
+    await v.click("Anterior");
+    expect(summary()).toContain("1.244,66");
+    await query();
+    expect(summary()).toContain("Subtotal parcial");
+    expect(summary()).toContain("Retenção não informada (1)");
+    m.user = null;
+    await v.render(<FiscalWorkspace />);
+    expect(summary()).toBeUndefined();
+  });
+  it("mantém parcial mesmo na última página com um RPS pendente e omite código inseguro", async () => {
+    await v.render(<FiscalWorkspace />);
+    m.fetch.mockResolvedValueOnce(
+      response({
+        ...result,
+        pages: 1,
+        omissions: [
+          {
+            position: 2,
+            reason: "status",
+            diagnostic: {
+              code: "R",
+              receiptNumber: "ABC",
+              receiptStatus: "003",
+              batchStatus: "INDEVIDO",
+            },
+          },
+        ],
+      })
+    );
+    await query();
+    expect(summary()).toContain("Subtotal parcial");
+    expect(v.container.textContent).toContain("003 · processado com erro");
+    expect(v.container.textContent).not.toMatch(/ABC|INDEVIDO/);
+  });
+  it("bloqueia notas repetidas entre páginas e reinicia por emitente", async () => {
+    await v.render(<FiscalWorkspace />);
+    await query();
+    m.fetch.mockResolvedValueOnce(response({ ...result, page: 2 }));
+    await v.click("Próxima");
+    expect(summary()).toBeUndefined();
+    expect(v.container.textContent).toContain("Totais indisponíveis");
+    m.fetch.mockResolvedValueOnce(response({ ...result, cnpj: "22222222222222", invoices: [two] }));
+    await v.click("Anterior");
+    expect(summary()).toContain("1 de 2");
+    expect(summary()).not.toContain("1.244,66");
+  });
+});

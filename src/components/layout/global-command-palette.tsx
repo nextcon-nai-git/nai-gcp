@@ -16,16 +16,20 @@ import {
   ArrowRight,
   Command,
   Upload,
-  Clock,
+  type LucideIcon,
   Zap,
   CheckCircle2,
-  Calendar,
   LifeBuoy,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useSgi } from "@/contexts/sgi-context";
 import type { DirectoryCompany } from "@/hooks/use-company-directory";
 import { BRITANIA_ANCHOR } from "@/lib/britania-group";
+import {
+  normalizeNavigationSearch,
+  matchesNavigationTask,
+  additionalStaffShortcuts,
+} from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 interface CommandItem {
@@ -33,7 +37,8 @@ interface CommandItem {
   title: string;
   subtitle?: string;
   category: "actions" | "companies" | "modules";
-  icon: any;
+  icon: LucideIcon;
+  aliases?: string;
   href?: string;
   action?: () => void;
   badge?: string;
@@ -56,6 +61,10 @@ export function GlobalCommandPalette({
   const { setActiveClientId, isGlobalStaff } = useSgi();
   const [query, setQuery] = React.useState("");
   const [selectedIndex, setSelectedIndex] = React.useState(0);
+
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const resultsId = React.useId();
+  const activeOption = React.useRef<HTMLDivElement>(null);
 
   // Ações Rápidas (1-Clique)
   const quickActions: CommandItem[] = [
@@ -143,10 +152,19 @@ export function GlobalCommandPalette({
   ];
 
   // The header supplies the current authenticated directory, already scoped to access.
-  const companyItems: CommandItem[] = companies.map((comp) => ({
+  const companyItems: CommandItem[] = (open ? companies : EMPTY_COMPANIES).map((comp) => ({
     id: `comp-${comp.id}`,
     title: comp.displayName || comp.name || comp.razaoSocial || comp.id,
-    subtitle: `${comp.city ? `${comp.city} - ${comp.state || "BR"}` : "Unidade Operacional"} • CNPJ: ${comp.cnpj || "Cadastrado"}`,
+    subtitle: `${comp.city ? `${comp.city} - ${comp.state || "BR"}` : "Unidade Operacional"} • CNPJ: ${comp.cnpj || "não informado"}`,
+    aliases: [
+      comp.name,
+      comp.displayName,
+      comp.razaoSocial,
+      comp.id,
+      comp.cnpj?.replace(/[.\/ -]/g, ""),
+    ]
+      .filter(Boolean)
+      .join(" "),
     category: "companies",
     icon: Building2,
     badge: "Cliente",
@@ -233,24 +251,55 @@ export function GlobalCommandPalette({
     },
   ];
 
-  // Filtro inteligente
+  if (isGlobalStaff) {
+    const shortcuts = [
+      ...additionalStaffShortcuts,
+      ["/comercial", "Propostas comerciais"],
+      ["/crm", "CRM comercial"],
+      ["/contracts", "Contratos"],
+      ["/production", "Central de Contratos e Produção"],
+      ["/assistente", "Assistente NAI · Clínicas e kits"],
+      ["/esocial/messaging", "Mensageria eSocial"],
+      ["/financial/notas-fiscais", "Notas fiscais · NFS-e"],
+      ["/financial/faturamento", "Faturamento e recebimentos · DRE histórica"],
+      ["/financial/omie/dre", "DRE do Omie"],
+      ["/financial/operacoes", "ERP financeiro"],
+      ["/financial/monthly-billing", "Faturamento mensal"],
+    ];
+    for (const [href, title] of shortcuts) {
+      moduleItems.push({ id: "mod-" + href, title, category: "modules", icon: FileText, href });
+    }
+  }
   const allItems = [...quickActions, ...companyItems, ...moduleItems];
+  const q = normalizeNavigationSearch(query);
+  const words = q
+    .replace(/[.\/-]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  // Remove punctuation only from registration numbers. Keep the full city,
+  // legal and trading names available even when only one label is shown.
+  const key = q.replace(/[.\/ -]/g, "");
+  const filteredItems = !q
+    ? allItems
+    : allItems.filter((item) => {
+        const label = [item.title, item.subtitle, item.badge, item.aliases]
+          .filter(Boolean)
+          .join(" ");
+        if (item.href) return matchesNavigationTask(q, label, item.href);
+        const normalized = normalizeNavigationSearch(label);
+        if (/^\d+$/.test(key)) return normalized.includes(key);
+        return words.length > 0 && words.every((word) => normalized.includes(word));
+      });
 
-  const filteredItems = React.useMemo(() => {
-    if (!query.trim()) return allItems;
-    const q = query.toLowerCase().trim();
-    return allItems.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
-        (item.badge && item.badge.toLowerCase().includes(q))
-    );
-  }, [query, allItems]);
-
-  // Never keep a selection from a previous directory or search.
+  const indexes = new Map(filteredItems.map((item, index) => [item, index] as const));
   React.useEffect(() => {
     setSelectedIndex(0);
-  }, [query, companies]);
+    if (!open) setQuery("");
+  }, [query, companies, open, isGlobalStaff]);
+
+  React.useEffect(() => {
+    if (open) activeOption.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open, query, selectedIndex, companies]);
 
   const executeItem = (item: CommandItem) => {
     onOpenChange(false);
@@ -264,7 +313,9 @@ export function GlobalCommandPalette({
   // Teclado (Up, Down, Enter, Esc)
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!open) return;
+      if (!open || !filteredItems.length || e.isComposing || e.defaultPrevented) return;
+      // Leave Enter on the clear and close buttons to their native handlers.
+      if (e.target instanceof HTMLElement && e.target !== searchInput.current) return;
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -294,17 +345,29 @@ export function GlobalCommandPalette({
         <DialogTitle className="sr-only">Busca Global e Ações Rápidas NAI</DialogTitle>
 
         {/* Input de Busca */}
-        <div className="flex items-center px-6 py-4 border-b border-slate-100 gap-3">
+        <div className="flex items-center pl-4 pr-12 py-4 border-b border-slate-100 gap-3">
           <Search className="size-5 text-primary/60 shrink-0" />
           <input
+            ref={searchInput}
+            role="combobox"
+            aria-label="Buscar ação, cliente, cidade ou CNPJ"
+            aria-expanded={open}
+            aria-controls={resultsId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              filteredItems[selectedIndex] ? resultsId + "-" + selectedIndex : undefined
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="O que você deseja fazer ou acessar? (ex: ASO, PGR, Grupo AVP, eSocial)..."
-            className="w-full bg-transparent text-sm md:text-base font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-hidden"
+            placeholder="O que procura? Ação, cliente, cidade ou CNPJ"
+            className="min-w-0 w-full bg-transparent text-sm md:text-base font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-hidden"
           />
           {query && (
             <button
-              onClick={() => setQuery("")}
+              onClick={() => {
+                setQuery("");
+                searchInput.current?.focus();
+              }}
               className="text-[10px] font-black uppercase text-slate-400 hover:text-slate-600 px-2 py-1 rounded-md bg-slate-100"
             >
               Limpar
@@ -316,7 +379,12 @@ export function GlobalCommandPalette({
         </div>
 
         {/* Lista de Resultados */}
-        <div className="max-h-[60vh] overflow-y-auto p-3 space-y-4 scrollbar-thin">
+        <div
+          id={resultsId}
+          role="listbox"
+          aria-label="Resultados da busca"
+          className="max-h-[60vh] overflow-y-auto p-3 space-y-4 scrollbar-thin"
+        >
           {filteredItems.length === 0 ? (
             <div className="py-12 text-center text-slate-400 space-y-2">
               <Command className="size-8 mx-auto opacity-30" />
@@ -336,14 +404,18 @@ export function GlobalCommandPalette({
                   {filteredItems
                     .filter((i) => i.category === "actions")
                     .map((item) => {
-                      const idx = filteredItems.indexOf(item);
+                      const idx = indexes.get(item)!;
                       const isSelected = idx === selectedIndex;
                       const Icon = item.icon;
                       return (
                         <div
                           key={item.id}
+                          role="option"
+                          id={resultsId + "-" + idx}
+                          aria-selected={isSelected}
+                          ref={isSelected ? activeOption : undefined}
                           onClick={() => executeItem(item)}
-                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onMouseMove={() => setSelectedIndex(idx)}
                           className={cn(
                             "flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer transition-all duration-150 group",
                             isSelected
@@ -420,14 +492,18 @@ export function GlobalCommandPalette({
                   {filteredItems
                     .filter((i) => i.category === "companies")
                     .map((item) => {
-                      const idx = filteredItems.indexOf(item);
+                      const idx = indexes.get(item)!;
                       const isSelected = idx === selectedIndex;
                       const Icon = item.icon;
                       return (
                         <div
                           key={item.id}
+                          role="option"
+                          id={resultsId + "-" + idx}
+                          aria-selected={isSelected}
+                          ref={isSelected ? activeOption : undefined}
                           onClick={() => executeItem(item)}
-                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onMouseMove={() => setSelectedIndex(idx)}
                           className={cn(
                             "flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer transition-all duration-150 group",
                             isSelected
@@ -504,14 +580,18 @@ export function GlobalCommandPalette({
                   {filteredItems
                     .filter((i) => i.category === "modules")
                     .map((item) => {
-                      const idx = filteredItems.indexOf(item);
+                      const idx = indexes.get(item)!;
                       const isSelected = idx === selectedIndex;
                       const Icon = item.icon;
                       return (
                         <div
                           key={item.id}
+                          role="option"
+                          id={resultsId + "-" + idx}
+                          aria-selected={isSelected}
+                          ref={isSelected ? activeOption : undefined}
                           onClick={() => executeItem(item)}
-                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onMouseMove={() => setSelectedIndex(idx)}
                           className={cn(
                             "flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer transition-all duration-150 group",
                             isSelected
