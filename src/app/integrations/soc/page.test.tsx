@@ -46,7 +46,23 @@ beforeEach(() => {
     isUserLoading: false,
     userError: null,
   };
-  m.fetch.mockReset().mockImplementation(async (u: string) => res(u.includes("?") ? data : config));
+  m.fetch.mockReset().mockImplementation(async (u: string) => {
+    const params = new URL(u, "https://nai.example").searchParams;
+    const resource = params.get("resource");
+    if (!resource) return res(config);
+    const companyId = params.get("companyId");
+    if (resource === "employees")
+      return res({ ...data, data: data.data.map((row) => ({ ...row, companyId })) });
+    if (resource === "asos")
+      return res({
+        ...data,
+        data: params
+          .get("employeeIds")!
+          .split(",")
+          .map((employeeId) => ({ companyId, employeeId })),
+      });
+    return res({ ...data, data: [] });
+  });
   vi.stubGlobal("fetch", m.fetch);
 });
 afterEach(async () => {
@@ -248,7 +264,9 @@ describe("SOC direct consultation", () => {
     await v.render(<Page />);
     await v.click("ASOs emitidos");
     await v.input('input[placeholder="Códigos separados por vírgula"]', "12,13");
-    m.fetch.mockResolvedValueOnce(res({ ...data, recorded: false }));
+    m.fetch.mockResolvedValueOnce(
+      res({ ...data, data: [{ companyId: "1", employeeId: "12" }], recorded: false })
+    );
     await v.click("Consultar SOC");
     expect(m.fetch.mock.lastCall![0]).toContain("employeeIds=12%2C13");
     expect(v.container.textContent).toContain("resumo não pôde ser registrado");
@@ -257,12 +275,158 @@ describe("SOC direct consultation", () => {
     expect(m.fetch.mock.lastCall![0]).toContain("resource=runs");
     expect(v.container.textContent).toContain("Últimas 50 consultas");
   });
+  it("retira a confirmação antiga após falha, mudança de empresa ou de filtro", async () => {
+    await v.render(<Page />);
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).toContain("Resposta recebida neste acesso");
+    m.fetch.mockResolvedValueOnce(res({ code: "UNAVAILABLE", error: "Falha de teste" }, false));
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).not.toContain("Resposta recebida neste acesso");
+    expect(v.container.textContent).not.toContain("Pessoa sintética A");
+    await v.click("Consultar SOC");
+    await v.input("select", "2");
+    expect(v.container.textContent).not.toContain("Resposta recebida neste acesso");
+    await v.click("ASOs emitidos");
+    const codes = 'input[placeholder="Códigos separados por vírgula"]';
+    await v.input(codes, "123");
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).toContain("Resposta recebida neste acesso");
+    await v.input(codes, "124");
+    expect(v.container.textContent).not.toContain("Resposta recebida neste acesso");
+    await v.input("select", "1");
+    expect(v.container.querySelector<HTMLInputElement>(codes)?.value).toBe("");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    expect(v.container.textContent).toContain("Informe códigos SOC");
+  });
+  it("envia somente os filtros do relatório escolhido e preserva zeros dos códigos únicos", async () => {
+    await v.render(<Page />);
+    await v.click("ASOs emitidos");
+    await v.input('input[placeholder="Códigos separados por vírgula"]', "0012, 12 ,0012, 13");
+    expect(v.container.textContent).toContain("consultados uma única vez");
+    await v.click("Consultar SOC");
+    expect(m.fetch.mock.lastCall![0]).toContain("employeeIds=0012%2C12%2C13");
+    await v.click("Colaboradores");
+    await v.click("Consultar SOC");
+    expect(m.fetch.mock.lastCall![0]).toBe("/api/integrations/soc?resource=employees&companyId=1");
+    await v.click("Empresas");
+    await v.click("Consultar SOC");
+    expect(m.fetch.mock.lastCall![0]).toBe("/api/integrations/soc?resource=companies");
+    await v.click("Monitoramento");
+    await v.click("Atualizar monitoramento");
+    expect(m.fetch.mock.lastCall![0]).toBe("/api/integrations/soc?resource=runs");
+  });
+  it("valida empresa autorizada sem disparar consulta com escopo vazio", async () => {
+    await v.render(<Page />);
+    await v.input("select", "");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    expect(v.container.textContent).toContain("Selecione uma empresa SOC autorizada");
+    await v.click("Consultar SOC");
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+    await v.input("select", "2");
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+  });
+  it("valida o limite inclusivo de 31 dias e impede datas invertidas ou ausentes", async () => {
+    await v.render(<Page />);
+    await v.click("ASOs emitidos");
+    await v.input('input[placeholder="Códigos separados por vírgula"]', "13");
+    const initial = 'label:has(input[type="date"]):nth-last-of-type(2) input';
+    const final = 'label:has(input[type="date"]):last-of-type input';
+    await v.input(initial, "2026-01-01");
+    await v.input(final, "2026-02-01");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    expect(v.container.textContent).toContain("contando as duas datas");
+    await v.input(final, "2025-12-31");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    expect(v.container.textContent).toContain("igual ou posterior");
+    await v.input(final, "");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    await v.input(final, "2026-01-31");
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+    await v.click("Consultar SOC");
+    expect(m.fetch.mock.lastCall![0]).toContain("start=2026-01-01&end=2026-01-31");
+  });
+  it("bloqueia códigos vazios, inválidos ou acima do limite de 50 pessoas", async () => {
+    await v.render(<Page />);
+    await v.click("ASOs emitidos");
+    const codes = 'input[placeholder="Códigos separados por vírgula"]';
+    const fifty = Array.from({ length: 50 }, (_, i) => String(i + 1)).join(",");
+    for (const invalid of ["", "12,", "12,,13", "ABC", "1".repeat(21), fifty + ",51"]) {
+      await v.input(codes, invalid);
+      expect(v.button("Consultar SOC").disabled).toBe(true);
+    }
+    await v.input(codes, fifty);
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { ...data, data: null },
+    { ...data, data: [{ name: "Empresa não comprovada" }] },
+    { ...data, data: [], recorded: "false" },
+    { ...data, data: [{ name: { unsafe: "detalhe inesperado" } }] },
+    { ...data, checkedAt: "inválido" },
+    { ...data, data: [{ companyId: "2", name: "Pessoa de outra empresa" }] },
+  ])(
+    "não exibe linhas nem confirma consulta com resposta inválida ou fora do escopo %#",
+    async (payload) => {
+      await v.render(<Page />);
+      m.fetch.mockResolvedValueOnce(res(payload));
+      await v.click("Consultar SOC");
+      expect(v.container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(v.container.textContent).not.toContain("Resposta recebida neste acesso");
+      expect(v.container.textContent).not.toContain("Pessoa de outra empresa");
+      expect(v.container.querySelector("table")).toBeNull();
+      expect(v.button("Consultar SOC").disabled).toBe(false);
+    }
+  );
+  it("descarta ASOs com colaboradores estranhos ao filtro sem exibir registros parciais", async () => {
+    await v.render(<Page />);
+    await v.click("ASOs emitidos");
+    await v.input('input[placeholder="Códigos separados por vírgula"]', "12");
+    m.fetch.mockResolvedValueOnce(
+      res({
+        ...data,
+        data: [
+          { companyId: "1", employeeId: "12", name: "Pessoa sintética A" },
+          { companyId: "1", employeeId: "13", name: "Pessoa sintética B" },
+        ],
+      })
+    );
+    await v.click("Consultar SOC");
+    expect(v.container.textContent).toContain("colaborador fora do filtro");
+    expect(v.container.textContent).not.toContain("Pessoa sintética");
+    expect(v.container.textContent).not.toContain("Resposta recebida neste acesso");
+  });
+  it("mantém as operações ocultas se a configuração não tiver formato confiável", async () => {
+    m.fetch.mockResolvedValueOnce(res({ ...config, companyIds: [null] }));
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("Configuração SOC inválida");
+    expect(v.container.textContent).not.toContain("Central de operação");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    await v.click("Verificar configuração");
+    expect(v.button("Consultar SOC").disabled).toBe(false);
+  });
+  it("não mantém códigos de ASO nem habilita monitoramento após perder a autorização", async () => {
+    await v.render(<Page />);
+    await v.click("ASOs emitidos");
+    const codes = 'input[placeholder="Códigos separados por vírgula"]';
+    await v.input(codes, "123");
+    m.fetch.mockResolvedValueOnce({ ok: false, status: 403 });
+    await v.click("Consultar SOC");
+    expect(v.container.querySelector<HTMLInputElement>(codes)?.value).toBe("");
+    await v.click("Monitoramento");
+    expect(v.button("Atualizar monitoramento").disabled).toBe(true);
+  });
   it("paginates without discarding fetched records", async () => {
     await v.render(<Page />);
     m.fetch.mockResolvedValueOnce(
       res({
         ...data,
-        data: Array.from({ length: 51 }, (_, i) => ({ id: String(i), name: `Pessoa ${i}` })),
+        data: Array.from({ length: 51 }, (_, i) => ({
+          id: String(i),
+          companyId: "1",
+          name: `Pessoa ${i}`,
+        })),
       })
     );
     await v.click("Consultar SOC");

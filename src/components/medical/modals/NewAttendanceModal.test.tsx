@@ -6,6 +6,7 @@ const mock = vi.hoisted(() => ({
   toast: vi.fn(),
   role: "NURSE",
   employeesLoading: false,
+  employeesError: null as Error | null,
   employeeCompany: "company-a",
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mock.toast }) }));
@@ -34,6 +35,7 @@ vi.mock("@/firebase", () => ({
   useUser: () => ({
     user: { uid: "nurse", displayName: "Profissional de teste" },
     role: mock.role,
+    servedCompanies: ["company-a", "company-b"],
   }),
   useFirestore: () => "db",
   useMemoFirebase: (fn: () => unknown) => fn(),
@@ -47,9 +49,13 @@ vi.mock("@/firebase", () => ({
         }
       : {
           data: ref
-            ? [{ id: "patient", name: "Paciente de teste", companyId: mock.employeeCompany }]
+            ? [
+                { id: "patient", name: "Paciente de teste", companyId: mock.employeeCompany },
+                { id: "next", name: "Outro paciente", companyId: mock.employeeCompany },
+              ]
             : null,
           isLoading: mock.employeesLoading,
+          error: mock.employeesError,
         },
 }));
 vi.mock("@/components/ui/dialog", () => ({
@@ -136,6 +142,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mock.role = "NURSE";
   mock.employeesLoading = false;
+  mock.employeesError = null;
   mock.employeeCompany = "company-a";
   mock.save.mockResolvedValue({ id: "record" });
   host = document.createElement("div");
@@ -150,6 +157,56 @@ afterEach(async () => {
 });
 
 describe("nursing attendance form", () => {
+  it("não apresenta pacientes anteriores em uma consulta negada", async () => {
+    await validForm();
+    mock.employeesError = new Error("detalhe privado");
+    await act(async () => root.render(<NewAttendanceModal />));
+    expect(host.textContent).toContain("Não foi possível consultar os pacientes");
+    expect(host.textContent).not.toContain("Paciente de teste");
+    expect(host.textContent).not.toContain("detalhe privado");
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await submit();
+    expect(mock.save).not.toHaveBeenCalled();
+  });
+  it("não duplica o registro em andamento nem notifica outra sessão", async () => {
+    let finish!: () => void;
+    mock.save.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    await validForm();
+    await submit();
+    await submit();
+    expect(mock.save).toHaveBeenCalledTimes(1);
+    mock.role = "PROVIDER";
+    await act(async () => root.render(<NewAttendanceModal />));
+    await act(async () => finish());
+    expect(mock.toast).not.toHaveBeenCalled();
+  });
+  it.each(["PROVIDER", "SCOPED_PROVIDER", "OPERATIONS"])(
+    "descarta o atendimento ao perder o acesso clínico (%s)",
+    async (role) => {
+      await validForm();
+      mock.role = role;
+      await act(async () => root.render(<NewAttendanceModal />));
+      expect(host.querySelector("form")).toBeNull();
+      mock.role = "NURSE";
+      await act(async () => root.render(<NewAttendanceModal />));
+      expect(host.querySelector("textarea")?.value).toBe("");
+    }
+  );
+  it("não passa a queixa e as linhas de cuidado do paciente anterior ao seguinte", async () => {
+    await validForm();
+    const line = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => line.click());
+    expect(line.checked).toBe(true);
+    await fill("patient-select", "next");
+    expect(line.checked).toBe(false);
+    expect(host.querySelector("textarea")?.value).toBe("");
+    await submit();
+    expect(mock.save).not.toHaveBeenCalled();
+  });
   it("toggles care lines once from both label and input and saves their actual selection", async () => {
     await validForm();
     const label = [...host.querySelectorAll("label")].find((node) =>
@@ -215,11 +272,13 @@ describe("nursing attendance form", () => {
     await submit();
     expect(mock.save).not.toHaveBeenCalled();
     expect((host.querySelectorAll("select")[1] as HTMLSelectElement).value).toBe("");
+    expect(host.querySelector("textarea")?.value).toBe("");
   });
   it("rejects stale employee data from another company", async () => {
     await validForm();
     mock.employeeCompany = "company-b";
     await act(async () => root.render(<NewAttendanceModal />));
+    expect(host.textContent).not.toContain("Paciente de teste");
     await submit();
     expect(mock.save).not.toHaveBeenCalled();
     expect(mock.toast).toHaveBeenCalledWith(

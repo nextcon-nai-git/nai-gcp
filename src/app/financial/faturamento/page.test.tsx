@@ -2,15 +2,25 @@ import React, { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred, ui } from "../../../../tests/ui/harness";
 
-const scope = vi.hoisted(() => ({ client: "CETESB_080680", global: true }));
+const scope = vi.hoisted(() => ({
+  client: "CETESB_080680",
+  global: true,
+  role: "SUPER_ADMIN",
+  tenant: null as string | null,
+  read: vi.fn(),
+}));
 vi.mock("@/firebase", () => ({
   useUser: () => ({
     user: { uid: "synthetic-operator", getIdToken: async () => "test-token" },
-    role: "SUPER_ADMIN",
+    role: scope.role,
+    tenantId: scope.tenant,
   }),
   useFirestore: () => ({}),
   useMemoFirebase: (factory: () => unknown) => factory(),
-  useDoc: () => ({ data: null }),
+  useDoc: () => {
+    scope.read();
+    return { data: null };
+  },
 }));
 vi.mock("firebase/firestore", () => ({ doc: vi.fn() }));
 vi.mock("@/contexts/sgi-context", () => ({
@@ -105,6 +115,9 @@ let view: ReturnType<typeof ui>;
 beforeEach(() => {
   scope.client = "CETESB_080680";
   scope.global = true;
+  scope.role = "SUPER_ADMIN";
+  scope.tenant = null;
+  scope.read.mockClear();
   view = ui();
 });
 afterEach(async () => {
@@ -119,6 +132,32 @@ async function selectTab(label: string) {
   });
   expect(tab.getAttribute("aria-selected")).toBe("true");
 }
+
+it.each(["PROVIDER", "SCOPED_PROVIDER", "GUEST", ""])(
+  "não monta consultas financeiras para %s",
+  async (role) => {
+    scope.client = "synthetic-a";
+    scope.tenant = "synthetic-a";
+    scope.role = role;
+    await view.render(<Page />);
+    expect(scope.read).not.toHaveBeenCalled();
+    expect(view.container.textContent).not.toContain("Contrato sintético");
+    expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+  }
+);
+
+it("limita contratos ao cliente autorizado e não oferece a administração mensal a esse perfil", async () => {
+  scope.role = "CLIENT_ADMIN";
+  scope.tenant = "synthetic-a";
+  scope.client = "synthetic-a";
+  await view.render(<Page />);
+  expect(view.container.textContent).toContain("Contrato sintético");
+  expect(view.container.textContent).not.toContain("Faturamento mensal por grupo");
+  scope.tenant = "synthetic-b";
+  await view.render(<Page />);
+  expect(view.container.textContent).not.toContain("Contrato sintético");
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+});
 
 it("explains why an unreconciled measurement cannot be exported", async () => {
   await view.render(<Page />);

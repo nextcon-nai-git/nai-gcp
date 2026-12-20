@@ -17,6 +17,11 @@ interface SgiContextType {
 
 const SgiContext = React.createContext<SgiContextType | undefined>(undefined);
 
+// Internal view markers cannot stand in for authorized tenant IDs.
+function isCompanyId(id: string | null | undefined): id is string {
+  return typeof id === "string" && !!id.trim() && id !== "all" && id !== "unauthorized";
+}
+
 /**
  * ENGINE DE GOVERNANÇA SGI v4.0 (Zero-Trust)
  * Gerencia o isolamento multi-tenant e a reatividade do sistema estritamente
@@ -29,10 +34,19 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
     role,
     companyId: legacyCompanyId,
     tenantId,
-    servedCompanies,
+    servedCompanies: served,
     isUserLoading,
+    userError,
   } = useUser();
-  const companyId = tenantId || legacyCompanyId;
+  const sessionReady = !!user?.uid && !isUserLoading && !userError;
+  const assigned = tenantId || legacyCompanyId;
+  const companyId = sessionReady && isCompanyId(assigned) ? assigned : null;
+  // useUser can supply a fresh array on every render. Preserve a pending
+  // selection across identical claims, but invalidate it on a scope change.
+  const servedKey = JSON.stringify(
+    sessionReady && Array.isArray(served) ? served.filter(isCompanyId) : []
+  );
+  const servedCompanies = React.useMemo(() => JSON.parse(servedKey) as string[], [servedKey]);
   // A shared browser can switch accounts without remounting this provider.
   // Never adopt the old unscoped preference, whose owner is unknown.
   const uid = user?.uid;
@@ -51,12 +65,12 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
   const [choice, setChoice] = React.useState<{ owner: string | null; id: string } | null>(null);
   const activeClientId = choice?.owner === preference ? choice.id : restored;
 
-  const roleUpper = (role || "").toUpperCase();
+  const roleUpper = sessionReady ? (role || "").toUpperCase() : "";
   const isProvider = roleUpper === "PROVIDER";
   const isScopedClinical = ["ADMIN", "DOCTOR", "NURSE", "HEALTH_PROFESSIONAL"].includes(roleUpper);
 
   const allowedForProvider = React.useMemo(() => {
-    if (Array.isArray(servedCompanies) && servedCompanies.length > 0) {
+    if (servedCompanies.length > 0) {
       return servedCompanies;
     }
     if (companyId) {
@@ -65,7 +79,7 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
     return [];
   }, [servedCompanies, companyId]);
   const allowedForDoctor = React.useMemo(
-    () => [...new Set([...(servedCompanies || []), ...(companyId ? [companyId] : [])])],
+    () => [...new Set([...servedCompanies, ...(companyId ? [companyId] : [])])],
     [servedCompanies, companyId]
   );
 
@@ -92,9 +106,16 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
     [roleUpper]
   );
 
+  const currentSelector = React.useRef<SgiContextType["setActiveClientId"] | null>(null);
   const setActiveClientId = React.useCallback(
-    (id: string) => {
-      if (isUserLoading || !id.trim() || id === "unauthorized") return;
+    function select(id: string) {
+      if (
+        currentSelector.current !== select ||
+        !sessionReady ||
+        !id.trim() ||
+        id === "unauthorized"
+      )
+        return;
       const selectable =
         canBrowseAllCompanies ||
         (isProvider && allowedForProvider.includes(id)) ||
@@ -111,7 +132,7 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [
-      isUserLoading,
+      sessionReady,
       preference,
       canBrowseAllCompanies,
       companyId,
@@ -122,10 +143,18 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
       roleUpper,
     ]
   );
+  // A delayed callback can retain the prior account's permissions. Only the
+  // selector committed for the current scope may write state or storage.
+  React.useLayoutEffect(() => {
+    currentSelector.current = setActiveClientId;
+    return () => {
+      currentSelector.current = null;
+    };
+  }, [setActiveClientId]);
 
   // Derive the visible tenant in the same render as the permissions. Waiting
   // for an effect exposed the previous account's selection to data hooks.
-  const scopedClientId = isUserLoading
+  const scopedClientId = !sessionReady
     ? "unauthorized"
     : canBrowseAllCompanies
       ? activeClientId

@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useUser } from "@/firebase";
+import { canViewContracts } from "@/lib/auth/view-access";
 type Contract = {
   id: string;
   companyName: string;
@@ -10,51 +11,58 @@ type Contract = {
   fixedMonthly?: boolean;
 };
 export function useFinancialContracts(scope: string) {
-  const { user } = useUser();
-  const key = `${user?.uid || ""}:${scope}`;
-  const [result, setResult] = useState<{ key: string; data: Contract[] } | null>(null);
-  const [error, setError] = useState<{ key: string; text: string } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const profile = useUser();
+  const { user, role, companyId, tenantId, isUserLoading, userError } = profile;
+  const enabled = !!user?.uid && !isUserLoading && !userError && canViewContracts(profile, scope);
   const [revision, setRevision] = useState(0);
+  // A → B → A must not revive the first response while the second A request is pending.
+  const request = useMemo(
+    () => (enabled && user ? { user, role, companyId, tenantId, scope, revision } : null),
+    [enabled, user, role, companyId, tenantId, scope, revision]
+  );
+  const [result, setResult] = useState<{
+    request: NonNullable<typeof request>;
+    data: Contract[];
+    error: string | null;
+  } | null>(null);
   const refresh = useCallback(() => setRevision((v) => v + 1), []);
   useEffect(() => {
-    if (!user) return;
+    if (!request) return;
     const controller = new AbortController();
-    let live = true;
-    setLoading(true);
-    setError(null);
+    const { signal } = controller;
     void (async () => {
       try {
-        const token = await user.getIdToken();
+        const token = await request.user.getIdToken();
+        if (signal.aborted) return;
         const response = await fetch(
-          `/api/financial/contracts?company=${encodeURIComponent(scope)}`,
+          `/api/financial/contracts?company=${encodeURIComponent(request.scope)}`,
           {
             cache: "no-store",
-            signal: controller.signal,
+            signal,
             headers: { Authorization: `Bearer ${token}` },
           }
         );
         const body = await response.json();
         if (!response.ok) throw new Error(body.error || "Falha ao consultar contratos.");
-        if (live) setResult({ key, data: body.contracts });
+        if (!Array.isArray(body.contracts)) throw new Error("Resposta de contratos inválida.");
+        if (!signal.aborted) setResult({ request, data: body.contracts, error: null });
       } catch (e) {
-        if (live) {
-          setResult(null);
-          setError({ key, text: e instanceof Error ? e.message : "Falha ao consultar contratos." });
+        if (!signal.aborted) {
+          setResult({
+            request,
+            data: [],
+            error: e instanceof Error ? e.message : "Falha ao consultar contratos.",
+          });
         }
-      } finally {
-        if (live) setLoading(false);
       }
     })();
-    return () => {
-      live = false;
-      controller.abort();
-    };
-  }, [key, scope, user, revision]);
+    return () => controller.abort();
+  }, [request]);
+  const current = result?.request === request ? result : null;
   return {
-    data: result?.key === key ? result.data : [],
-    error: error?.key === key ? error.text : null,
-    isLoading: loading,
+    data: current?.data ?? [],
+    error: current?.error ?? null,
+    isLoading: isUserLoading || (enabled && !current),
     refresh,
   };
 }

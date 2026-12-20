@@ -16,13 +16,21 @@ import {
 } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-const m = vi.hoisted(() => ({ push: vi.fn(), select: vi.fn(), toggle: vi.fn() }));
+const m = vi.hoisted(() => ({
+  push: vi.fn(),
+  select: vi.fn(),
+  toggle: vi.fn(),
+  uid: "synthetic-user",
+  loading: false,
+  global: true,
+  companies: [] as { id: string; name: string }[],
+}));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
   useRouter: () => ({ push: m.push, replace: vi.fn(), refresh: vi.fn() }),
 }));
 vi.mock("@/firebase", () => ({
-  useUser: () => ({ user: { uid: "synthetic-user", displayName: "Pessoa sintética" } }),
+  useUser: () => ({ user: { uid: m.uid, displayName: "Pessoa sintética" } }),
   useAuth: () => ({}),
   useFirestore: () => ({}),
   useMemoFirebase: (factory: () => unknown) => factory(),
@@ -35,16 +43,16 @@ vi.mock("@/contexts/sgi-context", () => ({
   useSgi: () => ({
     activeClientId: "grupo_avp",
     setActiveClientId: m.select,
-    isGlobalStaff: true,
-    canBrowseAllCompanies: true,
+    isGlobalStaff: m.global,
+    canBrowseAllCompanies: m.global,
     authorizedCompanies: ["grupo_avp"],
     isLoading: false,
   }),
 }));
 vi.mock("@/hooks/use-company-directory", () => ({
   useCompanyDirectory: () => ({
-    data: [{ id: "grupo_avp", name: "Grupo AVP", active: true }],
-    isLoading: false,
+    data: m.companies,
+    isLoading: m.loading,
     error: null,
   }),
 }));
@@ -105,6 +113,13 @@ beforeEach(() => {
     }
   );
   v = ui();
+  m.uid = "synthetic-user";
+  m.loading = false;
+  m.global = true;
+  m.companies = [
+    { id: "alpha", name: "Alpha" },
+    { id: "grupo_avp", name: "Grupo AVP" },
+  ];
   m.push.mockReset();
   m.select.mockReset();
   m.toggle.mockReset();
@@ -184,6 +199,200 @@ function ExternalPopup({ kind }: { kind: "menu" | "select" | "dialog" }) {
     </Dialog>
   );
 }
+
+describe("troca rápida de empresa com o seletor Radix", () => {
+  async function openCompanies() {
+    await v.render(<TopNav />);
+    const trigger = v.button("Selecionar empresa");
+    await act(async () => trigger.focus());
+    await key("Enter");
+    const [network, first, current] = document.querySelectorAll<HTMLElement>('[role="option"]');
+    expect(network.textContent).toContain("Rede Global");
+    expect(first.textContent).toContain("Alpha");
+    return { trigger, network, first, current };
+  }
+  const pointer = (target: HTMLElement, type: string, pointerType = "mouse", button = 0) =>
+    act(async () =>
+      target.dispatchEvent(
+        Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, button }), {
+          pointerType,
+          pointerId: 1,
+        })
+      )
+    );
+
+  it("não troca para a linha vizinha ao soltar o mouse e aceita o clique seguinte", async () => {
+    const initialPointerEvents = document.body.style.pointerEvents;
+    const { network, first, trigger } = await openCompanies();
+    await pointer(network, "pointerdown");
+    await pointer(first, "pointermove");
+    await pointer(first, "pointerup");
+    expect(m.select).not.toHaveBeenCalled();
+    expect(m.push).not.toHaveBeenCalled();
+    await pointer(network, "pointerdown");
+    await pointer(network, "pointerup");
+    await finishFocusLifecycle();
+    expect(m.select.mock.calls).toEqual([["all"]]);
+    expectClosedAndInteractive(trigger, initialPointerEvents);
+  });
+
+  it("ignora soltar sem pressionar a opção, cancelamento e botão secundário", async () => {
+    const { first } = await openCompanies();
+    await pointer(first, "pointermove");
+    await pointer(first, "pointerup");
+    await pointer(first, "pointerdown");
+    await pointer(first, "pointercancel");
+    await pointer(first, "pointerup");
+    await pointer(first, "pointerdown", "mouse", 2);
+    await pointer(first, "pointerup", "mouse", 2);
+    expect(m.select).not.toHaveBeenCalled();
+  });
+  it("descarta cliques na margem e identifica a mesma linha pelo texto ou pelo fundo", async () => {
+    const { first } = await openCompanies();
+    const list = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    await pointer(first, "pointerdown");
+    await pointer(list, "pointerup");
+    await pointer(list, "pointerdown");
+    await pointer(first, "pointerup");
+    expect(m.select).not.toHaveBeenCalled();
+    await pointer(first.querySelector<HTMLElement>("span")!, "pointerdown");
+    await pointer(first, "pointerup");
+    expect(m.select.mock.calls).toEqual([["alpha"]]);
+  });
+
+  it.each(["mouse", "touch", "pen", "assistive"])(
+    "seleciona exatamente uma vez por %s",
+    async (type) => {
+      const { first } = await openCompanies();
+      if (type !== "assistive") {
+        await pointer(first, "pointerdown", type);
+        await pointer(first, "pointerup", type);
+      }
+      if (first.isConnected) await act(async () => first.click());
+      await finishFocusLifecycle();
+      expect(m.select.mock.calls).toEqual([["alpha"]]);
+    }
+  );
+
+  it("mantém o foco, Home e Enter para voltar à Rede Global", async () => {
+    const { network, current } = await openCompanies();
+    await finishFocusLifecycle();
+    expect(document.activeElement).toBe(current);
+    await key("Home");
+    await finishFocusLifecycle();
+    expect(document.activeElement).toBe(network);
+    await key("Enter");
+    await finishFocusLifecycle();
+    expect(m.select.mock.calls).toEqual([["all"]]);
+  });
+  it.each([
+    ["Home", "Enter", "all"],
+    ["ArrowUp", " ", "alpha"],
+    ["a", "Enter", "alpha"],
+  ])(
+    "não perde a seleção ao pressionar %s e %s no mesmo ciclo",
+    async (first, second, expected) => {
+      await openCompanies();
+      await finishFocusLifecycle();
+      await act(async () => {
+        document.activeElement!.dispatchEvent(keyEvent(first));
+        document.activeElement!.dispatchEvent(keyEvent(second));
+      });
+      await finishFocusLifecycle();
+      expect(m.select.mock.calls).toEqual([[expected]]);
+    }
+  );
+  it("não tenta focar opção desmontada após digitar e fechar no mesmo ciclo", async () => {
+    const initialPointerEvents = document.body.style.pointerEvents;
+    const { trigger } = await openCompanies();
+    await finishFocusLifecycle();
+    await act(async () => {
+      document.activeElement!.dispatchEvent(keyEvent("a"));
+      document.activeElement!.dispatchEvent(keyEvent("Escape"));
+    });
+    await finishFocusLifecycle();
+    expectClosedAndInteractive(trigger, initialPointerEvents);
+    expect(m.select).not.toHaveBeenCalled();
+  });
+  it("suporta setas, End, iniciais repetidas e espaços na busca por nome", async () => {
+    m.companies.push({ id: "alpha-two", name: "Alpha Dois" });
+    const { first } = await openCompanies();
+    await finishFocusLifecycle();
+    await key("End");
+    const last = document.activeElement;
+    expect(last?.textContent).toContain("Alpha Dois");
+    await key("a");
+    expect(document.activeElement).toBe(first);
+    await key("a");
+    expect(document.activeElement).toBe(last);
+    await key("Home");
+    await key("ArrowDown");
+    expect(document.activeElement).toBe(first);
+    for (const letter of "alpha d") await key(letter);
+    expect(document.activeElement).toBe(last);
+    expect(m.select).not.toHaveBeenCalled();
+    await key("Enter");
+    expect(m.select.mock.calls).toEqual([["alpha-two"]]);
+  });
+  it("abre pelo mouse e aceita a Rede Global de imediato, inclusive com lista extensa", async () => {
+    m.companies.unshift(
+      ...Array.from({ length: 35 }, (_, index) => ({
+        id: "unit-" + index,
+        name: "Unidade " + index,
+      }))
+    );
+    await v.render(<TopNav />);
+    const trigger = v.button("Selecionar empresa");
+    Object.defineProperty(trigger, "hasPointerCapture", { value: () => false });
+    await pointer(trigger, "pointerdown");
+    await pointer(trigger, "pointerup");
+    const network = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(network.textContent).toContain("Rede Global");
+    await pointer(network, "pointerdown");
+    await pointer(network, "pointerup");
+    await finishFocusLifecycle();
+    expect(m.select.mock.calls).toEqual([["all"]]);
+  });
+  it("encontra a Rede Global por teclado mesmo com o símbolo antes do nome", async () => {
+    const { network } = await openCompanies();
+    await key("r");
+    await finishFocusLifecycle();
+    expect(document.activeElement).toBe(network);
+    await key("Enter");
+    expect(m.select.mock.calls).toEqual([["all"]]);
+  });
+
+  it.each(["conta", "escopo", "ordem", "carregamento"])(
+    "fecha sem selecionar se mudar %s",
+    async (change) => {
+      const initialPointerEvents = document.body.style.pointerEvents;
+      const { first } = await openCompanies();
+      await pointer(first, "pointerdown");
+      if (change === "conta") m.uid = "synthetic-other";
+      if (change === "escopo") m.global = false;
+      if (change === "ordem") m.companies = [...m.companies].reverse();
+      if (change === "carregamento") m.loading = true;
+      await v.render(<TopNav />);
+      await finishFocusLifecycle();
+      expect(document.querySelector('[role="listbox"]')).toBeNull();
+      expect(document.body.style.pointerEvents).toBe(initialPointerEvents);
+      await pointer(first, "pointerup");
+      m.loading = false;
+      await v.render(<TopNav />);
+      expect(document.querySelector('[role="listbox"]')).toBeNull();
+      expect(m.select).not.toHaveBeenCalled();
+    }
+  );
+
+  it("aceita a opção se apenas a referência da lista mudar", async () => {
+    const { first } = await openCompanies();
+    await pointer(first, "pointerdown");
+    m.companies = m.companies.map((company) => ({ ...company }));
+    await v.render(<TopNav />);
+    await pointer(first, "pointerup");
+    expect(m.select.mock.calls).toEqual([["alpha"]]);
+  });
+});
 
 describe("header menu to command dialog", () => {
   it("releases pointer events after Novo, all actions, search and Close", async () => {

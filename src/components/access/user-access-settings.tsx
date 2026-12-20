@@ -33,22 +33,33 @@ interface Preview {
     lastSignInTime: string | null;
   };
 }
-export function UserAccessSettings({
-  kind,
-  id,
-  name,
-}: {
+interface AccessSettingsProps {
   kind: AccessSubjectKind;
   id: string;
   name: string;
-}) {
-  const { user, role } = useUser();
+}
+export function UserAccessSettings(props: AccessSettingsProps) {
+  const { user, role, isUserLoading, userError } = useUser();
+  if (!user?.uid || isUserLoading || userError || role !== "SUPER_ADMIN") return null;
+  return (
+    <AccessDialog
+      key={JSON.stringify([user.uid, props.kind, props.id])}
+      {...props}
+      operatorId={user.uid}
+    />
+  );
+}
+function AccessDialog({
+  kind,
+  id,
+  name,
+  operatorId,
+}: AccessSettingsProps & { operatorId: string }) {
   const [open, setOpen] = React.useState(false);
   const writePending = React.useRef(false);
   const onWritePendingChange = React.useCallback((pending: boolean) => {
     writePending.current = pending;
   }, []);
-  if (role !== "SUPER_ADMIN") return null;
   return (
     <Dialog
       open={open}
@@ -76,7 +87,7 @@ export function UserAccessSettings({
         </DialogHeader>
         {open && (
           <AccessForm
-            key={`${user?.uid}:${kind}:${id}`}
+            operatorId={operatorId}
             kind={kind}
             id={id}
             onWritePendingChange={onWritePendingChange}
@@ -87,10 +98,12 @@ export function UserAccessSettings({
   );
 }
 function AccessForm({
+  operatorId,
   kind,
   id,
   onWritePendingChange,
 }: {
+  operatorId: string;
   kind: AccessSubjectKind;
   id: string;
   onWritePendingChange: (pending: boolean) => void;
@@ -115,8 +128,11 @@ function AccessForm({
       mounted.current && !signal?.aborted && loadId.current === requestId;
     loadPending.current = true;
     setLoading(true);
+    setPreview(null);
+    setConfirmed(false);
+    setPassword("");
     try {
-      const token = await getActionIdToken();
+      const token = await getActionIdToken(operatorId);
       if (!currentRequest()) return;
       const response = await fetch(
         `/api/admin/user-access?kind=${kind}&id=${encodeURIComponent(id)}`,
@@ -128,7 +144,6 @@ function AccessForm({
       setPreview(data);
       setRole(data.account?.role || (kind === "provider" ? "SCOPED_PROVIDER" : ""));
       setCompanies(data.account?.companyIds || []);
-      setConfirmed(false);
     } catch (e) {
       if (currentRequest()) throw e;
     } finally {
@@ -161,11 +176,12 @@ function AccessForm({
     if (!preview || lock.current || loadPending.current || !confirmed) return;
     lock.current = true;
     setBusy(true);
+    setConfirmed(false);
     setError("");
     setMessage("");
     setResetLink("");
     try {
-      const token = await getActionIdToken();
+      const token = await getActionIdToken(operatorId);
       if (!mounted.current) return;
       onWritePendingChange(true);
       const response = await fetch("/api/admin/user-access", {
@@ -192,6 +208,8 @@ function AccessForm({
     } catch (e) {
       if (mounted.current) {
         setPassword("");
+        setPreview(null);
+        setResetLink("");
         setError(e instanceof Error ? e.message : "Falha ao atualizar acesso.");
       }
     } finally {

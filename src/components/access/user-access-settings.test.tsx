@@ -1,13 +1,30 @@
 import React, { act } from "react";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { ui, deferred } from "../../../tests/ui/harness";
-const m = vi.hoisted(() => ({ role: "SUPER_ADMIN", fetch: vi.fn(), token: vi.fn() }));
-vi.mock("@/firebase", () => ({ useUser: () => ({ user: { uid: "admin" }, role: m.role }) }));
+const m = vi.hoisted(() => ({
+  uid: "admin",
+  loading: false,
+  userError: null as null | Error,
+  role: "SUPER_ADMIN",
+  fetch: vi.fn(),
+  token: vi.fn(),
+}));
+vi.mock("@/firebase", () => ({
+  useUser: () => ({
+    user: m.uid ? { uid: m.uid } : null,
+    role: m.role,
+    isUserLoading: m.loading,
+    userError: m.userError,
+  }),
+}));
 vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: m.token }));
 import { UserAccessSettings } from "./user-access-settings";
 let v: ReturnType<typeof ui>;
 beforeEach(() => {
   v = ui();
+  m.uid = "admin";
+  m.loading = false;
+  m.userError = null;
   m.role = "SUPER_ADMIN";
   m.token.mockReset().mockResolvedValue("synthetic");
   m.fetch.mockReset().mockResolvedValue({
@@ -28,6 +45,59 @@ beforeEach(() => {
 afterEach(async () => {
   await v.cleanup();
   vi.unstubAllGlobals();
+});
+it.each([{ uid: "" }, { loading: true }, { userError: new Error("profile unavailable") }])(
+  "oculta configurações durante uma sessão não verificada (%#)",
+  async (state) => {
+    Object.assign(m, state);
+    await v.render(<UserAccessSettings kind="provider" id="p" name="Synthetic" />);
+    expect(v.container.querySelector("button")).toBeNull();
+    expect(m.token).not.toHaveBeenCalled();
+  }
+);
+it.each(["operator", "subject", "permission"])(
+  "fecha a janela e descarta credenciais ao mudar %s",
+  async (change) => {
+    const previous = <UserAccessSettings kind="employee" id="one" name="Synthetic" />;
+    await v.render(previous);
+    await v.click("Configurar acesso de Synthetic");
+    expect(m.token).toHaveBeenCalledWith("admin");
+    await v.input('input[aria-label="Senha inicial"]', "Synthetic123!");
+    if (change === "operator") m.uid = "admin-b";
+    if (change === "permission") m.role = "OPERATIONS";
+    const next = (
+      <UserAccessSettings
+        kind="employee"
+        id={change === "subject" ? "two" : "one"}
+        name="Synthetic"
+      />
+    );
+    await v.render(next);
+    m.role = "SUPER_ADMIN";
+    await v.render(<UserAccessSettings kind="employee" id="one" name="Synthetic" />);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+    await v.click("Configurar acesso de Synthetic");
+    expect(
+      document.querySelector<HTMLInputElement>('input[aria-label="Senha inicial"]')?.value
+    ).toBe("");
+  }
+);
+it("não deixa o formulário anterior disponível se a atualização for negada", async () => {
+  await v.render(<UserAccessSettings kind="employee" id="one" name="Synthetic" />);
+  await v.click("Configurar acesso de Synthetic");
+  await v.input('input[aria-label="Senha inicial"]', "Synthetic123!");
+  m.fetch.mockResolvedValueOnce({
+    ok: false,
+    status: 403,
+    json: async () => ({ error: "Acesso negado" }),
+  });
+  await v.click("Atualizar consulta");
+  expect(document.body.textContent).toContain("Acesso negado");
+  expect(document.body.textContent).not.toContain("test@example.test");
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  await v.click("Atualizar consulta");
+  expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
 });
 it("hides account administration from non-admins", async () => {
   m.role = "OPERATIONS";
@@ -89,7 +159,7 @@ it("keeps the administration dialog open until a submitted access change finishe
   await act(async () =>
     document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
   );
-  const response = deferred<any>();
+  const response = deferred<unknown>();
   m.fetch.mockReturnValueOnce(response.promise);
   await v.click("Criar login");
   await v.click("Close");

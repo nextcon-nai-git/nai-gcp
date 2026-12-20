@@ -14,10 +14,18 @@ const money = (cents: number) =>
   (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const cnpjLabel = (cnpj: string) =>
   cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+
+class MonthlyAccessDenied extends Error {}
+
+function checkAccess(response: Response) {
+  if (response.status === 401 || response.status === 403)
+    throw new MonthlyAccessDenied("Acesso ao faturamento negado. Confira a sessão e o perfil.");
+}
+
 export default function MonthlyBillingPage() {
-  const { user, role, isUserLoading } = useUser();
+  const { user, role, isUserLoading, userError } = useUser();
   if (isUserLoading) return <p role="status">Verificando acesso…</p>;
-  if (!user) return <p>Entre no NAI para consultar o faturamento.</p>;
+  if (!user?.uid || userError) return <p>Entre no NAI para consultar o faturamento.</p>;
   if (role !== "SUPER_ADMIN") return <p role="alert">Esta área exige administrador global.</p>;
   return (
     <Suspense fallback={<p>Carregando faturamento mensal...</p>}>
@@ -26,6 +34,10 @@ export default function MonthlyBillingPage() {
   );
 }
 function MonthlyBilling() {
+  const requestedGroup = useSearchParams().get("group") || "";
+  return <MonthlyGroup key={requestedGroup} initialGroup={requestedGroup} />;
+}
+function MonthlyGroup({ initialGroup }: { initialGroup: string }) {
   const { user, role } = useUser();
   const mounted = useRef(true);
   const inFlight = useRef(false);
@@ -35,16 +47,24 @@ function MonthlyBilling() {
       mounted.current = false;
     };
   }, []);
-  const params = useSearchParams();
-  const [groupId, setGroupId] = useState(params.get("group") || "");
+  const [groupId, setGroupId] = useState(initialGroup);
+  const [revision, setRevision] = useState(0);
   const [view, setView] = useState<MonthlyBillingView | null>(null);
   const [paste, setPaste] = useState("");
   const [sourceName, setSourceName] = useState("");
   const [review, setReview] = useState<MonthlyBillingRow[] | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [loading, setLoading] = useState(false);
+  const loading = !view && !error;
   const [saving, setSaving] = useState(false);
+  const discardDraft = useCallback(() => {
+    setPaste("");
+    setSourceName("");
+    setReview(null);
+    setView(null);
+    setSuccess("");
+    setError("");
+  }, []);
   const load = useCallback(
     async (signal?: AbortSignal) => {
       if (!user) return;
@@ -54,32 +74,40 @@ function MonthlyBilling() {
         `/api/financial/monthly-billing?group=${encodeURIComponent(groupId)}`,
         { cache: "no-store", headers: { Authorization: `Bearer ${token}` }, signal }
       );
+      if (!mounted.current || signal?.aborted) return;
+      checkAccess(response);
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Falha ao consultar o faturamento.");
-      if (mounted.current && !signal?.aborted) setView(body);
+      if ((body.group?.id || "") !== groupId)
+        throw new Error("O grupo retornado não corresponde à seleção. Atualize os dados.");
       return body as MonthlyBillingView;
     },
     [user, groupId]
   );
   useEffect(() => {
     const controller = new AbortController();
-    setView(null);
-    setReview(null);
-    setError("");
-    setSuccess("");
-    setLoading(true);
-    void load(controller.signal)
-      .catch((e: unknown) => {
-        if (!controller.signal.aborted)
-          setError(e instanceof Error ? e.message : "Falha na consulta.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    void (async () => {
+      try {
+        const result = await load(controller.signal);
+        if (!controller.signal.aborted && result) setView(result);
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (e instanceof MonthlyAccessDenied) discardDraft();
+        setError(e instanceof Error ? e.message : "Falha na consulta.");
+      }
+    })();
     return () => controller.abort();
-  }, [load]);
+  }, [load, revision, discardDraft]);
   async function save() {
-    if (!user || !review || !view?.group || view.group.id !== groupId || inFlight.current) return;
+    if (
+      !user ||
+      loading ||
+      !review ||
+      !view?.group ||
+      view.group.id !== groupId ||
+      inFlight.current
+    )
+      return;
     inFlight.current = true;
     setSaving(true);
     setError("");
@@ -98,11 +126,15 @@ function MonthlyBilling() {
           rows: review,
         }),
       });
+      if (!mounted.current) return;
+      checkAccess(response);
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Não foi possível gravar o lote.");
       if (!mounted.current) return;
+      setReview(null);
       const saved = await load();
       if (!mounted.current) return;
+      if (saved) setView(saved);
       if (
         !saved ||
         !review.every((row) =>
@@ -117,10 +149,10 @@ function MonthlyBilling() {
       setSuccess(
         `${review.length} CNPJs conferidos no banco. Valor fixo mensal do lote: ${money(review.reduce((sum, row) => sum + row.valueCents, 0))}.`
       );
-      setReview(null);
       setPaste("");
     } catch (e) {
       if (!mounted.current) return;
+      if (e instanceof MonthlyAccessDenied) discardDraft();
       setError(e instanceof Error ? e.message : "Falha ao salvar.");
     } finally {
       inFlight.current = false;
@@ -150,7 +182,11 @@ function MonthlyBilling() {
               id="billing-group"
               value={groupId}
               disabled={saving || loading}
-              onChange={(e) => setGroupId(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === groupId) return;
+                discardDraft();
+                setGroupId(e.target.value);
+              }}
               className="w-full rounded-xl border p-3"
             >
               <option value="">Selecione o grupo</option>
@@ -167,14 +203,11 @@ function MonthlyBilling() {
               variant="outline"
               disabled={loading || saving}
               onClick={() => {
-                setLoading(true);
-                setError("");
+                setView(null);
                 setReview(null);
-                void load()
-                  .catch((e: unknown) =>
-                    setError(e instanceof Error ? e.message : "Falha na consulta.")
-                  )
-                  .finally(() => setLoading(false));
+                setError("");
+                setSuccess("");
+                setRevision((previous) => previous + 1);
               }}
             >
               Atualizar dados

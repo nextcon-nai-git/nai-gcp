@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   } | null,
   scope: { activeClientId: "all", isGlobalStaff: true, isAuthorizedProvider: false },
   fetch: vi.fn(),
+  scopedError: false,
+  examsError: false,
   add: vi.fn(),
   update: vi.fn(),
   toast: vi.fn(),
@@ -27,6 +29,11 @@ vi.mock("@/firebase", () => ({
         ? rows.filter((row) => row.companyId === m.scope.activeClientId)
         : [],
     isLoading: false,
+    error:
+      typeof path === "string" &&
+      ((m.scopedError && path.endsWith("/employees")) || (m.examsError && path.endsWith("/exams")))
+        ? new Error("offline")
+        : null,
   }),
 }));
 vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => m.scope }));
@@ -81,6 +88,8 @@ const rows = [
 const res = (body: unknown, ok = true) => ({ ok, json: async () => body });
 beforeEach(() => {
   v = ui();
+  m.scopedError = false;
+  m.examsError = false;
   m.user = { uid: "a", getIdToken: vi.fn().mockResolvedValue("token-a") };
   m.scope = { activeClientId: "all", isGlobalStaff: true, isAuthorizedProvider: false };
   m.profile = { role: "ADMIN", companyId: null, tenantId: null };
@@ -362,5 +371,164 @@ describe("employee directory", () => {
     await act(async () => p.resolve("stale"));
     expect(m.fetch).not.toHaveBeenCalled();
     expect(v.container.textContent).toBe("");
+  });
+  it("does not offer archiving to a read-only user in either place", async () => {
+    m.profile = { role: "HR", tenantId: "a", companyId: "a" };
+    m.scope = { activeClientId: "a", isGlobalStaff: false, isAuthorizedProvider: false };
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await v.render(<Page />);
+    await archive();
+    expect(confirm).not.toHaveBeenCalled();
+    await openEmployee("Pessoa sintética A");
+    expect(v.button("Arquivar Colaborador").disabled).toBe(true);
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it("serializes archiving and discards a stale completion after switching units", async () => {
+    const pending = deferred<void>();
+    m.update.mockReturnValueOnce(pending.promise);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await v.render(<Page />);
+    await archive();
+    await archive();
+    expect(m.update).toHaveBeenCalledTimes(1);
+    m.scope.activeClientId = "b";
+    await v.render(<Page />);
+    await act(async () => pending.resolve());
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(v.container.textContent).toContain("Pessoa sintética B");
+  });
+  it("ignores failed archive messages on logout", async () => {
+    const pending = deferred<void>();
+    m.update.mockReturnValueOnce(pending.promise);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await v.render(<Page />);
+    await archive();
+    m.user = null;
+    await v.render(<Page />);
+    await act(async () => pending.reject(new Error("access")));
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+  it("matches names without accent or extra spaces and accepts CPF digits", async () => {
+    m.fetch.mockResolvedValueOnce(
+      res({
+        employees: [
+          { ...rows[0], cpf: "000.111.222-00", job_role: undefined, jobTitle: "Mecânico" },
+          rows[1],
+        ],
+        truncated: false,
+      })
+    );
+    await v.render(<Page />);
+    await v.input('input[placeholder^="Pesquisar"]', "  PESSOA   sintetica A ");
+    expect(v.container.textContent).toContain("Pessoa sintética A");
+    expect(v.container.textContent).toContain("Mecânico");
+    await v.input('input[placeholder^="Pesquisar"]', "0001112");
+    expect(v.container.textContent).toContain("Pessoa sintética A");
+    expect(v.container.textContent).not.toContain("Pessoa sintética B");
+    await v.input('input[placeholder^="Pesquisar"]', "CPF0001112");
+    expect(v.container.textContent).toContain("Nenhum registro");
+  });
+  it("separates overdue, expiring today, unknown and later due dates, excluding archives", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-20T02:59:00Z"));
+      m.fetch.mockResolvedValueOnce(
+        res({
+          employees: [
+            ...rows,
+            { id: "today", companyId: "a", name: "Agora", nextAsoDate: "2026-12-19" },
+            { id: "soon", companyId: "a", name: "Alvo", nextAsoDate: "2027-01-18" },
+            { id: "later", companyId: "a", name: "Depois", nextAsoDate: "2027-01-19" },
+            { id: "bad", companyId: "a", name: "Sem prazo", nextAsoDate: "2026-02-31" },
+          ],
+          truncated: false,
+        })
+      );
+      await v.render(<Page />);
+      const filter = 'select[aria-label="Vencimento do ASO"]';
+      expect(v.container.textContent).toContain("6 de 6");
+      await v.input(filter, "overdue");
+      expect(v.container.textContent).toContain("1 de 6");
+      expect(v.container.textContent).toContain("Pessoa sintética A");
+      await v.input(filter, "soon");
+      expect(v.container.textContent).toContain("2 de 6");
+      expect(v.container.textContent).toContain("Agora");
+      expect(v.container.textContent).toContain("Alvo");
+      expect(v.container.textContent).not.toContain("Depois");
+      await v.input(filter, "pending");
+      expect(v.container.textContent).toContain("Sem prazo");
+      await v.input(filter, "regular");
+      expect(v.container.textContent).toContain("Depois");
+      await v.input('input[placeholder^="Pesquisar"]', "Pessoa");
+      expect(v.container.textContent).toContain("1 de 6");
+      await v.click("Limpar filtros");
+      expect(v.container.textContent).toContain("6 de 6");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("shows a company query failure instead of a false empty result", async () => {
+    m.scope.activeClientId = "a";
+    m.scopedError = true;
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("Não foi possível consultar");
+    expect(v.container.textContent).not.toContain("Nenhum registro");
+    expect(v.container.textContent).not.toContain("Pessoa sintética");
+    m.scopedError = false;
+    await v.click("Tentar novamente");
+    expect(v.container.textContent).toContain("Pessoa sintética A");
+  });
+  it("discards an unexpected global payload and clears a prior truncation notice", async () => {
+    m.fetch
+      .mockResolvedValueOnce(res({ employees: rows, truncated: true }))
+      .mockResolvedValueOnce(res({ employees: {}, truncated: true }));
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("1.000");
+    await openEmployee("Pessoa sintética A");
+    await v.click("Editar Cadastro");
+    await v.submit();
+    expect(v.container.textContent).toContain("Não foi possível consultar");
+    expect(v.container.textContent).not.toContain("1.000");
+    expect(v.container.textContent).not.toContain("Nenhum registro");
+  });
+
+  it("does not show an empty history or invite writes when the history query failed", async () => {
+    m.examsError = true;
+    await v.render(<Page />);
+    await openEmployee("Pessoa sintética A");
+    await act(async () =>
+      v.button("Histórico").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    );
+    expect(document.body.textContent).toContain("Não foi possível consultar o histórico");
+    expect(document.body.textContent).not.toContain("Nenhum dado analítico");
+    expect(v.button("Lançar Exame").disabled).toBe(true);
+    expect(m.add).not.toHaveBeenCalled();
+  });
+  it("clears a cancelled clinical draft before opening another file", async () => {
+    await openExam();
+    const dismiss = async () =>
+      act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+    await dismiss();
+    await dismiss();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await openEmployee("Pessoa sintética B");
+    await act(async () =>
+      v.button("Histórico").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    );
+    await v.click("Lançar Exame");
+    expect(
+      document.querySelector<HTMLInputElement>('[role="dialog"] input[type="number"]')?.value
+    ).toBe("");
+    expect(m.add).not.toHaveBeenCalled();
+  });
+  it("asks for a specific unit outside of a cross-company administrative view", async () => {
+    m.scope.isGlobalStaff = false;
+    m.profile.role = "OPERATIONS";
+    await v.render(<Page />);
+    expect(m.fetch).not.toHaveBeenCalled();
+    expect(v.container.textContent).toContain("Selecione uma unidade");
+    expect(v.container.textContent).not.toContain("Nenhum registro");
   });
 });

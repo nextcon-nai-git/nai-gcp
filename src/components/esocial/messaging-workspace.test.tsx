@@ -8,6 +8,10 @@ import type {
 } from "@/lib/esocial-messaging";
 
 const session = vi.hoisted(() => ({
+  role: "ADMIN",
+  servedCompanies: ["company-synthetic"],
+  isUserLoading: false,
+  userError: null as Error | null,
   user: { uid: "synthetic-operator", getIdToken: async () => "test-token" } as {
     uid: string;
     getIdToken: () => Promise<string>;
@@ -32,6 +36,28 @@ const capabilities: EsocialMessagingCapabilities = {
   productionEligibleTypes: [],
   emailToClientsEnabled: false,
   monitorConfigured: false,
+};
+const readyCapabilities: EsocialMessagingCapabilities = {
+  ...capabilities,
+  certificate: {
+    configured: true,
+    vaultConfigured: true,
+    localValid: true,
+    id: "cert-a",
+    registration: "holder-a",
+  },
+  grant: {
+    companyId: "company-synthetic",
+    granteeRegistration: "holder-a",
+    profiles: ["sst"],
+    validFrom: "2020-01-01",
+    validUntil: "2099-12-31",
+    reference: "declaração de teste",
+    active: true,
+    confirmedAt: "2026-01-01T12:00:00Z",
+    confirmedBy: "operador",
+    verification: "operator_confirmed",
+  },
 };
 const eventFixture = (status: EsocialMessageEvent["status"] = "draft"): EsocialMessageEvent => ({
   id: "event-synthetic",
@@ -94,6 +120,10 @@ function setValue(input: HTMLInputElement, value: string) {
 }
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  session.role = "ADMIN";
+  session.servedCompanies = ["company-synthetic"];
+  session.isUserLoading = false;
+  session.userError = null;
   session.user = { uid: "synthetic-operator", getIdToken: async () => "test-token" };
   events = [eventFixture()];
   config = { ...capabilities };
@@ -129,10 +159,9 @@ describe("mensageria eSocial", () => {
   });
   it("informa quando o A1 e o recibo existem, mas o envio está desligado", async () => {
     config = {
-      ...capabilities,
+      ...readyCapabilities,
       transmissionEnabled: false,
       productionEligibleTypes: ["S2220"],
-      certificate: { ...certificate, configured: true, localValid: true },
     };
     events = [eventFixture("approved")];
     await render();
@@ -186,14 +215,13 @@ describe("mensageria eSocial", () => {
     expect(dialog.textContent).toContain("Protocolo do lotePROTOCOLO-LOTE-TESTE");
     expect(dialog.textContent).toContain("Recibo do eventoAinda sem recibo");
     expect(dialog.textContent).not.toContain("Aceito com recibo");
-    expect(button("Consultar retorno")).toBeTruthy();
+    expect(button("Consultar retorno").disabled).toBe(true);
+    expect(dialog.textContent).toContain("Consulta bloqueada");
+    expect(dialog.textContent).toContain("Confira o certificado A1");
   });
   it("exige confirmação própria para recuperar resultado incerto sem protocolo", async () => {
-    config = {
-      ...capabilities,
-      certificate: { ...certificate, configured: true, localValid: true },
-    };
-    events = [eventFixture("uncertain")];
+    config = readyCapabilities;
+    events = [{ ...eventFixture("uncertain"), certificateId: "cert-a" }];
     await render();
     await click("Abrir");
     expect(button("Transmitir evento")).toBeUndefined();
@@ -219,6 +247,142 @@ describe("mensageria eSocial", () => {
     expect(host.textContent).toContain("Acesso à mensageria não autorizado");
     expect(host.textContent).not.toContain("Colaborador fictício");
     expect(button("Preparar evento")).toBeUndefined();
+  });
+  it.each(["carteira", "perfil", "carregando", "erro"])(
+    "remove detalhes antes de revalidar a mesma conta após mudança de %s",
+    async (change) => {
+      await render();
+      await click("Abrir");
+      expect(document.body.textContent).toContain("Colaborador fictício");
+      if (change === "carteira") session.servedCompanies = [];
+      if (change === "perfil") session.role = "DOCTOR";
+      if (change === "carregando") session.isUserLoading = true;
+      if (change === "erro") session.userError = new Error("teste");
+      const count = vi.mocked(fetch).mock.calls.length;
+      vi.mocked(fetch).mockImplementation(() => new Promise(() => {}));
+      await render();
+      expect(document.body.textContent).not.toContain("Colaborador fictício");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      if (change === "carregando" || change === "erro") expect(fetch).toHaveBeenCalledTimes(count);
+    }
+  );
+  it("não tenta reler eventos depois de perder autorização durante uma ação", async () => {
+    events = [{ ...eventFixture("processing"), protocol: "protocolo-teste" }];
+    config = readyCapabilities;
+    await render();
+    await click("Abrir");
+    const count = vi.mocked(fetch).mock.calls.length;
+    vi.mocked(fetch).mockResolvedValueOnce(json({ error: "negado" }, 403));
+    await click("Consultar retorno");
+    expect(fetch).toHaveBeenCalledTimes(count + 1);
+    expect(host.textContent).toContain("Acesso à mensageria não autorizado");
+    expect(document.body.textContent).not.toContain("Colaborador fictício");
+  });
+  it("descarta os dados no 403 mesmo com corpo de resposta travado", async () => {
+    await render();
+    const body = vi.fn(() => new Promise(() => {}));
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: body,
+    } as unknown as Response);
+    await click("Abrir");
+    expect(body).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Acesso à mensageria não autorizado");
+    expect(host.textContent).not.toContain("Empresa fictícia");
+  });
+  it.each([
+    [503, { error: "Falha temporária" }],
+    [200, { companies: null }],
+    [200, { companies: [{ name: "Incompleta" }] }],
+  ] as [number, unknown][])(
+    "distingue falha de leitura da carteira vazia e oferece nova consulta %#",
+    async (status, data) => {
+      vi.mocked(fetch).mockImplementation(async (url, init) =>
+        String(url).includes("/messaging/companies")
+          ? json(data, status)
+          : fixtureResponse(url, init)
+      );
+      await render();
+      expect(host.textContent).not.toContain("Nenhum cliente autorizado disponível");
+      expect(button("Abrir")).toBeUndefined();
+      vi.mocked(fetch).mockImplementation(async (url, init) => fixtureResponse(url, init));
+      await click("Tentar carregar clientes novamente");
+      expect(button("Abrir")).toBeTruthy();
+      expect(posts()).toHaveLength(0);
+    }
+  );
+  it("repete só a leitura da carteira do cliente quando há falha de rede", async () => {
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      String(url).includes("/messaging?companyId=")
+        ? json({ error: "Falha temporária na leitura." }, 503)
+        : fixtureResponse(url, init)
+    );
+    await render();
+    expect(host.textContent).toContain("Falha temporária na leitura");
+    vi.mocked(fetch).mockImplementation(async (url, init) => fixtureResponse(url, init));
+    await click("Tentar carregar eventos novamente");
+    expect(button("Abrir")).toBeTruthy();
+    expect(posts()).toHaveLength(0);
+  });
+  it("impede transmissão sem procuração apesar de A1 válido", async () => {
+    events = [eventFixture("approved")];
+    config = { ...readyCapabilities, grant: null };
+    await render();
+    await click("Abrir");
+    expect(button("Transmitir evento").disabled).toBe(true);
+    expect(document.body.textContent).toContain("registrar a procuração deste cliente");
+    await click("Transmitir evento");
+    expect(button("Confirmar operação")).toBeUndefined();
+    expect(posts()).toHaveLength(0);
+  });
+  it("exige perfil toxicológico para exclusão de S-2221", async () => {
+    events = [{ ...eventFixture("approved"), eventType: "S3000", replacesType: "S2221" }];
+    config = readyCapabilities;
+    await render();
+    await click("Abrir");
+    expect(button("Transmitir evento").disabled).toBe(true);
+    expect(document.body.textContent).toContain("perfil toxicológico");
+    expect(posts()).toHaveLength(0);
+  });
+  it("não oferece recuperação com outro certificado", async () => {
+    events = [{ ...eventFixture("uncertain"), certificateId: "cert-old" }];
+    config = readyCapabilities;
+    await render();
+    await click("Abrir");
+    expect(button("Recuperar resultado").disabled).toBe(true);
+    expect(document.body.textContent).toContain("A recuperação exige o A1 original");
+    expect(posts()).toHaveLength(0);
+  });
+  it("permite consultar protocolo mesmo com novas transmissões desativadas", async () => {
+    events = [
+      { ...eventFixture("processing"), environment: "production", protocol: "protocolo-teste" },
+    ];
+    config = { ...readyCapabilities, transmissionEnabled: false };
+    await render();
+    await click("Abrir");
+    expect(button("Consultar retorno").disabled).toBe(false);
+    await click("Consultar retorno");
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(String(posts()[0][1]?.body))).toMatchObject({ action: "query" });
+    expect(button("Transmitir evento")).toBeUndefined();
+  });
+  it("exige nova confirmação se a transmissão falha e a releitura devolve a mesma versão", async () => {
+    events = [eventFixture("approved")];
+    config = readyCapabilities;
+    await render();
+    await click("Abrir");
+    await click("Transmitir evento");
+    const consent = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[type="checkbox"]'
+    )!;
+    await act(async () => consent.click());
+    vi.mocked(fetch).mockResolvedValueOnce(json({ error: "Indisponível" }, 503));
+    await click("Confirmar operação");
+    expect(consent.checked).toBe(false);
+    expect(button("Confirmar operação").disabled).toBe(true);
+    await click("Confirmar operação");
+    expect(posts()).toHaveLength(1);
   });
   it("configura A1 sem transmitir e apaga a senha do formulário", async () => {
     companyList = [];
@@ -311,10 +475,7 @@ describe("mensageria eSocial", () => {
   });
   it("bloqueia nova transmissão se a resposta e a releitura falharem até conferir estado salvo", async () => {
     events = [eventFixture("approved")];
-    config = {
-      ...capabilities,
-      certificate: { ...certificate, configured: true, localValid: true },
-    };
+    config = readyCapabilities;
     await render();
     await click("Abrir");
     await click("Transmitir evento");
