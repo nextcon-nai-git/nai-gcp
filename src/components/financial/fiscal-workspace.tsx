@@ -5,6 +5,8 @@ import { useUser } from "@/firebase";
 import { Button } from "@/components/ui/button";
 import {
   fiscalIssueLabel,
+  isPendingOmieCode,
+  isNumericOmieOrder,
   fiscalStatusLabel,
   type FiscalPage,
   type InvoiceQuery,
@@ -259,9 +261,21 @@ function FiscalSession() {
                     posições abaixo seguem a ordem recebida do Omie.
                   </p>
                   <ul className="mt-1 list-inside list-disc">
-                    {result.omissions.map(({ position, reason }) => (
+                    {result.omissions.map(({ position, reason, diagnostic }) => (
                       <li key={position}>
                         Posição {position} · {fiscalIssueLabel[reason]}
+                        {reason === "status" &&
+                          diagnostic &&
+                          isPendingOmieCode(diagnostic.code) && (
+                            <span>
+                              {" "}
+                              · Código Omie {diagnostic.code}
+                              {isNumericOmieOrder(diagnostic.orderNumber) && (
+                                <span> · OS {diagnostic.orderNumber}</span>
+                              )}{" "}
+                              · Fora das notas validadas e dos totais financeiros.
+                            </span>
+                          )}
                       </li>
                     ))}
                   </ul>

@@ -307,3 +307,37 @@ it("indica consulta parcial do PNCP sem ocultar os resultados disponíveis", asy
     vi.unstubAllGlobals();
   }
 });
+
+it("explica a cobertura alternativa e oferece buscas diretas mesmo sem resposta", async () => {
+  const buscar = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        sucesso: true,
+        fonte: "compras-gov",
+        parcial: true,
+        consultados: 12,
+        oportunidades: [],
+      })
+    )
+    .mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("fetch", buscar);
+  try {
+    await view.render(<Page />);
+    await tab("Radar PNCP");
+    await view.click("Capturar Oportunidades");
+    expect(view.container.textContent).toContain("Consulta parcial pelo Compras.gov.br");
+    expect(view.container.textContent).toContain("Nenhum edital de SST no recorte consultado");
+    await view.click("Capturar Oportunidades");
+    expect(view.container.textContent).not.toContain("Nenhum edital de SST no recorte consultado");
+    expect(view.container.textContent).not.toContain("Consulta parcial pelo Compras.gov.br");
+    expect(
+      view.container.querySelectorAll('nav[aria-label="Buscas diretas no PNCP"] a')
+    ).toHaveLength(5);
+    expect(view.container.querySelector('a[href*="q=PCMSO"]')?.getAttribute("href")).toBe(
+      "https://pncp.gov.br/app/editais?q=PCMSO&status=recebendo_proposta&pagina=1"
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

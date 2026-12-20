@@ -175,7 +175,9 @@ describe("validação individual das NFS-e", () => {
     const result = await listFiscalInvoices(admin, period);
     expect(result.total).toBe(8);
     expect(result.invoices).toHaveLength(7);
-    expect(result.omissions).toEqual([{ position: 4, reason: "status" }]);
+    expect(result.omissions).toEqual([
+      { position: 4, reason: "status", diagnostic: { code: "X" } },
+    ]);
     expect(JSON.stringify(result)).not.toMatch(/NOTA-OCULTA|Tomador que não pode aparecer/);
     expect(m.call).toHaveBeenCalledOnce();
   });
@@ -253,5 +255,76 @@ describe("validação individual das NFS-e", () => {
   it("bloqueia toda a página se a contagem do provedor não bate", async () => {
     m.call.mockResolvedValue({ ...fixture(), nRegistros: 2 });
     await expect(listFiscalInvoices(admin, query)).rejects.toMatchObject({ status: 503 });
+  });
+  it("limita o diagnóstico a código e OS, sem supor autorização, cancelamento ou faturamento", async () => {
+    const unknown = {
+      cStatusNFSe: "R",
+      cRazaoDestinatario: "Tomador reservado",
+      nValorNFSe: 5623.99,
+      nNumeroNFSe: "999-OCULTA",
+    };
+    page([
+      makeRow(1),
+      { ...makeRow(2, unknown), OrdemServico: { nNumeroOS: "0037" } },
+      {
+        ...makeRow(3, { ...unknown, cStatusNFSe: "E", nNumeroNFSe: null }),
+        OrdemServico: { nNumeroOS: 123 },
+      },
+    ]);
+    const result = await listFiscalInvoices(admin, period);
+    expect(result.invoices.map((i) => i.id)).toEqual(["omie:1"]);
+    expect(result.omissions).toEqual([
+      { position: 2, reason: "status", diagnostic: { code: "R", orderNumber: "0037" } },
+      { position: 3, reason: "status", diagnostic: { code: "E", orderNumber: "123" } },
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/Tomador reservado|5623|999-OCULTA/);
+  });
+  it("não diagnostica linhas fora do escopo ou com qualquer outra falha de validação", async () => {
+    const bad = (id: number, patch: Record<string, unknown> = {}) => ({
+      ...makeRow(id, { cStatusNFSe: "R", ...patch }),
+      OrdemServico: { nNumeroOS: "98765" },
+    });
+    page([
+      makeRow(1),
+      bad(2, { cCNPJEmissor: "99999999000199" }),
+      bad(3, { cAmbienteNFSe: "H" }),
+      bad(4),
+      bad(4),
+      bad(5, { nValorNFSe: 1.00001 }),
+      bad(6, { cRazaoDestinatario: " " }),
+      { ...bad(7), Emissao: { cDataEmissao: "10/11/2026" } },
+      bad(0),
+      bad(9, { nNumeroNFSe: {} }),
+    ]);
+    const result = await listFiscalInvoices(admin, period);
+    expect(result.omissions).toHaveLength(9);
+    expect(result.omissions?.every((x) => x.diagnostic === undefined)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("98765");
+  });
+  it("bloqueia códigos fora da lista de caracteres ASCII seguros", async () => {
+    const unsafe = ["r", "é", "Ｚ", "<", "?", "R ", "F\n", "SECRET", "9", 42, undefined];
+    page([
+      makeRow(1),
+      ...unsafe.map((code, i) => ({
+        ...makeRow(2 + i, { cStatusNFSe: code }),
+        OrdemServico: { nNumeroOS: "98765" },
+      })),
+    ]);
+    const result = await listFiscalInvoices(admin, period);
+    expect(result.omissions?.every((x) => x.reason === "status" && !x.diagnostic)).toBe(true);
+    expect(result.invoices).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toMatch(/98765|SECRET/);
+  });
+  it("não reproduz texto livre, números longos ou espaços no identificador da OS", async () => {
+    const invalid = ["texto", "1.2", " 123", "OS 1", "9876543210123456", "001\n"];
+    page([
+      makeRow(1),
+      ...invalid.map((nNumeroOS, i) => ({
+        ...makeRow(i + 2, { cStatusNFSe: "R" }),
+        OrdemServico: { nNumeroOS },
+      })),
+    ]);
+    const result = await listFiscalInvoices(admin, period);
+    expect(result.omissions?.map((x) => x.diagnostic)).toEqual(invalid.map(() => ({ code: "R" })));
   });
 });

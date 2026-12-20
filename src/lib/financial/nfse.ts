@@ -46,9 +46,18 @@ export const fiscalIssueLabel = {
   amount: "Valor ausente ou com precisão inválida",
   format: "Estrutura incompleta",
 } as const;
+// Only one unrecognized ASCII letter and the numeric OS may cross this boundary.
+// Do not infer the fiscal outcome from the provider's undocumented codes.
+export function isPendingOmieCode(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Z]$/.test(value) && !["C", "F", "N"].includes(value);
+}
+export function isNumericOmieOrder(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{1,15}$/.test(value);
+}
 export type FiscalIssue = {
   position: number;
   reason: keyof typeof fiscalIssueLabel;
+  diagnostic?: { code: string; orderNumber?: string };
 };
 export type FiscalPage = {
   provider: "omie";
@@ -59,7 +68,7 @@ export type FiscalPage = {
   pages: number;
   total: number;
   invoices: FiscalInvoice[];
-  /** Positions are one-based within the original Omie page. No unverified data is sent. */
+  /** Positions are one-based within the original Omie page. Never include fiscal amounts, customer data or NFS-e numbers. */
   omissions?: FiscalIssue[];
 };
 export const fiscalStatusLabel = {

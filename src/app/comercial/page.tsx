@@ -197,12 +197,14 @@ function ComercialSession() {
           const cobertura = json.parcial ? "Consulta parcial" : "Consulta concluída";
           const aviso = json.indisponivel ? " Algumas páginas do PNCP ficaram indisponíveis." : "";
           setResumoRadar(
-            `${cobertura}. Registros consultados no PNCP (${json.consultados}). Editais de SST exibidos (${oportunidades.length}).${aviso}`
+            json.fonte === "compras-gov"
+              ? `Consulta parcial pelo Compras.gov.br. PNCP indisponível. Publicações dos últimos sete dias consultadas (${json.consultados}). Editais de SST exibidos (${oportunidades.length}). Confira o prazo na origem.`
+              : `${cobertura}. Registros consultados no PNCP (${json.consultados}). Editais de SST exibidos (${oportunidades.length}).${aviso}`
           );
         }
         if (oportunidades.length === 0 && json.oportunidades.length > 0) {
           setErroRadar("O portal retornou dados inválidos. Tente novamente.");
-        } else if (oportunidades.length === 0) {
+        } else if (oportunidades.length === 0 && !Number.isSafeInteger(json.consultados)) {
           setErroRadar("A consulta não encontrou editais de SST nas páginas verificadas.");
         }
       } else {
@@ -566,6 +568,27 @@ function ComercialSession() {
                 </div>
               )}
 
+              {(erroRadar || resumoRadar) && (
+                <nav
+                  aria-label="Buscas diretas no PNCP"
+                  className="mb-6 flex flex-wrap items-center gap-2 text-sm text-slate-700"
+                >
+                  <span>Pesquisar diretamente no PNCP</span>
+                  {["Saúde ocupacional", "Segurança do trabalho", "PCMSO", "LTCAT", "PGR"].map(
+                    (q) => (
+                      <a
+                        key={q}
+                        href={`https://pncp.gov.br/app/editais?q=${encodeURIComponent(q)}&status=recebendo_proposta&pagina=1`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-full border border-slate-300 px-3 py-2 font-semibold text-blue-800 hover:underline"
+                      >
+                        {q}
+                      </a>
+                    )
+                  )}
+                </nav>
+              )}
               {licitacoes.length > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                   {licitacoes.map((item, index) => {
@@ -647,6 +670,10 @@ function ComercialSession() {
                     );
                   })}
                 </div>
+              ) : resumoRadar && !erroRadar ? (
+                <p className="py-4 text-slate-700">
+                  Nenhum edital de SST no recorte consultado. Amplie a busca pelos termos acima.
+                </p>
               ) : !loadingRadar && !erroRadar ? (
                 <div className="flex flex-col items-center justify-center py-24 opacity-20 text-center space-y-6">
                   <div className="p-8 bg-slate-50 rounded-full shadow-inner">
