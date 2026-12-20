@@ -24,17 +24,32 @@ const SgiContext = React.createContext<SgiContextType | undefined>(undefined);
  * O frontend apenas reflete as permissões concedidas.
  */
 export function SgiProvider({ children }: { children: React.ReactNode }) {
-  const { role, companyId: legacyCompanyId, tenantId, servedCompanies, isUserLoading } = useUser();
+  const {
+    user,
+    role,
+    companyId: legacyCompanyId,
+    tenantId,
+    servedCompanies,
+    isUserLoading,
+  } = useUser();
   const companyId = tenantId || legacyCompanyId;
-  const [activeClientId, setActiveClientIdState] = React.useState<string>(() => {
-    if (typeof window !== "undefined") {
+  // A shared browser can switch accounts without remounting this provider.
+  // Never adopt the old unscoped preference, whose owner is unknown.
+  const uid = user?.uid;
+  const preference = uid ? "nai_active_client_id:" + uid : null;
+  const restored = React.useMemo(() => {
+    if (preference && typeof window !== "undefined") {
       try {
-        const saved = localStorage.getItem("nai_active_client_id");
-        if (saved) return saved;
-      } catch {}
+        const saved = localStorage.getItem(preference);
+        if (saved?.trim() && saved !== "unauthorized") return saved;
+      } catch {
+        // Storage may be unavailable in a private browsing session.
+      }
     }
     return "all";
-  });
+  }, [preference]);
+  const [choice, setChoice] = React.useState<{ owner: string | null; id: string } | null>(null);
+  const activeClientId = choice?.owner === preference ? choice.id : restored;
 
   const roleUpper = (role || "").toUpperCase();
   const isProvider = roleUpper === "PROVIDER";
@@ -79,29 +94,25 @@ export function SgiProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveClientId = React.useCallback(
     (id: string) => {
-      // Validação de Tenant: Impede troca para empresas não autorizadas
-      if (canBrowseAllCompanies) {
-        setActiveClientIdState(id);
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.setItem("nai_active_client_id", id);
-          } catch {}
-        }
-      } else if (
+      if (isUserLoading || !id.trim() || id === "unauthorized") return;
+      const selectable =
+        canBrowseAllCompanies ||
         (isProvider && allowedForProvider.includes(id)) ||
-        (isScopedClinical && allowedForDoctor.includes(id))
-      ) {
-        setActiveClientIdState(id);
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.setItem("nai_active_client_id", id);
-          } catch {}
+        (isScopedClinical && allowedForDoctor.includes(id));
+      const ownCompany = !isProvider && roleUpper && roleUpper !== "GUEST" && id === companyId;
+      if (!selectable && !ownCompany) return;
+      setChoice({ owner: preference, id });
+      if (selectable && preference && typeof window !== "undefined") {
+        try {
+          localStorage.setItem(preference, id);
+        } catch {
+          // The current account can still switch units in memory.
         }
-      } else if (!isProvider && roleUpper && roleUpper !== "GUEST" && id === companyId) {
-        setActiveClientIdState(id);
       }
     },
     [
+      isUserLoading,
+      preference,
       canBrowseAllCompanies,
       companyId,
       isProvider,

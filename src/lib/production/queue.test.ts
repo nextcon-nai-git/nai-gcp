@@ -61,12 +61,31 @@ describe("contract priority queue", () => {
       open: 10,
       overdue: 1,
       dueToday: 0,
+      upcoming: 0,
       blocked: 0,
       unplanned: 9,
     });
     expect(queue[0].title).toBe("Elaborar PGR");
     expect(queue[0].cycleId).toBe("r1_initial");
     expect(record).toEqual(original);
+  });
+  it("separa os sete dias após hoje e encontra o motivo de bloqueio", () => {
+    const record = fixture();
+    const [today, tomorrow, last] = record.commercial;
+    today.due = "2028-02-28";
+    tomorrow.due = "2028-02-29";
+    last.due = "2028-03-06";
+    Object.assign(last, { status: "blocked", blocker: "Aguardar   medição" });
+    record.cycles[0].cards[0].due = "2028-03-07";
+    const items = workQueue([record], "2028-02-28");
+    expect(queueStats(items)).toMatchObject({ dueToday: 1, upcoming: 2, overdue: 1, blocked: 1 });
+    expect(
+      items
+        .filter((i) => i.upcoming)
+        .map((i) => i.due)
+        .sort()
+    ).toEqual(["2028-02-29", "2028-03-06"]);
+    expect(items.filter((i) => searchWorkItem(i, " aguardar medicao  "))).toEqual([items[0]]);
   });
   it("prioritizes explicit blockers and distinguishes due today from overdue", () => {
     const record = fixture();

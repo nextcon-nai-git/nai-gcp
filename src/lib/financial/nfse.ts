@@ -25,7 +25,26 @@ export const InvoiceQuerySchema = z
     return q.start <= q.end && Date.parse(q.end) <= limit.getTime();
   }, "Selecione um período de até 12 meses");
 export type InvoiceQuery = z.infer<typeof InvoiceQuerySchema>;
-export type FiscalInvoice = {
+// RPS and batch processing are independent of the NFS-e status.
+export type FiscalReceipt = {
+  receiptNumber?: string;
+  receiptStatus?: string;
+  batchStatus?: string;
+};
+export function receiptLabel(value: unknown) {
+  if (typeof value !== "string" || !/^\d{3}$/.test(value)) return "";
+  const labels: Record<string, string> = {
+    "001": "aguardando envio",
+    "002": "em processamento",
+    "003": "processado com erro",
+    "004": "processado com sucesso",
+    "005": "cancelado",
+  };
+  return value + " · " + (labels[value] || "conferir no Omie");
+}
+export type FiscalInvoice = FiscalReceipt & {
+  issWithheld?: boolean;
+  issCents?: number;
   id: string;
   number: string;
   customer: string;
@@ -46,7 +65,7 @@ export const fiscalIssueLabel = {
   amount: "Valor ausente ou com precisão inválida",
   format: "Estrutura incompleta",
 } as const;
-// Only one unrecognized ASCII letter and the numeric OS may cross this boundary.
+// Only allow restricted identifiers and processing codes for unresolved records.
 // Do not infer the fiscal outcome from the provider's undocumented codes.
 export function isPendingOmieCode(value: unknown): value is string {
   return typeof value === "string" && /^[A-Z]$/.test(value) && !["C", "F", "N"].includes(value);
@@ -57,7 +76,7 @@ export function isNumericOmieOrder(value: unknown): value is string {
 export type FiscalIssue = {
   position: number;
   reason: keyof typeof fiscalIssueLabel;
-  diagnostic?: { code: string; orderNumber?: string };
+  diagnostic?: FiscalReceipt & { code: string; orderNumber?: string };
 };
 export type FiscalPage = {
   provider: "omie";

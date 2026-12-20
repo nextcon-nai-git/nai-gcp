@@ -42,4 +42,23 @@ export function reviewAvpQueue(
   return { spreadsheet: counts(source), queue: counts(current), lines };
 }
 
-export type AvpQueueReview = ReturnType<typeof reviewAvpQueue>;
+export type AvpQueueReview = ReturnType<typeof reviewAvpQueue> & {
+  revision?: string;
+  disputes?: AvpQueueDispute[];
+};
+
+// Only internal AVP reviewers receive this server comparison. The browser
+// submits a choice, never the value to be applied.
+export type AvpResolution = {
+  id: string;
+  field: string;
+  choice: "source" | "local";
+};
+export type AvpQueueDispute = {
+  id: string;
+  field: string;
+  line: number;
+  source: string;
+  local: string;
+  reason: "identity" | "clinic" | "value";
+};

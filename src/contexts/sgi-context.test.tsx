@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { SgiProvider, useSgi } from "./sgi-context";
 const state = vi.hoisted(() => ({
+  user: { uid: "test-one" },
   role: "GUEST" as string | null,
   companyId: null as string | null,
   tenantId: null as string | null,
@@ -40,6 +41,7 @@ const last = () => seen.at(-1)!;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(state, {
+    user: { uid: "test-one" },
     role: "GUEST",
     companyId: null,
     tenantId: null,
@@ -62,7 +64,7 @@ describe("seleção SGI reflete autorização atual", () => {
     "não concede escopo global a %s sem empresa",
     async (role) => {
       state.role = role;
-      localStorage.setItem("nai_active_client_id", "company-a");
+      localStorage.setItem("nai_active_client_id:test-one", "company-a");
       await render();
       expect(last()).toEqual({
         activeClientId: "unauthorized",
@@ -73,6 +75,35 @@ describe("seleção SGI reflete autorização atual", () => {
       expect(last().activeClientId).toBe("unauthorized");
     }
   );
+  it("isola a preferência por conta, mesmo entre dois administradores e sem remontar", async () => {
+    state.role = "ADMIN";
+    localStorage.setItem("nai_active_client_id", "legacy");
+    localStorage.setItem("nai_active_client_id:test-two", "company-c");
+    await render();
+    expect(last().activeClientId).toBe("all");
+    await act(async () => container.querySelector("button")!.click());
+    expect(localStorage.getItem("nai_active_client_id:test-one")).toBe("company-b");
+    state.user = { uid: "test-two" };
+    const start = seen.length;
+    await render();
+    expect(seen.slice(start).every((v) => v.activeClientId === "company-c")).toBe(true);
+    state.user = { uid: "test-one" };
+    await render();
+    expect(last().activeClientId).toBe("company-b");
+  });
+  it("não altera preferências durante a carga de um perfil restrito", async () => {
+    Object.assign(state, {
+      role: "DOCTOR",
+      isUserLoading: true,
+      servedCompanies: ["company-a", "company-b"],
+    });
+    await render();
+    await act(async () => container.querySelector("button")!.click());
+    expect(localStorage.getItem("nai_active_client_id:test-one")).toBeNull();
+    state.isUserLoading = false;
+    await render();
+    expect(last().activeClientId).toBe("company-a");
+  });
   it("preserva seleção global do administrador interno", async () => {
     state.role = "ADMIN";
     await render();
@@ -82,7 +113,7 @@ describe("seleção SGI reflete autorização atual", () => {
   });
   it("troca de conta não renderiza a empresa anterior nem por um frame", async () => {
     Object.assign(state, { role: "ADMIN", companyId: null });
-    localStorage.setItem("nai_active_client_id", "company-b");
+    localStorage.setItem("nai_active_client_id:test-one", "company-b");
     await render();
     const start = seen.length;
     Object.assign(state, { role: "ADMIN", companyId: "company-a" });
@@ -112,7 +143,7 @@ describe("seleção SGI reflete autorização atual", () => {
         companyId: "company-home",
         servedCompanies: ["company-a", "company-b"],
       });
-      localStorage.setItem("nai_active_client_id", "company-a");
+      localStorage.setItem("nai_active_client_id:test-one", "company-a");
       await render();
       expect(last().activeClientId).toBe("company-a");
       await act(async () => container.querySelector("button")!.click());

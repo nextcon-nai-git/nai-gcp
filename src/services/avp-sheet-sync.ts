@@ -2,7 +2,7 @@ import "server-only";
 import { auth as googleAuth, sheets as googleSheets } from "googleapis/build/src/apis/sheets";
 import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/lib/firebase-admin";
-import { reviewAvpQueue } from "@/lib/avp-queue-review";
+import { reviewAvpQueue, type AvpQueueDispute, type AvpResolution } from "@/lib/avp-queue-review";
 import { AVP_SOURCE } from "@/lib/avp-source-config";
 import {
   avpSourceRowId,
@@ -38,7 +38,24 @@ function sourceClinic(row: GrupoAvpAso) {
   ]);
 }
 
-export function applyAvpOverrides(rows: GrupoAvpAso[], overrides: Map<string, Override>) {
+function conflictReason(row: GrupoAvpAso, change: Override, field: string, duplicate: boolean) {
+  if (row.sourceIdentityAmbiguous || duplicate) return "identity";
+  const clinic = change.clinicsByField?.[field];
+  if (clinic !== undefined && clinic !== sourceClinic(row)) return "clinic";
+  const current = String(row[field as keyof GrupoAvpAso] ?? "");
+  if (current !== change.baseFields[field] && current !== change.fields[field]) return "value";
+}
+
+function reviewValue(field: string, value: string) {
+  if (field === "chavePix" && value) return value.length > 4 ? "••••" + value.slice(-4) : "••••";
+  return value;
+}
+
+export function applyAvpOverrides(
+  rows: GrupoAvpAso[],
+  overrides: Map<string, Override>,
+  disputes?: AvpQueueDispute[]
+) {
   const conflicts: Array<{ id: string; field: string }> = [];
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
@@ -58,15 +75,25 @@ export function applyAvpOverrides(rows: GrupoAvpAso[], overrides: Map<string, Ov
     if (!override) return result;
     for (const [field, value] of Object.entries(override.fields || {})) {
       if (!editable.has(field)) continue;
-      const current = String(row[field as keyof GrupoAvpAso] ?? "");
-      const clinic = override.clinicsByField?.[field];
-      if (
-        row.sourceIdentityAmbiguous === true ||
-        ambiguous.has(avpCanonicalRequestIdentity(row)) ||
-        (clinic !== undefined && clinic !== sourceClinic(row)) ||
-        (current !== override.baseFields[field] && current !== value)
-      ) {
+      const reason = conflictReason(
+        row,
+        override,
+        field,
+        ambiguous.has(avpCanonicalRequestIdentity(row))
+      );
+      if (reason) {
         conflicts.push({ id: row.id, field });
+        if (disputes && row.sourceRow && row.sourceRow >= 2) {
+          const source = String(row[field as keyof GrupoAvpAso] ?? "");
+          disputes.push({
+            id: row.id,
+            field,
+            line: row.sourceRow,
+            reason,
+            source: reviewValue(field, source),
+            local: reason === "identity" ? "" : reviewValue(field, value),
+          });
+        }
         continue;
       }
       (result as unknown as Record<string, unknown>)[field] = value;
@@ -239,12 +266,16 @@ export async function getAvpSnapshot(includeReview = false) {
         .map((doc) => doc.data() as GrupoAvpAso)
         .sort((a, b) => (a.sourceRow || 0) - (b.sourceRow || 0));
       const overrides = new Map(overrideDocs.docs.map((doc) => [doc.id, doc.data() as Override]));
-      const applied = applyAvpOverrides(items, overrides);
+      const disputes: AvpQueueDispute[] = [];
+      const applied = applyAvpOverrides(items, overrides, includeReview ? disputes : undefined);
+      const revision = `${data.sourceVersion}:${data.manualRevision || "0"}`;
       return {
         ...applied,
-        review: includeReview ? reviewAvpQueue(items, applied.items, applied.conflicts) : undefined,
+        review: includeReview
+          ? { ...reviewAvpQueue(items, applied.items, applied.conflicts), disputes, revision }
+          : undefined,
         refreshInProgress,
-        revision: `${data.sourceVersion}:${data.manualRevision || "0"}`,
+        revision,
         source: AVP_SOURCE,
         checkedAt: data.checkedAt,
         status: data.status,
@@ -318,6 +349,12 @@ export async function patchAvpQueue(
       const baseFields = { ...previous?.baseFields };
       const clinicsByField = { ...previous?.clinicsByField };
       for (const field of Object.keys(changes[i].fields)) {
+        if (
+          previous &&
+          Object.hasOwn(previous.fields, field) &&
+          conflictReason(snapshots[i].data() as GrupoAvpAso, previous, field, false)
+        )
+          throw new Error("REVIEW_REQUIRED");
         baseFields[field] = String(source[field] ?? "");
         clinicsByField[field] = sourceClinic(snapshots[i].data() as GrupoAvpAso);
       }
@@ -336,6 +373,96 @@ export async function patchAvpQueue(
       actor,
       changes: changes.map((c) => ({ id: c.id, fields: Object.keys(c.fields) })),
       createdAt: new Date().toISOString(),
+    });
+    return `${data.sourceVersion}:${manualRevision}`;
+  });
+}
+
+// One reviewed field per transaction. All values come from this revision of
+// the private source and overlay. A regular edit cannot resolve a dispute.
+export async function resolveAvpConflict(
+  revision: string,
+  resolution: AvpResolution,
+  actor: string
+) {
+  const { id, field, choice } = resolution;
+  if (
+    !actor ||
+    !revision ||
+    !/^avp_[a-f0-9]{32}$/.test(id) ||
+    !editable.has(field) ||
+    (choice !== "source" && choice !== "local")
+  )
+    throw new Error("INVALID_RESOLUTION");
+  const ref = metaRef();
+  return adminDb.runTransaction(async (tx) => {
+    const data = (await tx.get(ref)).data() || {};
+    if (
+      !data.sourceVersion ||
+      data.status !== "CONNECTED" ||
+      Number(data.leaseUntil) > Date.now() ||
+      revision !== `${data.sourceVersion}:${data.manualRevision || "0"}`
+    )
+      throw new Error("CONFLICT");
+    const overrideRef = ref.collection("overrides").doc(id);
+    const previous = (await tx.get(overrideRef)).data() as Override | undefined;
+    if (!previous || !Object.hasOwn(previous.fields, field)) throw new Error("CONFLICT");
+    // Legacy snapshots may have duplicate identities with different date formats.
+    const docs = await tx.get(
+      ref.collection("versions").doc(data.sourceVersion).collection("rows")
+    );
+    if (data.rowCount !== undefined && docs.docs.length !== data.rowCount)
+      throw new Error("CONFLICT");
+    const row = docs.docs.find((d) => d.id === id)?.data() as GrupoAvpAso | undefined;
+    if (!row || row.id !== id) throw new Error("CONFLICT");
+    const identity = avpCanonicalRequestIdentity(row);
+    const duplicate = docs.docs.some(
+      (d) => d.id !== id && avpCanonicalRequestIdentity(d.data() as GrupoAvpAso) === identity
+    );
+    const reason = conflictReason(row, previous, field, duplicate);
+    if (!reason) throw new Error("CONFLICT");
+    if (reason === "identity") throw new Error("AMBIGUOUS_IDENTITY");
+    if (reason === "clinic" && choice === "local") throw new Error("CLINIC_CHANGED");
+    const fields = { ...previous.fields },
+      baseFields = { ...previous.baseFields },
+      clinicsByField = { ...previous.clinicsByField };
+    if (choice === "source") {
+      delete fields[field];
+      delete baseFields[field];
+      delete clinicsByField[field];
+    } else {
+      const local = fields[field];
+      if (
+        typeof local !== "string" ||
+        local.length > 5000 ||
+        (field === "status" && !AVP_STATUSES.includes(local as GrupoAvpAso["status"])) ||
+        (field === "urgencia" && !["URGENTE", "NORMAL", "E-MAIL"].includes(local))
+      )
+        throw new Error("INVALID_RESOLUTION");
+      baseFields[field] = String(row[field as keyof GrupoAvpAso] ?? "");
+      clinicsByField[field] = sourceClinic(row);
+    }
+    const manualRevision = randomUUID();
+    const now = new Date().toISOString();
+    tx.set(overrideRef, {
+      ...previous,
+      fields,
+      baseFields,
+      clinicsByField,
+      updatedBy: actor,
+      updatedAt: now,
+    });
+    tx.set(ref, { manualRevision }, { merge: true });
+    tx.set(ref.collection("audit").doc(randomUUID()), {
+      action: "QUEUE_CONFLICT_RESOLVED",
+      actor,
+      id,
+      field,
+      choice,
+      reason,
+      revision,
+      manualRevision,
+      createdAt: now,
     });
     return `${data.sourceVersion}:${manualRevision}`;
   });

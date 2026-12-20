@@ -35,6 +35,7 @@ export function PriorityQueue({
     (item) =>
       filter === "all" ||
       (filter === "dueToday" && item.dueToday) ||
+      (filter === "upcoming" && item.upcoming) ||
       (filter === "overdue" && item.overdue) ||
       (filter === "blocked" && item.status === "blocked") ||
       (filter === "unplanned" && item.unplanned)
@@ -48,12 +49,13 @@ export function PriorityQueue({
           precisam ser programados.
         </p>
       </div>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
         {(
           [
             ["all", "Etapas e tarefas abertas", stats.open],
             ["overdue", "Com prazo vencido", stats.overdue],
             ["dueToday", "Vencem hoje", stats.dueToday],
+            ["upcoming", "Próximos 7 dias", stats.upcoming],
             ["blocked", "Bloqueadas", stats.blocked],
             ["unplanned", "Sem responsável ou prazo", stats.unplanned],
           ] as const
@@ -74,8 +76,8 @@ export function PriorityQueue({
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        Uma tarefa pode estar em mais de um indicador. Concluir a etapa continua dependendo das
-        conferências e evidências do contrato.
+        Os próximos 7 dias começam amanhã. Uma tarefa pode estar em mais de um indicador. Concluir a
+        etapa continua dependendo das conferências e evidências do contrato.
       </p>
       <div className="grid gap-3 md:grid-cols-3">
         <label className="grid gap-1 text-sm">
@@ -83,7 +85,7 @@ export function PriorityQueue({
           <input
             className={field}
             value={search}
-            placeholder="Cliente, CNPJ, tarefa ou responsável"
+            placeholder="Cliente, CNPJ, tarefa, responsável ou bloqueio"
             onChange={(e) => {
               setSearch(e.target.value);
               setLimit(20);
@@ -121,14 +123,32 @@ export function PriorityQueue({
             <option value="all">Todas as pendências</option>
             <option value="overdue">Prazo vencido</option>
             <option value="dueToday">Vencem hoje</option>
+            <option value="upcoming">Próximos 7 dias</option>
             <option value="blocked">Bloqueadas</option>
             <option value="unplanned">Sem responsável ou prazo</option>
           </select>
         </label>
       </div>
-      <p role="status" className="text-sm">
-        {filtered.length} pendência(s) no filtro · exibindo {Math.min(limit, filtered.length)}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status" className="text-sm">
+          {filtered.length} pendência(s) no filtro · exibindo {Math.min(limit, filtered.length)}
+        </p>
+        {(stage !== "all" || filter !== "all" || search) && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setStage("all");
+              setFilter("all");
+              setSearch("");
+              setLimit(20);
+            }}
+          >
+            Limpar filtros da fila
+          </Button>
+        )}
+      </div>
       {filtered.length === 0 ? (
         <p className="text-sm">Nenhuma pendência corresponde a este filtro.</p>
       ) : (
@@ -155,6 +175,7 @@ export function PriorityQueue({
                 <tr key={item.key} className="border-t align-top">
                   <td className="p-3">
                     <p className="font-medium">{item.company}</p>
+                    <p className="text-xs text-muted-foreground">{item.cnpj}</p>
                     <p className="text-xs">{item.contract}</p>
                     {item.cycle && <p className="text-xs text-muted-foreground">{item.cycle}</p>}
                   </td>

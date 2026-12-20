@@ -6,6 +6,7 @@ import { AuthError } from "@/lib/auth/errors";
 const m = vi.hoisted(() => ({
   auth: vi.fn(),
   patch: vi.fn(),
+  resolve: vi.fn(),
   snapshot: vi.fn(),
   sync: vi.fn(),
   campaign: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock("@/services/avp-periodic-sync", () => ({ readAvpQueueCampaign: m.campaig
 vi.mock("@/lib/auth/require-auth", () => ({ requireAuth: m.auth }));
 vi.mock("@/services/avp-sheet-sync", () => ({
   patchAvpQueue: m.patch,
+  resolveAvpConflict: m.resolve,
   getAvpSnapshot: m.snapshot,
   syncAvpSource: m.sync,
 }));
@@ -182,3 +184,63 @@ it.each([true, false])(
     expect((await res.json()).review).toEqual(internal ? review : undefined);
   }
 );
+
+const oneChoice = { id: "avp_" + "a".repeat(32), field: "status", choice: "source" };
+const decide = (extra: Record<string, unknown> = {}) =>
+  PATCH(
+    new NextRequest("https://nai.test/api/clients/grupo-avp/queue", {
+      method: "PATCH",
+      body: JSON.stringify({ revision: "displayed", resolution: oneChoice, ...extra }),
+    })
+  );
+
+it("revalida fonte e ator, aceita uma só decisão e não usa o editor de lote", async () => {
+  m.sync.mockResolvedValue({ started: true });
+  m.resolve.mockResolvedValue("after");
+  const response = await decide();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ success: true, revision: "after" });
+  expect(m.auth).toHaveBeenCalledTimes(3);
+  expect(m.sync).toHaveBeenCalledExactlyOnceWith("financial-review", "operator");
+  expect(m.resolve).toHaveBeenCalledExactlyOnceWith("displayed", oneChoice, "operator");
+  expect(m.patch).not.toHaveBeenCalled();
+});
+it("impede o envio de valores, decisões em lote e atores forjados", async () => {
+  for (const extra of [
+    { changes: [] },
+    { actor: "other" },
+    { resolution: [oneChoice] },
+    { resolution: { ...oneChoice, value: "forged" } },
+  ]) {
+    expect((await decide(extra)).status).toBe(422);
+  }
+  expect(m.sync).not.toHaveBeenCalled();
+  expect(m.resolve).not.toHaveBeenCalled();
+  expect(m.patch).not.toHaveBeenCalled();
+});
+it("bloqueia acesso de cliente ou perda de autorização enquanto lê a planilha", async () => {
+  const client = {
+    uid: "operator",
+    role: "CLIENT_ADMIN",
+    tenantId: "GRUPO_AVP",
+    servedCompanies: [],
+  };
+  m.sync.mockImplementationOnce(async () => {
+    m.auth.mockResolvedValue(client);
+    return { started: true };
+  });
+  expect((await decide()).status).toBe(403);
+  expect((await decide()).status).toBe(403);
+  expect(m.sync).toHaveBeenCalledOnce();
+  expect(m.resolve).not.toHaveBeenCalled();
+});
+it("não resolve com falha ou sincronização em andamento", async () => {
+  m.sync
+    .mockResolvedValueOnce({ started: false })
+    .mockResolvedValueOnce({ started: true, error: "private" });
+  expect((await decide()).status).toBe(409);
+  const failed = await decide();
+  expect(failed.status).toBe(503);
+  expect(await failed.text()).not.toContain("private");
+  expect(m.resolve).not.toHaveBeenCalled();
+});

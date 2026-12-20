@@ -236,7 +236,12 @@ describe("header menu to command dialog", () => {
       expect(document.querySelector('[role="menu"], [role="listbox"]')).not.toBeNull();
       await key("k", "ctrlKey");
       await finishFocusLifecycle();
-      expect(document.querySelector('[role="menu"], [role="listbox"]')).toBeNull();
+      // Only the command palette's own results may remain, not an open menu or selector.
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      const results = document.querySelectorAll('[role="listbox"]');
+      expect(results).toHaveLength(1);
+      expect(results[0].closest('[role="dialog"]')).not.toBeNull();
+      expect(results[0].id).toBe(document.activeElement?.getAttribute("aria-controls"));
       expect(document.activeElement).toBe(document.querySelector('input[placeholder^="O que"]'));
       await key("k", "ctrlKey");
       await finishFocusLifecycle();

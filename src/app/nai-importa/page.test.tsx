@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import NaiImportaPage from "./page";
+import { pgrRequestHeaders } from "@/lib/pgr-request-headers";
 import {
   PGR_VERSION,
   type NaiDocumentType,
@@ -12,11 +13,15 @@ import {
 const state = vi.hoisted(() => ({
   user: { uid: "staff-a", getIdToken: vi.fn().mockResolvedValue("session-token") },
   activeClientId: "all",
+  role: "DOCTOR",
+  isUserLoading: false,
   setActiveClientId: vi.fn(),
   toast: vi.fn(),
 }));
 
-vi.mock("@/firebase", () => ({ useUser: () => ({ user: state.user }) }));
+vi.mock("@/firebase", () => ({
+  useUser: () => ({ user: state.user, role: state.role, isUserLoading: state.isUserLoading }),
+}));
 vi.mock("@/contexts/sgi-context", () => ({ useSgi: () => state }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock("@/lib/pgr-request-headers", () => ({
@@ -142,6 +147,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.user = { uid: "staff-a", getIdToken: vi.fn().mockResolvedValue("session-token") };
   state.activeClientId = "all";
+  state.role = "DOCTOR";
+  state.isUserLoading = false;
   state.setActiveClientId.mockClear();
   state.toast.mockClear();
   currentDraft = draftFor();
@@ -327,5 +334,149 @@ describe("NAI importa review workflow", () => {
     expect(container.textContent).toContain("Leitura interrompida");
     expect(container.textContent).not.toContain("Conferir e organizar");
     expect(container.querySelector('[aria-label="Resultado da organização"]')).toBeNull();
+  });
+});
+
+describe("NAI Importa · troca de cliente e permissões", () => {
+  function historyFor(companyId = company.id) {
+    return {
+      id: "doc",
+      companyId,
+      companyName: company.name,
+      fileName: "arquivo-da-unidade.pdf",
+      analysis: analysisFor("ASO"),
+      taskCount: 1,
+      riskCount: 0,
+    };
+  }
+  function pauseRequest(path: string) {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const normal = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      url === path ? pending : normal(url, init)
+    );
+    return async (data: unknown) =>
+      act(async () => {
+        finish(json(data));
+      });
+  }
+  it.each(["all", "company-b"])("fecha a análise e o histórico ao mudar para %s", async (next) => {
+    state.activeClientId = company.id;
+    history = [historyFor()];
+    await render();
+    const record = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("arquivo-da-unidade.pdf")
+    );
+    await act(async () => record!.click());
+    expect(container.querySelector('[aria-label="Resultado da organização"]')).not.toBeNull();
+    state.activeClientId = next;
+    await render();
+    expect(container.textContent).not.toContain("arquivo-da-unidade.pdf");
+    expect(container.textContent).not.toContain("Revisão do documento preparada");
+    expect(container.querySelector('[aria-label="Resultado da organização"]')).toBeNull();
+  });
+  it("descarta histórico que não pertence à empresa solicitada", async () => {
+    state.activeClientId = company.id;
+    history = [historyFor("company-b")];
+    await render();
+    expect(container.textContent).not.toContain("arquivo-da-unidade.pdf");
+    expect(container.textContent).toContain("Não foi possível confirmar o cliente do histórico");
+  });
+  it("retira o rascunho clínico na mudança de perfil da mesma conta", async () => {
+    currentDraft = draftFor(analysisFor("ASO"));
+    await render();
+    await upload();
+    await confirm();
+    expect(saveButton().disabled).toBe(false);
+    state.role = "OPERATIONS";
+    await render();
+    expect(container.textContent).not.toContain("documento.pdf");
+    expect(saveButton()).toBeUndefined();
+  });
+  it("não carrega documentos enquanto o perfil está em verificação", async () => {
+    state.isUserLoading = true;
+    await render();
+    expect(container.querySelector<HTMLInputElement>('input[type="file"]')?.disabled).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("descarta a resposta da análise pendente depois de trocar de cliente", async () => {
+    state.activeClientId = company.id;
+    const finish = pauseRequest("/api/nai-importa/analyze");
+    await render();
+    await upload();
+    state.activeClientId = "all";
+    await render();
+    await finish(currentDraft);
+    expect(container.textContent).not.toContain("documento.pdf");
+    expect(saveButton()).toBeUndefined();
+    expect(state.toast).not.toHaveBeenCalled();
+  });
+  it("não restaura o cliente anterior se o salvamento terminar após a troca", async () => {
+    state.activeClientId = company.id;
+    const finish = pauseRequest("/api/nai-importa/save");
+    await render();
+    await upload();
+    await confirm();
+    await act(async () => saveButton().click());
+    state.activeClientId = "all";
+    await render();
+    await finish({
+      companyId: company.id,
+      cardId: "doc",
+      analysis: currentDraft.analysis,
+      taskCount: 1,
+    });
+    expect(state.setActiveClientId).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="Resultado da organização"]')).toBeNull();
+    expect(container.textContent).not.toContain("documento.pdf");
+  });
+  it("preserva a confirmação quando o NAI abre o destino do próprio salvamento", async () => {
+    await render();
+    await upload();
+    await confirm();
+    await act(async () => saveButton().click());
+    state.activeClientId = company.id;
+    await render();
+    expect(container.querySelector('[aria-label="Resultado da organização"]')).not.toBeNull();
+    expect(container.textContent).toContain("3 cards vinculados");
+  });
+
+  it("carrega o cliente seguinte sem reapresentar a resposta tardia do anterior", async () => {
+    const second = { ...company, id: "company-b", name: "Outra unidade" };
+    const finish = pauseRequest("/api/nai-importa/history?companyId=company-a");
+    fetchMock.mockResolvedValueOnce(json({ companies: [company, second] }));
+    state.activeClientId = company.id;
+    await render();
+    history = [{ ...historyFor(second.id), fileName: "arquivo-segunda-unidade.pdf" }];
+    state.activeClientId = second.id;
+    await render();
+    await finish({ records: [historyFor()] });
+    expect(container.textContent).toContain("arquivo-segunda-unidade.pdf");
+    expect(container.textContent).not.toContain("arquivo-da-unidade.pdf");
+    expect(container.textContent).not.toContain("Não foi possível confirmar o cliente");
+  });
+
+  it("não envia o arquivo se a autorização do salvamento chegar após a troca", async () => {
+    state.activeClientId = company.id;
+    await render();
+    await upload();
+    await confirm();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(pgrRequestHeaders).mockImplementationOnce(async () => {
+      await pending;
+      return { Authorization: "Bearer stale" };
+    });
+    await act(async () => saveButton().click());
+    state.activeClientId = "all";
+    await render();
+    await act(async () => finish());
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/nai-importa/save")).toBe(false);
+    expect(state.setActiveClientId).not.toHaveBeenCalled();
   });
 });

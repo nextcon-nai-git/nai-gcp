@@ -7,6 +7,7 @@ import {
   InvoiceQuerySchema,
   type InvoiceQuery,
   type FiscalPage,
+  type FiscalReceipt,
   type FiscalIssue,
   fiscalIssueLabel,
   isPendingOmieCode,
@@ -31,7 +32,45 @@ const invoiceId = z.number().int().positive().safe();
 const idOnly = z.object({ Cabecalho: z.object({ nCodNF: invoiceId }) });
 // A record may be returned before an NFS-e number exists. Never infer that a
 // document was billed or substitute a service order for the invoice number.
+function receipt(raw: unknown): FiscalReceipt {
+  if (!raw || typeof raw !== "object") return {};
+  const r = raw as Record<string, unknown>;
+  const code = (value: unknown) =>
+    typeof value === "string" && /^\d{3}$/.test(value) ? value : undefined;
+  const receiptStatus = code(r.cStatusRPS);
+  const batchStatus = code(r.nStatusLote);
+  return {
+    ...(typeof r.nNumeroRPS === "string" && /^\d{1,10}$/.test(r.nNumeroRPS)
+      ? { receiptNumber: r.nNumeroRPS }
+      : {}),
+    ...(receiptStatus ? { receiptStatus } : {}),
+    ...(batchStatus ? { batchStatus } : {}),
+  };
+}
+// Missing or malformed optional tax fields cannot be interpreted as zero or "no".
+function taxes(raw: unknown) {
+  if (!raw || typeof raw !== "object") return {};
+  const values = raw as Record<string, unknown>;
+  const result: { issWithheld?: boolean; issCents?: number } = {};
+  if (values.cIssRetido === "S" || values.cIssRetido === "N")
+    result.issWithheld = values.cIssRetido === "S";
+  const amount = values.nValorISS;
+  if (
+    (typeof amount === "number" || typeof amount === "string") &&
+    /^\d{1,13}(?:\.\d{1,4})?$/.test(String(amount))
+  ) {
+    try {
+      result.issCents = omieUnitsToCents(omieAmountUnits(amount));
+    } catch {
+      return result;
+    }
+  }
+  return result;
+}
+
 const row = z.object({
+  RPS: z.unknown().optional(),
+  Valores: z.unknown().optional(),
   Cabecalho: z.object({
     nCodNF: invoiceId,
     nNumeroNFSe: documentNumber.nullish().transform((v) => v ?? ""),
@@ -165,12 +204,15 @@ const omieReader: InvoiceReader = {
           reason: "status",
           diagnostic: {
             code: h.cStatusNFSe,
+            ...receipt(item.RPS),
             ...(isNumericOmieOrder(orderNumber) ? { orderNumber } : {}),
           },
         });
         return;
       }
       invoices.push({
+        ...receipt(item.RPS),
+        ...taxes(item.Valores),
         id: `omie:${h.nCodNF}`,
         number: h.nNumeroNFSe,
         customer: h.cRazaoDestinatario,

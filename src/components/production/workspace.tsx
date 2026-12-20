@@ -3,7 +3,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useUser } from "@/firebase";
 import type { CommercialProposal } from "@/lib/commercial/production-handoff";
-import { normalizeCnpj } from "@/lib/cnpj";
 import { getActionIdToken } from "@/lib/auth/action-token";
 import { hashContractFile } from "@/lib/contracts/integration";
 import {
@@ -34,7 +33,7 @@ import type { ServiceReceiptsSnapshot } from "@/lib/production/service-receipts"
 import { BillingQueue } from "./billing-queue";
 import { ServiceReceipts, type ServiceReceiptCommand } from "./service-receipts";
 import { brasiliaToday, useBrasiliaDate } from "@/hooks/use-brasilia-date";
-import { workItemKey } from "@/lib/production/queue";
+import { searchProductionRecord, workItemKey } from "@/lib/production/queue";
 import { PriorityQueue } from "./priority-queue";
 import { SchedulePlanner } from "./schedule-planner";
 import {
@@ -347,6 +346,7 @@ function Workspace() {
       setCompanies(data.companies);
       setProposal(data.handoff?.proposal || null);
       if (data.handoff?.recordId) {
+        setSearch("");
         setSelected(data.handoff.recordId);
         setShowCreate(false);
       } else if (data.handoff?.proposal) {
@@ -413,6 +413,7 @@ function Workspace() {
       if (command.action === "scheduleCycles") setSelectedCycle(`${command.seriesId}_1`);
       if (command.action === "create" || command.action === "linkProposal") {
         setSelectedCycle("");
+        setSearch("");
         setProposal(null);
         setShowCreate(false);
       }
@@ -450,6 +451,8 @@ function Workspace() {
     } as Command);
   };
   const record = book?.records.find((r) => r.id === selected);
+  const matches = (book?.records || []).filter((r) => searchProductionRecord(r, search));
+  const outsideFilter = !!record && !matches.includes(record);
   return (
     <AccessContext.Provider value={clearAccess}>
       <main className="mx-auto max-w-7xl space-y-6 p-4 md:p-8">
@@ -614,48 +617,55 @@ function Workspace() {
                   Registro
                   <select
                     className={inputClass}
-                    value={selected}
+                    value={outsideFilter ? "" : selected}
                     onChange={(e) => {
                       setSelected(e.target.value);
                       setSelectedCycle("");
                     }}
                   >
                     <option value="">Selecione um registro</option>
-                    {book.records
-                      .filter(
-                        (r) =>
-                          `${r.companyName} ${r.cnpj} ${r.name}`
-                            .toLowerCase()
-                            .includes(search.toLowerCase()) ||
-                          (normalizeCnpj(search).length >= 8 &&
-                            normalizeCnpj(r.cnpj).includes(normalizeCnpj(search)))
-                      )
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.companyName} · {r.name}
-                          {!r.active ? " · encerrado" : ""}
-                        </option>
-                      ))}
+                    {matches.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.companyName} · {r.name} · {r.cnpj}
+                        {!r.active ? " · encerrado" : ""}
+                      </option>
+                    ))}
                   </select>
                 </label>
-                {!record ? (
-                  <p className="p-8 text-center text-muted-foreground">
-                    Cadastre uma proposta ou contrato, revise os dados extraídos e gere a esteira.
-                    Também é possível cadastrar manualmente.
-                  </p>
-                ) : tab === "agents" ? (
-                  <Agents key={record.id} record={record} />
-                ) : (
-                  <RecordView
-                    key={record.id + ":" + book.version}
-                    record={record}
-                    selectedCycle={selectedCycle}
-                    onSelectCycle={setSelectedCycle}
-                    book={book}
-                    disabled={busy || !!pending}
-                    mutate={mutate}
-                  />
+                {search && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p role="status" className="text-sm">
+                      {matches.length === 0
+                        ? "Nenhum registro encontrado."
+                        : matches.length + " registro(s) na busca."}
+                      {outsideFilter &&
+                        " O registro em edição ficou fora da busca. Limpe a busca para retomá-lo ou selecione outro registro."}
+                    </p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setSearch("")}>
+                      Limpar busca do registro
+                    </Button>
+                  </div>
                 )}
+                <fieldset className="min-w-0" hidden={outsideFilter} disabled={outsideFilter}>
+                  {!record ? (
+                    <p className="p-8 text-center text-muted-foreground">
+                      Cadastre uma proposta ou contrato, revise os dados extraídos e gere a esteira.
+                      Também é possível cadastrar manualmente.
+                    </p>
+                  ) : tab === "agents" ? (
+                    <Agents key={record.id} record={record} />
+                  ) : (
+                    <RecordView
+                      key={record.id + ":" + book.version}
+                      record={record}
+                      selectedCycle={selectedCycle}
+                      onSelectCycle={setSelectedCycle}
+                      book={book}
+                      disabled={busy || !!pending}
+                      mutate={mutate}
+                    />
+                  )}
+                </fieldset>
               </>
             )}
           </>
@@ -1512,7 +1522,7 @@ function RecordView({
       />
       {cycle && (
         <>
-          <details className="rounded border p-3">
+          <details key={`replan:${cycle.id}`} className="rounded border p-3">
             <summary>Escopo preservado deste ciclo · revisão {cycle.revision + 1}</summary>
             <form
               className="my-3 space-y-3"
