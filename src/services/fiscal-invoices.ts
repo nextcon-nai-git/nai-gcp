@@ -9,6 +9,8 @@ import {
   type FiscalPage,
   type FiscalIssue,
   fiscalIssueLabel,
+  isPendingOmieCode,
+  isNumericOmieOrder,
 } from "@/lib/financial/nfse";
 import { omieConnectorSession } from "@/services/omie-financial";
 import { omieAmountUnits, omieUnitsToCents } from "@/lib/financial/omie-dre";
@@ -24,6 +26,7 @@ const documentNumber = z.union([
   text.trim(),
   z.number().int().nonnegative().safe().transform(String),
 ]);
+const recognizedStatus = z.enum(["C", "F", "N"]);
 const invoiceId = z.number().int().positive().safe();
 const idOnly = z.object({ Cabecalho: z.object({ nCodNF: invoiceId }) });
 // A record may be returned before an NFS-e number exists. Never infer that a
@@ -39,7 +42,10 @@ const row = z.object({
         .regex(/^\d{1,13}(?:\.\d{1,4})?$/)
         .refine((v) => Number(v) <= 1e12),
     ]),
-    cStatusNFSe: z.enum(["C", "F", "N"]),
+    cStatusNFSe: z
+      .string()
+      .length(1)
+      .regex(/^[A-Z]$/),
     cAmbienteNFSe: z.enum(["H", "P"]),
     cCNPJEmissor: text.refine((v) => /^[0-9.\/\s-]+$/.test(v) && /^\d{14}$/.test(digits(v))),
     cIMEmissor: text.nullish(),
@@ -47,7 +53,11 @@ const row = z.object({
     cRazaoDestinatario: text.trim().min(1),
   }),
   Emissao: z.object({ cDataEmissao: z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/) }),
-  OrdemServico: z.object({ nNumeroOS: documentNumber.nullish() }).nullish(),
+  OrdemServico: z
+    .object({
+      nNumeroOS: z.union([text, z.number().int().nonnegative().safe().transform(String)]).nullish(),
+    })
+    .nullish(),
 });
 const responseSchema = z.object({
   nPagina: z.number().int().min(1),
@@ -144,17 +154,33 @@ const omieReader: InvoiceReader = {
       } catch {
         return omit("amount");
       }
+      // Check every other field first. An unknown status never creates an
+      // invoice, even if the rest of the source record is valid.
+      const status = recognizedStatus.safeParse(h.cStatusNFSe);
+      if (!status.success) {
+        if (!isPendingOmieCode(h.cStatusNFSe)) return omit("status");
+        const orderNumber = item.OrdemServico?.nNumeroOS;
+        omissions.push({
+          position: index + 1,
+          reason: "status",
+          diagnostic: {
+            code: h.cStatusNFSe,
+            ...(isNumericOmieOrder(orderNumber) ? { orderNumber } : {}),
+          },
+        });
+        return;
+      }
       invoices.push({
         id: `omie:${h.nCodNF}`,
         number: h.nNumeroNFSe,
         customer: h.cRazaoDestinatario,
         issuedOn,
         amountCents,
-        status: ({ C: "cancelled", F: "billed", N: "not_billed" } as const)[h.cStatusNFSe],
+        status: ({ C: "cancelled", F: "billed", N: "not_billed" } as const)[status.data],
         issuerDocument: digits(h.cCNPJEmissor),
         issuerMunicipalRegistration: h.cIMEmissor ?? "",
         issuerCity: h.cCidadeEmissor ?? "",
-        orderNumber: item.OrdemServico?.nNumeroOS || "",
+        orderNumber: item.OrdemServico?.nNumeroOS?.trim() || "",
       });
     });
     if (!invoices.length && omissions.length && data.nTotPaginas === 1) {

@@ -387,9 +387,12 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
 
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
-      <SheetContent className="sm:max-w-xl p-0 border-none shadow-2xl flex flex-col bg-white">
-        <SheetHeader className="p-5 bg-[#001F3F] text-white shrink-0 relative overflow-hidden">
-          <div className="absolute top-0 right-0 p-4 opacity-10">
+      <SheetContent className="sm:max-w-xl p-0 border-none shadow-2xl flex flex-col bg-white [&>button.absolute]:z-20 [&>button.absolute]:p-3 [&>button.absolute]:right-1 [&>button.absolute]:top-1 [&>button.absolute]:text-white">
+        <SheetHeader className="isolate p-5 pr-14 bg-[#001F3F] text-white shrink-0 relative overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 p-4 opacity-10"
+          >
             <ClipboardList className="size-32 text-accent" />
           </div>
           <div className="relative z-10 text-left space-y-2">

@@ -104,3 +104,51 @@ describe("radar de editais PNCP", () => {
     expect(await (await GET()).json()).toMatchObject({ sucesso: true, total: 0, parcial: false });
   });
 });
+it("consulta a outra fonte oficial e exclui editais cancelados, encerrados e duplicados", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T12:00:00Z"));
+  const base = {
+    ...edital("12345678901234-1-000123/2026"),
+    orgaoEntidadeRazaoSocial: "Órgão de teste",
+    contratacaoExcluida: false,
+    existeResultado: false,
+    dataEncerramentoPropostaPncp: "2026-12-20T09:01:00",
+  };
+  const f = vi.fn(async (url: string) => {
+    if (new URL(url).hostname === "pncp.gov.br") throw new Error("offline");
+    return Response.json({
+      resultado: [
+        base,
+        {
+          ...base,
+          numeroControlePNCP: "12345678901234-1-124/2026",
+          dataEncerramentoPropostaPncp: "2026-12-20T08:59:59",
+        },
+        { ...base, numeroControlePNCP: "12345678901234-1-125/2026", contratacaoExcluida: true },
+        {
+          ...base,
+          numeroControlePNCP: "12345678901234-1-126/2026",
+          situacaoCompraNomePncp: "Anulada",
+        },
+      ],
+    });
+  });
+  vi.stubGlobal("fetch", f);
+  const r = await (await GET()).json();
+  expect(r).toMatchObject({
+    sucesso: true,
+    fonte: "compras-gov",
+    parcial: true,
+    consultados: 12,
+    total: 1,
+  });
+  expect(r.oportunidades[0].linkSistemaOrigem).toBe(
+    "https://pncp.gov.br/app/editais/12345678901234/2026/123"
+  );
+  const urls = f.mock.calls.slice(3).map(([u]) => new URL(u));
+  expect(urls.map((u) => u.searchParams.get("codigoModalidade"))).toEqual(["5", "6", "12"]);
+  for (const u of urls) {
+    expect(u.hostname).toBe("dadosabertos.compras.gov.br");
+    expect(u.searchParams.get("dataPublicacaoPncpInicial")).toBe("2026-12-14");
+    expect(u.searchParams.get("dataPublicacaoPncpFinal")).toBe("2026-12-20");
+  }
+});

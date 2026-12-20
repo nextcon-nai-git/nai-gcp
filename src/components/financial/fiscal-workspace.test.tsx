@@ -227,4 +227,26 @@ describe("páginas fiscais com pendências", () => {
     await v.submit();
     expect(v.container.textContent).not.toContain("Reconsultar página 1");
   });
+  it("exibe código e OS apenas no aviso, sem renderizar diagnóstico inválido", async () => {
+    await v.render(<FiscalWorkspace />);
+    m.fetch.mockResolvedValueOnce(
+      response({
+        ...partial,
+        total: 5,
+        omissions: [
+          { position: 2, reason: "status", diagnostic: { code: "R", orderNumber: "075" } },
+          { position: 3, reason: "status", diagnostic: { code: "D", orderNumber: "NOME OCULTO" } },
+          { position: 4, reason: "status", diagnostic: { code: "INDEVIDO", orderNumber: "777" } },
+          { position: 5, reason: "scope", diagnostic: { code: "E", orderNumber: "999" } },
+        ],
+      })
+    );
+    await query();
+    const alert = v.container.querySelector('[role="alert"]')?.textContent;
+    expect(alert).toContain("Código Omie R · OS 075");
+    expect(alert).toContain("Código Omie D");
+    expect(alert).not.toMatch(/NOME OCULTO|INDEVIDO|777|999|Código Omie E/);
+    expect(v.container.querySelector("table")?.textContent).not.toContain("075");
+    expect(v.container.querySelectorAll("tbody tr")).toHaveLength(1);
+  });
 });
