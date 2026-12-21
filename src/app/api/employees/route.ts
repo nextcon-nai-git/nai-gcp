@@ -29,10 +29,13 @@ export async function GET(request: NextRequest) {
       .filter((d) => /^companies\/[^/]+\/employees\/[^/]+$/.test(d.ref.path))
       .map((d) => {
         const data = d.data();
+        const jobTitle =
+          company === null && typeof data.jobTitle === "string" ? data.jobTitle.trim() : "";
         return {
           ...Object.fromEntries(
             fields.filter((k) => data[k] !== undefined).map((k) => [k, data[k]])
           ),
+          ...(jobTitle ? { jobTitle } : {}),
           id: d.id,
           companyId: d.ref.parent.parent!.id,
         };
