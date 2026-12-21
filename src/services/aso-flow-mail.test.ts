@@ -549,3 +549,161 @@ describe("incoming PDFs remain candidates until reviewed", () => {
     expect(m.upload).not.toHaveBeenCalled();
   });
 });
+
+describe("Envios e anexos com mudança de cadastro", () => {
+  const send = () =>
+    sendAsoFlowMail(user, {
+      action: "send",
+      id,
+      version: 3,
+      kind: card.aso ? "aso" : "kit",
+      recipient: card.aso ? "client@example.test" : "clinic@example.test",
+      confirmed: true,
+    });
+  it("atualiza os destinatários logo antes de reservar a entrega", async () => {
+    expect(() => validateAsoMailStage({ ...card, status: "cancelled" }, "kit")).toThrow(
+      "novo envio"
+    );
+    expect(() => validateAsoMailStage({ ...card, kit: undefined }, "kit")).toThrow("SOC");
+    card.version = 4;
+    await expect(send()).rejects.toThrow("mudou");
+    card.version = 3;
+    db.set("providers/CLINIC", { active: false });
+    await expect(send()).rejects.toThrow("inativa");
+    db.set("providers/CLINIC", { active: true, email: "other@example.test" });
+    await expect(send()).rejects.toThrow("mudou");
+    card.status = "reviewed";
+    card.aso = { ...card.kit!, examDate: "2026-10-20" };
+    card.review = {
+      hash: documentHash,
+      reviewedAt: "2026-10-20T10:00:00Z",
+      reviewedBy: user.uid,
+      identityConfirmed: true,
+      documentChecked: true,
+    };
+    card.archive = {
+      hash: documentHash,
+      archivedAt: "2026-10-20T10:00:00Z",
+      fileName: "aso.pdf",
+      employeeId: card.employeeId,
+      companyId: card.companyId,
+    };
+    for (const [entry, pattern] of [
+      [{ isDeleted: true }, /indisponível/],
+      [{}, /Cadastre/],
+      [{ email: "x@example.test" }, /mudou|alterado/],
+    ] as const) {
+      db.set("companies/CLIENT", entry);
+      await expect(send()).rejects.toThrow(pattern);
+    }
+    expect(m.send).not.toHaveBeenCalled();
+    db.set("companies/CLIENT", { email: "client@example.test" });
+    await send();
+    expect(m.reserve).toHaveBeenCalledWith(
+      user,
+      expect.objectContaining({ recipient: "client@example.test", kind: "aso" })
+    );
+  });
+  it("reconcilia apenas comprovantes da caixa original sem repetir envio", async () => {
+    const reconcile = () => reconcileAsoFlowMail(user, id);
+    expect((await reconcile()).reconciled).toBe(false);
+    const outboxId = "c".repeat(64);
+    card.mailLock = {
+      outboxId,
+      documentHash,
+      kind: "kit",
+      recipient: "clinic@example.test",
+      version: 3,
+      startedAt: "2026-10-19T12:00:00Z",
+    };
+    await expect(reconcile()).rejects.toThrow("não encontrado");
+    const path = root + "/outbox/" + outboxId;
+    db.set(path, { ...card.mailLock, caseId: id, mailbox: "wrong@example.test" });
+    await expect(reconcile()).rejects.toThrow("outra caixa");
+    apply(path, { mailbox: "sender@example.test" });
+    m.find.mockResolvedValueOnce(null);
+    await expect(reconcile()).rejects.toThrow("não localizado");
+    apply(path, { providerMessageId: "gmail-test", sentAt: "2026-10-19T12:00:00Z" });
+    expect((await reconcile()).reconciled).toBe(true);
+    expect(m.find).toHaveBeenCalledTimes(1);
+    expect(m.send).not.toHaveBeenCalled();
+  });
+  it("ordena anexos, recusa divergências e aceita um único original", async () => {
+    await expect(asoFlowMailbox(user, id, "x")).rejects.toThrow("Página");
+    await expect(readAsoMailCandidate(user, id, candidateId)).rejects.toMatchObject({
+      status: 404,
+    });
+    seedCandidate();
+    const path = root + "/inbox/" + candidateId;
+    db.set(root + "/inbox/" + "c".repeat(64), {
+      ...db.get(path),
+      id: "another",
+      receivedAt: "2026-12-01",
+    });
+    expect((await asoFlowMailbox(user, id)).candidates[0].id).toBe("another");
+    apply(path, { size: 1 });
+    await expect(readAsoMailCandidate(user, id, candidateId)).rejects.toThrow("Integridade");
+    seedCandidate();
+    const accept = () =>
+      acceptAsoMailCandidate(user, {
+        action: "receive",
+        id,
+        version: 3,
+        candidateId,
+        examDate: "2026-10-20",
+        identityConfirmed: true,
+        documentChecked: true,
+      });
+    expect((await accept()).status).toBe("received");
+    await expect(accept()).rejects.toThrow("anteriormente");
+    card.aso = { ...card.kit!, examDate: "2026-10-20" };
+    expect(await accept()).toEqual(card);
+    expect(m.upload).toHaveBeenCalledTimes(1);
+  });
+  it("descarta spam, cards sem acesso, remetente divergente e anexos incompletos", async () => {
+    const messages = client.users.messages;
+    messages.list.mockResolvedValue({
+      data: { messages: Array.from({ length: 6 }, (_, n) => ({ id: "m" + n })) },
+    });
+    messages.get.mockImplementation(async ({ id: hit }: { id: string }) => {
+      const part = {
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        partId: "1",
+        body: { size: bytes.length, attachmentId: "att" },
+      };
+      return {
+        data: {
+          id: hit,
+          labelIds: hit === "m0" ? ["SPAM"] : [],
+          internalDate: hit === "m1" ? "bad" : "1792497600000",
+          payload: {
+            headers: [
+              { name: "Subject", value: "Re: [NAI-ASO:" + (hit === "m2" ? candidateId : id) + "]" },
+              { name: "From", value: hit === "m3" ? "wrong@example.test" : "clinic@example.test" },
+            ],
+            parts: [part],
+          },
+        },
+      };
+    });
+    messages.attachments.get
+      .mockResolvedValueOnce({ data: {} })
+      .mockResolvedValueOnce({ data: { data: "AA==" } });
+    expect(await syncAsoFlowMail(user)).toMatchObject({ saved: 0, skipped: 6 });
+    expect(files.size).toBe(0);
+  });
+  it("libera a consulta com erro sem liberar a reserva de uma nova sessão", async () => {
+    const messages = client.users.messages;
+    messages.list.mockRejectedValueOnce(Error("offline"));
+    await expect(syncAsoFlowMail(user, id)).rejects.toMatchObject({ status: expect.any(Number) });
+    const path = [...db.keys()].find((p) => p.includes("/mailSync/"))!;
+    messages.list.mockImplementationOnce(async () => {
+      apply(path, { lease: "other", leaseUntil: "2099-01-01T00:00:00Z" });
+      return { data: {} };
+    });
+    await expect(syncAsoFlowMail(user, id)).rejects.toThrow("Outra consulta");
+    await expect(syncAsoFlowMail(user, id)).rejects.toThrow("sendo consultada");
+    expect(db.get(path)?.lease).toBe("other");
+  });
+});

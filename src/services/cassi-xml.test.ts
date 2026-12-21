@@ -145,3 +145,26 @@ it.each([
     );
   }
 );
+
+it("impede exportação TISS incompleta, divergente ou fora da competência", async () => {
+  const guide = { ...g, guideType: "INTERNACAO" as const };
+  await expect(generateCassiXml({ ...guide, procedures: [] }, fields)).rejects.toThrow(
+    "procedimentos"
+  );
+  await expect(
+    generateCassiXml({ ...guide, attachments: [{}] as typeof g.attachments }, fields)
+  ).rejects.toThrow("revisão");
+  await expect(generateCassiXml({ ...guide, beneficiaryCardNumber: "" }, fields)).rejects.toThrow(
+    "TISS"
+  );
+  for (const quantity of [0, 2])
+    await expect(
+      generateCassiXml({ ...guide, procedures: [{ ...g.procedures[0], quantity }] }, fields)
+    ).rejects.toThrow("quantidades");
+  await expect(generateCassiXml({ ...guide, totalGuideValue: 100 }, fields)).rejects.toThrow(
+    "divergente"
+  );
+  await expect(generateCassiXml(guide, { ...fields, start: "2026-11-12" })).rejects.toThrow(
+    "período"
+  );
+});

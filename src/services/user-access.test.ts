@@ -528,3 +528,84 @@ it.each(["create", "update"])(
     await expect(manageUserAccess(operator, {})).rejects.toMatchObject({ status: 403 });
   }
 );
+
+it("rejeita alteração inválida, empresa repetida, cadastro removido e senha curta", async () => {
+  await expect(previewUserAccess(admin, "provider", "/")).rejects.toThrow("Cadastro inválido");
+  const body = await input();
+  for (const patch of [
+    { action: "other" },
+    { companyIds: "a" },
+    { companyIds: ["a", "a"] },
+    { password: "x" },
+  ]) {
+    await expect(manageUserAccess(admin, { ...body, ...patch })).rejects.toMatchObject({
+      status: 400,
+    });
+  }
+  await expect(
+    manageUserAccess(admin, {
+      ...(await input("employee", "e")),
+      companyIds: ["a", "b"],
+      role: "ENGINEER",
+    })
+  ).rejects.toThrow("uma empresa");
+  await expect(
+    createExpertAccount(admin, { providerId: "p", revision: "x", password: "x" })
+  ).rejects.toMatchObject({ status: 400 });
+  m.rows.delete("companies/a");
+  await expect(manageUserAccess(admin, body)).rejects.toThrow("indisponível");
+  await expect(previewExpertAccount(admin, "p")).rejects.toThrow("indisponível");
+  expect(m.create).not.toHaveBeenCalled();
+});
+it("informa conta existente e rejeita identidade divergente sem alterar login", async () => {
+  m.byEmail.mockResolvedValueOnce({ uid: "other" });
+  expect((await previewUserAccess(admin, "provider", "p")).warning).toMatch(/Já existe/);
+  existing();
+  const body = await input("provider", "p", "update");
+  m.get.mockResolvedValue({ email: "other@example.test" });
+  await expect(previewUserAccess(admin, "provider", "p")).rejects.toThrow("inconsistente");
+  await expect(manageUserAccess(admin, body)).rejects.toThrow("difere");
+  expect(m.update).not.toHaveBeenCalled();
+});
+it.each(["create", "revoke", "enable"] as const)(
+  "nega acesso após troca do e-mail em %s",
+  async (stage) => {
+    const body = await input();
+    const change = () => {
+      m.rows.get("providers/p")!.email = "changed@example.test";
+    };
+    if (stage === "create")
+      m.create.mockImplementationOnce(async () => {
+        change();
+        return { uid: "new" };
+      });
+    if (stage === "revoke") m.revoke.mockImplementationOnce(async () => change());
+    if (stage === "enable")
+      m.update.mockImplementation(async (_id, patch) => {
+        if (!patch.disabled) change();
+      });
+    await expect(manageUserAccess(admin, body)).rejects.toMatchObject({ status: 409 });
+    expect(m.rows.get("users/new")?.accessEnabled).not.toBe(true);
+  }
+);
+it.each(["revoke", "enable"])(
+  "interrompe concessão se uma empresa for removida durante %s",
+  async (stage) => {
+    const body = await input();
+    const change = () => {
+      m.rows.get("providers/p")!.servedCompanies = [];
+    };
+    if (stage === "revoke") m.revoke.mockImplementationOnce(async () => change());
+    if (stage === "enable")
+      m.update.mockImplementation(async (_id, patch) => {
+        if (!patch.disabled) change();
+      });
+    await expect(manageUserAccess(admin, body)).rejects.toThrow("Vínculos revogados");
+    expect(m.rows.get("users/new")?.accessEnabled).not.toBe(true);
+  }
+);
+it("não sobrescreve perfil que já exista para o UID retornado", async () => {
+  m.rows.set("users/new", { role: "HR" });
+  await expect(manageUserAccess(admin, await input())).rejects.toThrow("Perfil inconsistente");
+  expect(m.rows.get("users/new")).toEqual({ role: "HR" });
+});

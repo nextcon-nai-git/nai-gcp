@@ -968,3 +968,79 @@ describe("correção do título na negociação", () => {
     expect(() => apply(b, rename)).toThrow(/negociação inicial/);
   });
 });
+
+describe("consistência dos documentos e dos valores do ciclo", () => {
+  it("exige contrato formalizado e respeita a vigência do aditivo", () => {
+    const sha256 = "b".repeat(64);
+    const amendment = {
+      ...document,
+      kind: "aditivo",
+      source: {
+        ...document.source,
+        sha256,
+        storagePath: "internos_nextcon/contract-sources/" + sha256,
+      },
+    };
+    const input = {
+      action: "amend",
+      document: amendment,
+      terms,
+      effectiveOn: "2026-09-01",
+      evidence: "Aprovação do aditivo",
+      reviewed: true,
+    };
+    expect(() => apply(initial(), input)).toThrow(/Formalize/);
+    expect(() => apply(signed(), input)).toThrow(/Vigência anterior/);
+  });
+  it("valida a competência antes de registrar um título e solicita evidências por etapa", () => {
+    const b = signed();
+    const cycle = b.records[0].cycles[0];
+    const check = (patch: object) =>
+      apply(b, {
+        action: "billing",
+        cycleId: cycle.id,
+        data: { ...bill, ...patch },
+        reason: "Revisão dos valores",
+      });
+    const invoice = {
+      invoicedCents: 10000,
+      invoiceReference: "NF-2026",
+      invoiceEvidence: "Nota conferida",
+    };
+    expect(() => check({ measurementEvidence: "" })).toThrow(/evidência da medição/);
+    expect(() => check({ ...invoice, receivedCents: 200 })).toThrow(/conciliação/);
+    expect(() => check({ ...invoice, adjustmentCents: 1 })).toThrow(/retenções/);
+    expect(() => check({ ...invoice, invoicedCents: 10001 })).toThrow(/Valores excedem/);
+    cycle.period = "2026-10";
+    expect(() => check({ billingMonth: "2026-11" })).toThrow(/competência/);
+    cycle.period = "Sob demanda";
+    cycle.billingMonth = "";
+    expect(() => check({ financeTitleId: "t1" })).toThrow(/competência/);
+    cycle.billingMonth = "2026-11";
+    cycle.financeTitleId = "t1";
+    expect(() => check({ billingMonth: "2026-12" })).toThrow(/Reabra a medição/);
+  });
+  it("rejeita cláusula de antecipação incompleta e replanejamento na mesma versão", () => {
+    const b = signed();
+    const input = {
+      action: "cycle",
+      cycleId: "extra",
+      service: "Serviço",
+      period: "2026-11",
+      revision: 0,
+      contractedCents: 10000,
+      advanceEvidence: "x",
+    };
+    expect(() => apply(b, input)).toThrow(/cláusula/);
+    expect(() =>
+      apply(b, {
+        action: "replan",
+        cycleId: "r1_initial",
+        revision: 0,
+        contractedCents: 10000,
+        reason: "Correção revisada",
+        reviewed: true,
+      })
+    ).toThrow(/posterior/);
+  });
+});

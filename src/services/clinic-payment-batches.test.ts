@@ -223,3 +223,18 @@ describe("reconferência de lote existente", () => {
     expect(() => clinicBatchForTitle(book, title)).toThrow("inconsistente");
   });
 });
+it("rejeita datas inexistentes e fora da janela de pagamento", async () => {
+  for (const dueDate of ["2026-02-30", "2027-01-01"])
+    await expect(previewClinicPaymentBatches(user, { dueDate })).rejects.toMatchObject({
+      status: 400,
+    });
+  expect(io.write).not.toHaveBeenCalled();
+});
+it("não gera rascunho sem versão da fila ou sem ASOs", async () => {
+  source.revision = "";
+  await expect(request()).rejects.toThrow("versão");
+  source.revision = "source:0";
+  source.items = [];
+  await expect(createClinicPaymentDrafts(user, await request())).rejects.toThrow("Não há ASOs");
+  expect(io.write).not.toHaveBeenCalled();
+});

@@ -598,3 +598,26 @@ describe("procuração confirmada: cliente, titular, vigência e perfil do event
     expect(state.writes).toHaveLength(0);
   });
 });
+it("respeita a ausência da procuração e rejeita alteração sem confirmação ou para empresa inativa", async () => {
+  state.docs.delete(grantPath);
+  expect(await getEsocialGrant(operator, "company-a")).toBeNull();
+  state.docs.get("users/operator-a").role = "ADMIN";
+  await expect(saveEsocialGrant(admin, { ...inputGrant, confirmed: false })).rejects.toThrow(
+    "titular"
+  );
+  state.docs.get("companies/company-a").active = false;
+  await expect(saveEsocialGrant(admin, inputGrant)).rejects.toThrow("Cliente ativo");
+  expect(state.writes).toHaveLength(0);
+});
+it("bloqueia vínculo sem funcionário e não exibe uma relação truncada", async () => {
+  state.docs.delete("companies/company-a/employees/employee-a");
+  await expect(saveEsocialEmployeeLink(operator, inputLink)).rejects.toThrow(
+    "Colaborador não localizado"
+  );
+  for (let i = 0; i < 5001; i++)
+    state.docs.set("companies/company-a/employees/" + i, { name: "Empregado " + i });
+  await expect(listEsocialEmployeeLinks(operator, "company-a")).rejects.toThrow(
+    "limite de consulta"
+  );
+  expect(state.writes).toHaveLength(0);
+});

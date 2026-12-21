@@ -410,3 +410,38 @@ describe("operational kit transactions", () => {
       expect(KitSelection.safeParse({ ...input, ...patch }).success).toBe(false);
   });
 });
+
+vi.mock("./avp-periodic-sync", () => ({ readAvpPeriodicSnapshot: vi.fn() }));
+it("separa emissão de kit de indisponibilidade na leitura da campanha AVP", async () => {
+  const { readAvpPeriodicSnapshot } = await import("./avp-periodic-sync");
+  put("companies/GRUPO_AVP", { active: true });
+  vi.mocked(readAvpPeriodicSnapshot)
+    .mockRejectedValueOnce(Error("offline"))
+    .mockResolvedValueOnce({
+      summary: { uniquePeople: 5, review: 1, cities: 3 },
+      checkedAt: "2026-10-01",
+    } as Awaited<ReturnType<typeof readAvpPeriodicSnapshot>>);
+  expect((await getKitCatalog(user, "GRUPO_AVP")).campaignWarning).toMatch(/atualizar/);
+  expect((await getKitCatalog(user, "GRUPO_AVP")).campaign).toMatchObject({
+    people: 5,
+    review: 1,
+    cities: 3,
+  });
+  const preview = await prepareKitBatch(user, "ONE", input);
+  await confirmKitBatch(user, "ONE", preview.proposalId);
+  expect((await getKitCatalog(user, "ONE")).history).toMatchObject([{ reused: true }]);
+});
+it("limita cadastro e impede emissão com fonte incompleta", async () => {
+  await expect(getKitCatalog(user, "MISSING")).rejects.toMatchObject({ status: 404 });
+  await expect(prepareKitBatch(user, "ONE", {})).rejects.toThrow("Confira");
+  await expect(
+    prepareKitBatch(user, "ONE", { ...input, employeeIds: ["missing"] })
+  ).rejects.toThrow("não encontrado");
+  m.original.mockRejectedValueOnce(Error("offline"));
+  await expect(prepareKitBatch(user, "ONE", input)).rejects.toMatchObject({ status: 503 });
+  put("companies/ONE", { name: "Cliente", active: false });
+  await expect(prepareKitBatch(user, "ONE", input)).rejects.toThrow("ativa");
+  for (let i = 0; i < 201; i++) put("companies/ONE/sourceDocuments/d" + i, {});
+  await expect(getKitCatalog(user, "ONE")).rejects.toThrow("limite");
+  expect(issued()).toHaveLength(0);
+});

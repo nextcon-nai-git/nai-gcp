@@ -978,3 +978,71 @@ describe("Omie controlled exports", () => {
     );
   });
 });
+
+describe("prévia de títulos antes do envio ao Omie", () => {
+  it("rejeita página declarada sem os registros esperados", async () => {
+    remote.call.mockResolvedValueOnce({
+      pagina: 1,
+      total_de_paginas: 1,
+      total_de_registros: 2,
+      categoria_cadastro: [],
+    });
+    await expect(connectorCatalog(admin, { kind: "categories", page: 1 })).rejects.toThrow(
+      /diverge/
+    );
+  });
+  it("não aceita categoria totalizadora ou conta inativa mesmo após validar a parte", async () => {
+    const selection = seedTitle();
+    const party = { codigo_cliente_omie: 123, razao_social: "Fornecedor sintético", inativo: "N" };
+    remote.call
+      .mockResolvedValueOnce(party)
+      .mockResolvedValueOnce({ codigo: "2.01", totalizadora: "S" });
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow(/Categoria/);
+    remote.call
+      .mockResolvedValueOnce(party)
+      .mockResolvedValueOnce({ codigo: "2.01", inativo: "N" })
+      .mockResolvedValueOnce({ nCodCC: 88, inativo: "S" });
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow(/Conta Omie/);
+  });
+  it("bloqueia título já referenciado, baixado ou fechado antes de consultar o catálogo", async () => {
+    const selection = seedTitle();
+    const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
+    const t = book.titles[0];
+    t.externalReference = "referência";
+    put(fp, book);
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow(/referência externa/);
+    t.externalReference = "";
+    book.periods.push({
+      month: t.competence,
+      closed: true,
+      evidence: "Encerrado",
+      updatedBy: "admin",
+      updatedAt: "2026-11-01T00:00:00Z",
+    });
+    put(fp, book);
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow(/fechada/);
+    book.periods = [];
+    book.settlements.push({
+      id: "s1",
+      titleId: t.id,
+      accountId: "a1",
+      date: "2026-10-10",
+      principalCents: 10,
+      interestCents: 0,
+      fineCents: 0,
+      discountCents: 0,
+      withholdingCents: 0,
+      evidence: "Conferência",
+      reversed: false,
+    });
+    put(fp, book);
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow(/baixa local/);
+    expect(remote.call).not.toHaveBeenCalled();
+  });
+  it("recusa data de registro separada se a competência é a mesma da emissão", async () => {
+    const s = seedTitle();
+    await expect(
+      previewConnectorExport(admin, { ...s, registrationDate: s.issueDate })
+    ).rejects.toThrow(/registro separada/);
+  });
+});

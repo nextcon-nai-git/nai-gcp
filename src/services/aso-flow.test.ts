@@ -971,3 +971,147 @@ describe("ações com evidência e concorrência", () => {
     });
   });
 });
+
+describe("Etapas da agenda e comprovantes de envio", () => {
+  it("não cria retificação implícita de setor, cargo ou unidade", async () => {
+    await expect(previewAsoFlowImport(user, {})).rejects.toThrow("linhas");
+    const list = await previewAsoFlowImport(
+      user,
+      input([{ ...row, roleTitle: "Diretor", department: "RH" }])
+    );
+    expect(JSON.stringify(list)).toMatch(/Cargo diverge.*Setor diverge/);
+    await create();
+    expect((await previewAsoFlowImport(user, input([{ ...row, unit: "Filial" }]))).blocked).toBe(1);
+  });
+  it("só aceita comparecimento com agendamento e data já alcançada", async () => {
+    const c = await create();
+    const attended = (card: AsoFlowCard, attendedDate: string) =>
+      updateAsoFlowCard(user, {
+        action: "waiting_aso",
+        attendedDate,
+        id: card.id,
+        version: card.version,
+      });
+    const missed = (card: AsoFlowCard) =>
+      updateAsoFlowCard(user, {
+        action: "cancel",
+        id: card.id,
+        version: card.version,
+        outcome: "no_show",
+        reason: "Não veio",
+      });
+    await expect(attended(c, "2026-10-20")).rejects.toThrow("agendamento");
+    await expect(missed(c)).rejects.toThrow("agendamento");
+    await expect(nativeKit(c)).rejects.toThrow("agenda");
+    const s = await schedule(c);
+    await expect(attended(s, "2099-01-01")).rejects.toThrow("futura");
+    const waiting = await attended(s, "2026-10-20");
+    expect(waiting.status).toBe("waiting_aso");
+    await expect(schedule(waiting)).rejects.toThrow("anteriores");
+    const received = await receive(waiting);
+    await expect(missed(received)).rejects.toThrow("ASO recebido");
+  });
+  it("confere PDF, revisão e destinatário antes de entregar um ASO", async () => {
+    const c = await create();
+    await expect(uploadAsoFlowDocument(user, {}, pdf(), "x")).rejects.toThrow("referência");
+    await expect(receive(c, Buffer.alloc(1))).rejects.toThrow("PDF");
+    m.file.mockReturnValueOnce({ save: vi.fn().mockRejectedValue(Error("storage")) });
+    await expect(receive(c)).rejects.toThrow("storage");
+    m.file.mockReturnValueOnce({
+      save: vi.fn().mockRejectedValue({ code: 412 }),
+      download: async () => [pdf("other")],
+    });
+    await expect(receive(c)).rejects.toThrow("corresponde");
+    const received = await receive(c);
+    const outboxId = "b".repeat(64);
+    const reservation = {
+      id: c.id,
+      version: received.version,
+      kind: "aso" as const,
+      recipient: "cliente@example.test",
+      mailbox: "sender@example.test",
+      outboxId,
+      documentHash: received.aso!.hash,
+      messageId: "<nai-aso-" + outboxId + "@example.test>",
+      startedAt: "2026-10-20T10:00:00Z",
+    };
+    await expect(reserveAsoFlowMail(user, reservation)).rejects.toMatchObject({ status: 409 });
+    reservation.version = (await review(received)).version;
+    await expect(reserveAsoFlowMail(user, { ...reservation, messageId: "x" })).rejects.toThrow(
+      "inválidos"
+    );
+    await expect(
+      reserveAsoFlowMail(user, { ...reservation, documentHash: "a".repeat(64) })
+    ).rejects.toThrow("arquivo mudou");
+    await expect(
+      reserveAsoFlowMail(user, { ...reservation, recipient: "other@example.test" })
+    ).rejects.toThrow("destinatário");
+    db.get("companies/ONE")!.contactEmail = "other@example.test";
+    await expect(reserveAsoFlowMail(user, reservation)).rejects.toThrow("mudou");
+    db.get("companies/ONE")!.contactEmail = reservation.recipient;
+    await reserveAsoFlowMail(user, reservation);
+    db.get("companies/ONE")!.contactEmail = "other@example.test";
+    const proof = { ...reservation, providerMessageId: "m1", sentAt: "2026-10-20T10:05:00Z" };
+    await expect(recordAsoFlowSent(user, proof)).rejects.toThrow("mudou");
+  });
+  it("mantém o kit reservado até confirmação da clínica original", async () => {
+    const c = await nativeKit(await schedule(await create()));
+    const recipient = c.clinic!.email,
+      outboxId = "a".repeat(64);
+    const reservation = {
+      id: c.id,
+      version: c.version,
+      kind: "kit" as const,
+      recipient,
+      mailbox: "sender@example.test",
+      outboxId,
+      documentHash: c.kit!.hash,
+      messageId: "<nai-aso-" + outboxId + "@example.test>",
+      startedAt: "2026-10-20T10:00:00Z",
+    };
+    const manual = {
+      id: c.id,
+      version: c.version,
+      action: "record_kit_delivery",
+      recipient,
+      reference: "teste",
+      confirmed: true,
+      sentAt: "2099-12-01T00:00:00Z",
+    };
+    await expect(
+      updateAsoFlowCard(user, { ...manual, recipient: "other@example.test" })
+    ).rejects.toThrow("destinatário");
+    await expect(updateAsoFlowCard(user, manual)).rejects.toThrow("horário");
+    await expect(
+      updateAsoFlowCard(user, {
+        id: c.id,
+        version: c.version,
+        action: "schedule",
+        date: "2026-10-21",
+        time: "08:30",
+        clinicId: "CLINIC",
+        reference: "nova data",
+      })
+    ).rejects.toThrow("kit SOC");
+    const clinic = db.get("providers/CLINIC")!;
+    clinic.email = "other@example.test";
+    await expect(reserveAsoFlowMail(user, reservation)).rejects.toThrow("mudou");
+    clinic.email = recipient;
+    const path = "clinic_portal_private/aso-flow/outbox/" + outboxId;
+    db.set(path, { state: "sent" });
+    await expect(reserveAsoFlowMail(user, reservation)).rejects.toThrow("enviado");
+    db.delete(path);
+    await reserveAsoFlowMail(user, reservation);
+    const proof = { ...reservation, providerMessageId: "m1", sentAt: "2026-10-20T10:05:00Z" };
+    await expect(recordAsoFlowSent(user, { ...proof, providerMessageId: "" })).rejects.toThrow(
+      "inválido"
+    );
+    clinic.email = "other@example.test";
+    await expect(recordAsoFlowSent(user, proof)).rejects.toThrow("mudou");
+    clinic.email = recipient;
+    expect(await recordAsoFlowSent(user, proof)).toMatchObject({
+      status: "kit_sent",
+      kitDelivery: { recipient, hash: c.kit!.hash },
+    });
+  });
+});

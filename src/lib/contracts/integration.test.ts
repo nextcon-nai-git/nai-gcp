@@ -432,3 +432,80 @@ describe("contract integration persistence", () => {
     expect(mocks.runTransaction).not.toHaveBeenCalled();
   });
 });
+
+describe("conferência de origem e confirmação de integração", () => {
+  it("valida identidade, metadados e conteúdo antes da transação", async () => {
+    await expect(hashContractFile(new File([], "empty.pdf"))).rejects.toThrow(/PDF válido/);
+    const save = () => preserveContractSource({} as never, pdf, sourceHash);
+    await expect(preserveContractSource({} as never, pdf, "0".repeat(64))).rejects.toThrow(
+      /identidade/
+    );
+    mocks.getMetadata.mockRejectedValueOnce(new Error("indisponível"));
+    await expect(save()).rejects.toThrow("indisponível");
+    mocks.getMetadata.mockResolvedValueOnce({ contentType: "text/plain" });
+    await expect(integrate()).rejects.toThrow(/não corresponde/);
+    mocks.getBytes.mockResolvedValueOnce(new TextEncoder().encode("%PDF-1.7\nSynthetic"));
+    await expect(integrate()).rejects.toThrow(/integridade/);
+    expect(mocks.runTransaction).not.toHaveBeenCalled();
+  });
+  it("recupera upload concorrente somente se a fonte puder ser verificada", async () => {
+    const failUpload = () => {
+      mocks.getMetadata.mockRejectedValueOnce({ code: "storage/object-not-found" });
+      mocks.uploadBytes.mockRejectedValueOnce(new Error("upload interrompido"));
+      return preserveContractSource({} as never, pdf, sourceHash);
+    };
+    await expect(failUpload()).resolves.toEqual(source);
+    const pending = failUpload();
+    mocks.getMetadata.mockRejectedValueOnce(new Error("objeto ausente"));
+    await expect(pending).rejects.toThrow("upload interrompido");
+  });
+  it("impede empresas inválidas, excesso de tarefas, caminhos alternativos e gerações divergentes", async () => {
+    await expect(integrate({ companyId: "a/b" })).rejects.toThrow(/inválido/);
+    await expect(
+      integrate({
+        result: { ...result, operationalTasks: Array(16).fill(result.operationalTasks[0]) },
+      })
+    ).rejects.toThrow(/15 tarefas/);
+    const verify = (change: Partial<ContractSource>) =>
+      integrateAnalyzedContract(
+        {} as never,
+        {} as never,
+        result,
+        company.id,
+        { ...source, ...change },
+        "reviewer",
+        true
+      );
+    await expect(verify({ storagePath: "outro/pasta" })).rejects.toThrow(/privado/);
+    await expect(verify({ generation: "1" })).rejects.toThrow(/versão armazenada/);
+    expect(mocks.runTransaction).not.toHaveBeenCalled();
+  });
+  it("separa resposta perdida de vínculo divergente e confirmação incompleta", async () => {
+    mocks.runTransaction.mockRejectedValueOnce(new Error("resposta perdida"));
+    mocks.getDoc.mockRejectedValueOnce(new Error("sem leitura"));
+    await expect(integrate()).rejects.toBeInstanceOf(ContractImportConfirmationPending);
+    mocks.runTransaction.mockRejectedValueOnce(new Error("resposta perdida"));
+    mocks.getDoc.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ companyId: "other" }),
+    });
+    await expect(integrate()).rejects.toThrow(/vínculo divergente/);
+    mocks.getDoc.mockResolvedValueOnce({ exists: () => false });
+    await expect(integrate()).rejects.toBeInstanceOf(ContractImportConfirmationPending);
+  });
+  it("recusa empresa ausente e contrato sem registro de origem", async () => {
+    mocks.runTransaction.mockImplementationOnce(async (_, run) =>
+      run({ get: async () => ({ data: () => undefined, exists: () => false }) })
+    );
+    await expect(integrate()).rejects.toThrow(/cadastro de empresa/);
+    mocks.runTransaction.mockImplementationOnce(async (_, run) =>
+      run({
+        get: async ({ path }: { path: string }) => ({
+          data: () => company,
+          exists: () => !path.startsWith("contract_import_sources/"),
+        }),
+      })
+    );
+    await expect(integrate()).rejects.toThrow(/sem vínculo/);
+  });
+});

@@ -103,3 +103,41 @@ it("withholds the workspace if the profile is deleted during the task query", as
   await expect(readExpertWorkspace(actor, "allowed")).rejects.toMatchObject({ status: 403 });
   expect(m.onTasksRead).toHaveBeenCalledOnce();
 });
+it("rejeita e-mail divergente ou prestador sem empresas", async () => {
+  m.provider.email = "other@example.test";
+  await expect(readExpertWorkspace(actor, "allowed")).rejects.toMatchObject({ status: 403 });
+  m.provider.email = actor.email;
+  m.provider.servedCompanies = [];
+  await expect(readExpertWorkspace(actor, "allowed")).rejects.toThrow("Nenhuma");
+});
+it("filtra unidade removida e ordena tarefas da unidade disponível", async () => {
+  const original = m.collection.getMockImplementation()!;
+  let removed = true;
+  m.collection.mockImplementation((name) =>
+    name !== "companies"
+      ? original(name)
+      : {
+          doc: () => ({
+            get: async () => ({
+              exists: !removed,
+              id: "allowed",
+              data: () => ({ name: "Unidade" }),
+            }),
+            collection: () => ({
+              limit: () => ({
+                get: async () => ({
+                  docs: ["B", "A"].map((title) => ({ id: title, data: () => ({ title }) })),
+                  size: 2,
+                }),
+              }),
+            }),
+          }),
+        }
+  );
+  await expect(readExpertWorkspace(actor, "allowed")).rejects.toThrow("indisponível");
+  removed = false;
+  expect((await readExpertWorkspace(actor, "allowed")).tasks.map((t) => t.title)).toEqual([
+    "A",
+    "B",
+  ]);
+});

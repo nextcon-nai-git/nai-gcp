@@ -112,3 +112,34 @@ describe("Dashboard server data boundary", () => {
     expect(result.avp).toBeNull();
   });
 });
+
+it("resolve seleção explícita fora da lista e assinala fontes parciais", async () => {
+  const original = mock.collection.getMockImplementation()!;
+  mock.collection.mockImplementationOnce(() => {
+    const c = original();
+    const doc = c.doc;
+    return {
+      ...c,
+      doc: (id: string) => {
+        const d = doc(id);
+        return {
+          ...d,
+          collection: (name: string) =>
+            name === "tasks"
+              ? {
+                  select: () => ({ limit: () => ({ get: async () => ({ docs: [], size: 501 }) }) }),
+                }
+              : d.collection(name),
+        };
+      },
+    };
+  });
+  const scoped = await getExecutiveDashboard(user("SUPER_ADMIN"), "new");
+  expect(scoped.clients.map((c) => c.id)).toEqual(["new"]);
+  expect(scoped.issues.join(" ")).toContain("500");
+  mock.roster.mockRejectedValueOnce(Error("offline"));
+  mock.avp.mockResolvedValueOnce({ revision: "v1", items: [], status: "OK" });
+  const data = await getExecutiveDashboard(user("ADMIN"), "GRUPO_AVP");
+  expect(data.avp).not.toBeNull();
+  expect(data.issues.join(" ")).toContain("cobertura");
+});

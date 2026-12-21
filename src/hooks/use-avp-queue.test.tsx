@@ -355,3 +355,78 @@ it("descarta a decisão antiga após resposta concorrente e mostra a versão mai
   });
   expect(m.fetch).toHaveBeenCalledTimes(3);
 });
+
+describe("regras de escrita da fila compartilhada", () => {
+  it("reverte alterações no cache após erro e evita uma segunda edição simultânea", async () => {
+    await view.render(<Probe />);
+    const pending = deferred<Response>();
+    m.fetch.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      expect(queue.updateAsos([{ ...source, status: "AGENDADO" }])).toBe(true);
+    });
+    await act(async () => {
+      expect(queue.updateAsos([])).toBe(false);
+    });
+    expect(queue.syncState.error).toMatch(/Aguarde/);
+    await act(async () => {
+      pending.resolve(new Response(JSON.stringify({ error: "Edição recusada" }), { status: 409 }));
+    });
+    expect(queue.asosList[0].status).toEqual(source.status);
+    expect(queue.syncState.error).toBe("Edição recusada");
+    expect(
+      JSON.parse(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")!).items[0].status
+    ).toBe(source.status);
+  });
+  it("mantém identidades e rejeita mais de 100 mudanças antes de enviar", async () => {
+    const items = Array.from({ length: 101 }, (_, i) => ({ ...source, id: "item-" + i }));
+    m.fetch.mockResolvedValueOnce(response({ status: "READY", revision: "v1", items }));
+    await view.render(<Probe />);
+    expect(queue.asosList).toHaveLength(101);
+    await act(async () => {
+      expect(queue.updateAsos(items.slice(1))).toBe(false);
+    });
+    expect(queue.syncState.error).toMatch(/planilha original/);
+    await act(async () => {
+      expect(
+        queue.updateAsos((entries) => entries.map((x) => ({ ...x, status: "AGENDADO" })))
+      ).toBe(false);
+    });
+    expect(queue.syncState.error).toMatch(/100 solicitações/);
+    expect(m.fetch).toHaveBeenCalledOnce();
+  });
+  it("limpa inclusive o cache quando o acesso é retirado durante uma decisão", async () => {
+    const denied = () =>
+      new Response(JSON.stringify({ error: "Acesso revogado" }), { status: 403 });
+    m.fetch
+      .mockResolvedValueOnce(response(disputed))
+      .mockResolvedValueOnce(denied())
+      .mockResolvedValueOnce(denied());
+    await view.render(<Probe />);
+    await act(async () => {
+      await queue.resolveConflict("v1", decision);
+    });
+    expect(queue.asosList).toEqual([]);
+    expect(queue.review).toBeUndefined();
+    expect(localStorage.getItem("nai_grupo_avp_asos_cache:account-a")).toBeNull();
+  });
+  it("atualiza a fila visível no intervalo e preserva o retorno mesmo se o cache local estiver cheio", async () => {
+    vi.useFakeTimers();
+    try {
+      await view.render(<Probe />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(queue.source.intervalSeconds * 1000);
+      });
+      expect(m.fetch).toHaveBeenCalledTimes(2);
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw Error("quota");
+      });
+      await act(async () => {
+        expect(queue.updateAsos([{ ...source, status: "AGENDADO" }])).toBe(true);
+      });
+      expect(queue.asosList[0].status).toBe("AGENDADO");
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+});

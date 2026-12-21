@@ -155,3 +155,28 @@ describe("monthly billing transaction", () => {
     expect(mocks.collection).not.toHaveBeenCalled();
   });
 });
+it("lista os contratos ativos do grupo por nome com total em centavos", async () => {
+  for (const name of ["Zeta", "Alfa"]) {
+    companies.push(snapshot(name, { name, portfolioClientId: "group" }));
+    contracts.set(
+      name,
+      snapshot(
+        name,
+        { companyName: name, portfolioClientId: "group", status: "active", valueCents: 100 },
+        true
+      )
+    );
+  }
+  const result = await listMonthlyBilling(user, "GROUP");
+  expect(result.records.map((row) => row.name)).toEqual(["Alfa", "Zeta"]);
+  expect(result.totalCents).toBe(200);
+  await expect(listMonthlyBilling(user, "missing")).rejects.toMatchObject({ status: 400 });
+});
+it("não importa com perfil rebaixado ou contrato incompatível", async () => {
+  const body = await input();
+  mocks.get.mockReturnValueOnce({ data: () => ({ role: "ADMIN" }) });
+  await expect(saveMonthlyBilling(user, body)).rejects.toMatchObject({ status: 403 });
+  contracts.set("11222333000181", snapshot("11222333000181", { billingType: "other" }, true));
+  await expect(saveMonthlyBilling(user, body)).rejects.toThrow("incompatível");
+  expect(mocks.set).not.toHaveBeenCalled();
+});

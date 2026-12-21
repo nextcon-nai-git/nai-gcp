@@ -549,3 +549,108 @@ describe("bounded HTTPS mTLS with no real network or automatic retries", () => {
     expect(https.request).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Validação de mensagens SOAP e reconciliação", () => {
+  it("recusa credenciais cadastrais e identificadores inconsistentes antes da consulta", () => {
+    expect(() =>
+      buildEsocialQueryEnvelope({ ...queryInput, transmitter: sendInput.transmitter })
+    ).not.toThrow();
+    expect(() =>
+      buildEsocialQueryEnvelope({
+        ...queryInput,
+        transmitter: { type: "2", number: "12345678909" },
+      })
+    ).toThrow("titular");
+    expect(() => buildEsocialQueryEnvelope({ ...queryInput, protocol: "invalid" })).toThrow(
+      "protocolo"
+    );
+    expect(() =>
+      buildEsocialQueryEnvelope({
+        ...queryInput,
+        environment: "test" as typeof queryInput.environment,
+      })
+    ).toThrow("Ambiente");
+    for (const employer of [
+      { type: "1", number: "00000000" },
+      { type: "2", number: "0" },
+      { type: "0", number: "0" },
+    ])
+      expect(() =>
+        buildEsocialQueryEnvelope({
+          ...queryInput,
+          employer: employer as typeof queryInput.employer,
+        })
+      ).toThrow(/inscrição/i);
+    expect(https.request).not.toHaveBeenCalled();
+  });
+  it("rejeita estrutura ambígua e dados inconsistentes na recepção", () => {
+    for (const [from, to] of [
+      ["<soap:Body>", "<other/><soap:Body>"],
+      ["</soap:Body>", "<other/></soap:Body>"],
+      ["</EnviarLoteEventosResult>", "<other/></EnviarLoteEventosResult>"],
+      ["<tpInsc>1", "<tpInsc>3"],
+      ["<cdResposta>201", "<cdResposta>bad"],
+      ["<cdResposta>201", "<cdResposta>1234"],
+      [SYNTHETIC_PROTOCOL, "invalid"],
+      ["</status>", "<ocorrencias/></status>"],
+      ["</status>", "<ocorrencias><invalid/></ocorrencias></status>"],
+      [
+        "</status>",
+        "<ocorrencias><ocorrencia><tipo>8</tipo><codigo>0</codigo></ocorrencia></ocorrencias></status>",
+      ],
+    ]) {
+      const raw = submission.replace(from, to);
+      expect(() => parseEsocialSubmissionResponse(raw, sendInput)).toThrow();
+    }
+  });
+  it("não aceita lote incompleto, duplicidade ambígua ou recibo de outro protocolo", () => {
+    for (const [from, to] of [
+      ["<evento Id=", '<evento evtDupl="maybe" Id='],
+      [SYNTHETIC_EVENT_ID, "other"],
+      ["<retornoEvento>", "<retornoEvento><extra/>"],
+      ["<protocoloEnvioLote>1", "<protocoloEnvioLote>0"],
+      ["<nrRecibo>1", "<nrRecibo>0"],
+      ["<processamento><cdResposta>201", "<processamento><cdResposta>401"],
+      ["<retornoEventos>", "<retornoEventos><extra/>"],
+      ["<cdResposta>201", "<cdResposta>101"],
+    ])
+      expect(() => parseEsocialQueryResponse(completed.replace(from, to), queryInput)).toThrow();
+    expect(() =>
+      parseEsocialQueryResponse(processing.replace("Conclusao>30", "Conclusao>XX"), queryInput)
+    ).toThrow("Tempo");
+  });
+  it("preserva o protocolo quando a consulta recebe erro HTTP", async () => {
+    mockNetwork("indisponível", { status: 503 });
+    await expect(queryEsocialBatch(queryInput)).rejects.toMatchObject({ code: "HTTP_503" });
+  });
+});
+it("compara a inscrição no identificador com a empresa do lote antes de enviar", async () => {
+  const eventId = SYNTHETIC_EVENT_ID.replace(SYNTHETIC_CNPJ, "12345678000195");
+  const signedXml = signEsocialXml(
+    syntheticUnsignedXml().replace(SYNTHETIC_EVENT_ID, eventId),
+    material
+  );
+  await expect(sendEsocialBatch({ ...sendInput, eventId, signedXml })).rejects.toMatchObject({
+    code: "EVENT_ID_MISMATCH",
+  });
+  expect(https.request).not.toHaveBeenCalled();
+});
+it.each(["RESPONSE_ENCODING", "TRANSPORT_ERROR"])(
+  "recusa retorno incompleto sem nova consulta (%s)",
+  async (code) => {
+    https.request.mockImplementation((_url, _options, callback) => {
+      const request = Object.assign(new EventEmitter(), {
+        destroy: vi.fn(),
+        end: () => {
+          const response = Object.assign(new PassThrough(), { statusCode: 200, headers: {} });
+          callback(response);
+          if (code === "RESPONSE_ENCODING") response.end(Buffer.from([0xff]));
+          else response.emit("error", new Error("Interrompido"));
+        },
+      });
+      return request;
+    });
+    await expect(queryEsocialBatch(queryInput)).rejects.toMatchObject({ code });
+    expect(https.request).toHaveBeenCalledOnce();
+  }
+);

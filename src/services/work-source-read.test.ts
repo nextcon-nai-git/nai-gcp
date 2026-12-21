@@ -264,3 +264,49 @@ describe("consultas do assistente", () => {
       expect(WorkSourceQuery.safeParse(query).success).toBe(false);
   });
 });
+it("descarta vínculos incompletos ou com chave divergente mesmo com um registro válido", async () => {
+  const link = { requestId: id, cnpj, companyId: "11", employeeId: "9", formId: "7" };
+  for (const bad of [{ requestId: id }, link]) {
+    m.links.mockResolvedValue({ size: 2, docs: [doc("11_9_7", link), doc("other", bad)] });
+    expect(await readWorkSources(user, "client", selection)).not.toContain("ASO SOC confirmado");
+  }
+});
+it("trata como indisponíveis ASO de outra empresa e atendimento com estados divergentes", async () => {
+  m.soc
+    .mockResolvedValueOnce([{ id: "9", unitId: "3", companyId: "11" }])
+    .mockResolvedValueOnce([{ ...row, companyId: "12" }]);
+  expect(await readWorkSources(user, "client", selection)).toContain("SOC indisponível");
+  const ticket = {
+    id: "ticketA",
+    customer: { _id: "cA" },
+    created_at: "2026-11-06T15:00:00Z",
+    status: "closed",
+  };
+  m.reports.mockResolvedValue({ data: [ticket, { ...ticket, status: "opened" }] });
+  m.bindings.mockResolvedValue([doc("cA", { companyId: "client" })]);
+  expect(
+    await readWorkSources(user, "client", { ...selection, source: "rd_atendimentos" })
+  ).toContain("Quantidade desconhecida");
+});
+it("não informa total de página inconsistente e sinaliza exibição parcial de títulos", async () => {
+  const ask = () => readWorkSources(user, "client", { ...selection, source: "omie" });
+  const party = { codigo_cliente_omie: 45, cnpj_cpf: cnpj };
+  const page = { pagina: 1, total_de_paginas: 2, total_de_registros: 51 };
+  const titles = Array.from({ length: 51 }, (_, i) => ({
+    codigo_lancamento_omie: i + 1,
+    codigo_cliente_fornecedor: 45,
+    data_vencimento: "06/11/2026",
+    valor_documento: 40,
+  }));
+  m.omie
+    .mockResolvedValueOnce(party)
+    .mockResolvedValueOnce({ ...page, conta_receber_cadastro: titles.slice(0, 1) });
+  expect(await ask()).toContain("Total desconhecido");
+  m.omie
+    .mockResolvedValueOnce(party)
+    .mockResolvedValueOnce({ ...page, conta_receber_cadastro: titles.slice(0, 50) })
+    .mockResolvedValueOnce({ ...page, pagina: 2, conta_receber_cadastro: titles.slice(50) });
+  const answer = await ask();
+  expect(answer).toContain("Consulta parcial");
+  expect(answer).not.toContain("Título 51");
+});

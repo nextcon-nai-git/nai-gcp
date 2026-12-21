@@ -142,3 +142,37 @@ it("impede leitura parcial quando uma parte foi perdida", async () => {
   m.docs.delete(part);
   await expect(readAvpPeriodicSnapshot()).rejects.toThrow("Versão incompleta");
 });
+
+it("conta municípios distintos, preserva última versão e rejeita manifesto divergente", async () => {
+  const { readAvpPeriodicMapSource } = await import("./avp-periodic-sync");
+  expect(await readAvpPeriodicMapSource()).toBeNull();
+  m.read.mockResolvedValueOnce({
+    ...fixture(),
+    mapClinics: [
+      { cidade: "A", uf: "SP" },
+      { cidade: "A", uf: "SP", identified: false },
+    ],
+  });
+  expect(await configureAvpPeriodicSources(sources, "", "admin")).toMatchObject({
+    clinics: 1,
+    municipalities: 1,
+  });
+  expect((await readAvpPeriodicMapSource())?.clinics).toHaveLength(2);
+  const meta = m.docs.get(path)!;
+  const key = meta.sourceVersion;
+  vi.setSystemTime(new Date("2026-10-30T12:10:00Z"));
+  m.read.mockImplementationOnce(async () => {
+    m.docs.get(path)!.lease = "other";
+    return fixture();
+  });
+  const next = await syncAvpPeriodicControl({ force: true });
+  expect(next.error).toBeTruthy();
+  expect(m.docs.get(path)?.sourceVersion).toBe(key);
+  m.docs.get(path + "/versions/" + key)!.parts = {};
+  await expect(readAvpPeriodicSnapshot()).rejects.toThrow("Manifesto");
+});
+it("não publica parte excessiva", async () => {
+  m.read.mockResolvedValueOnce({ ...fixture(), people: [{ name: "x".repeat(700001) }] });
+  await expect(configureAvpPeriodicSources(sources, "", "admin")).rejects.toThrow("Parte");
+  expect(m.docs.get(path)?.sourceVersion).toBeUndefined();
+});

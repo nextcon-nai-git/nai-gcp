@@ -750,3 +750,77 @@ describe("existing contract enrollment", () => {
     expect(() => run(next, { ...enroll(b), expectedVersion: b.version })).toThrow(/outra sessão/);
   });
 });
+
+describe("documentação do aceite e da revisão comercial", () => {
+  it("exige evidência de certidão e condições de pagamento compatíveis", async () => {
+    const { ContractCommercialTermsSchema: schema, paymentTermBlocker } =
+      await import("./contract-flow");
+    const certificate = {
+      id: "federal",
+      name: "Teste",
+      printedValidThrough: null,
+      issuerStatus: "confirmed",
+      issuerEvidence: "",
+    };
+    expect(schema.safeParse({ certificates: [certificate] }).success).toBe(false);
+    expect(schema.safeParse({ paymentDays: 10 }).success).toBe(false);
+    expect(schema.safeParse({ paymentBasis: "days_after_invoice" }).success).toBe(false);
+    expect(
+      paymentTermBlocker(
+        schema.parse({ paymentBasis: "payment_schedule", paymentDetails: "Dia quinze" })
+      )
+    ).toMatch(/grade/);
+  });
+  it("bloqueia prazo incompatível, período encerrado e tomador irregular", () => {
+    const b = proposal();
+    expect(() => run(b, create(b, { implementationDue: "2026-09-20" }))).toThrow(/prazo/);
+    b.periods.push({
+      month: b.erp.orders[0].competence,
+      closed: true,
+      evidence: "Conferência",
+      updatedBy: "reviewer",
+      updatedAt: now,
+    });
+    expect(() => run(b, create(b))).toThrow(/fechada/);
+    b.periods = [];
+    b.erp.parties[0].active = false;
+    expect(() => run(b, create(b))).toThrow(/ativos/);
+    b.erp.parties[0].active = true;
+    b.erp.parties[0].role = "supplier";
+    expect(() => run(b, create(b))).toThrow(/perfil/);
+  });
+  it("vincula as condições alteradas ao CNPJ conferido", () => {
+    const b = contract();
+    const buyer = "11222333000181";
+    b.contractFlows[0].customerDocument = buyer;
+    const change = (buyerCnpj: string) =>
+      run(b, {
+        action: "contractTerms",
+        contractId: b.contracts[0].id,
+        amendmentEvidence: "Condições revistas",
+        commercialTerms: { buyerCnpj },
+      });
+    expect(() => change("")).toThrow(/tomador/);
+    expect(() => change("12345678000195")).toThrow(/coincidir/);
+    expect(change(buyer).contracts[0].commercialTerms.buyerCnpj).toBe(buyer);
+  });
+  it("impede reconferência e bloqueia período encerrado", () => {
+    const b = service(ready(contract()));
+    const review = {
+      action: "flowReviewService",
+      contractId: b.contracts[0].id,
+      serviceId: b.services[0].id,
+      evidence: "Serviço conferido",
+    };
+    const reviewed = run(b, review, "reviewer");
+    expect(() => run(reviewed, review, "reviewer")).toThrow(/já conferido/);
+    b.periods.push({
+      month: b.services[0].date.slice(0, 7),
+      closed: true,
+      evidence: "Conferência",
+      updatedBy: "reviewer",
+      updatedAt: now,
+    });
+    expect(() => run(b, review, "reviewer")).toThrow(/fechada/);
+  });
+});

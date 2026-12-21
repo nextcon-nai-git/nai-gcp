@@ -54,6 +54,8 @@ import {
 import {
   esocialCertificateStatus,
   esocialVaultReady,
+  esocialCertificateFingerprint,
+  markEsocialCertificateRestrictedVerified,
   loadEsocialCertificate,
   retireEsocialCertificate,
   uploadEsocialCertificate,
@@ -494,4 +496,32 @@ describe("live internal operator authorization", () => {
       expect(() => esocialDocumentId(input as string)).toThrow();
     }
   });
+});
+it("não expõe conteúdo inesperado do cofre", async () => {
+  const { id } = await uploadEsocialCertificate(
+    admin,
+    makeSyntheticA1().pfx,
+    SYNTHETIC_PASSWORD,
+    SYNTHETIC_CNPJ
+  );
+  for (const data of [null, Buffer.from('{"format":0}').toString("base64")]) {
+    mocks.access.mockResolvedValueOnce({ data: { payload: { data } } });
+    await expect(loadEsocialCertificate(id)).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining("cofre"),
+    });
+  }
+});
+it("marca o certificado verificado no ambiente restrito, mantendo o identificador", async () => {
+  const { id } = await uploadEsocialCertificate(
+    admin,
+    makeSyntheticA1().pfx,
+    SYNTHETIC_PASSWORD,
+    SYNTHETIC_CNPJ
+  );
+  await markEsocialCertificateRestrictedVerified(id!);
+  expect(certificateRecords()).toMatchObject([{ verifiedInRestricted: true }]);
+  expect(esocialCertificateFingerprint(Buffer.from("abc"))).toBe(
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  );
 });
