@@ -1,4 +1,4 @@
-import React from "react";
+import React, { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ui } from "../../../../tests/ui/harness";
 const mock = vi.hoisted(() => ({
@@ -132,4 +132,37 @@ it("resets pagination on filter change and distinguishes an empty filter from an
   await view.input("select", "lacunas");
   expect(view.container.textContent).toContain("Página 1 de 2");
   expect(view.button("Anterior").disabled).toBe(true);
+});
+
+it("keeps large pasted lists out of the editable DOM and checks all rows without truncation", async () => {
+  await view.render(<Page />);
+  const field = view.container.querySelector("textarea")!;
+  const paste = async (text: string) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+    await act(async () => {
+      field.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  const batch = Array.from(
+    { length: 1200 },
+    (_, n) => "V-" + String(n + 1).padStart(6, "0") + ";PGR"
+  ).join("\r\n");
+  await paste(batch);
+  expect(field.value).toBe("");
+  expect(field.readOnly).toBe(true);
+  expect(view.container.textContent).toContain("1200 linhas");
+  await view.click("Conferir vínculos");
+  expect(view.container.textContent).toContain("1200 de 1200 chaves");
+  await view.click("Limpar dados");
+  expect(field.readOnly).toBe(false);
+  await paste(batch + "\nentrada inválida");
+  await view.click("Conferir vínculos");
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("Linha 1201");
+  await view.click("Limpar dados");
+  await paste("x".repeat(1_000_001));
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("excede");
+  expect(view.button("Conferir vínculos").disabled).toBe(true);
+  expect(field.value).toBe("");
 });

@@ -126,8 +126,17 @@ function SourceResults({ result }: { result: Exclude<CheckResult, { error: strin
 
 export function SourcePanel() {
   const [input, setInput] = useState("");
+  const [bulkLines, setBulkLines] = useState(0);
   const [result, setResult] = useState<CheckResult | null>(null);
   function edit(value: string) {
+    if (value.length > 1_000_000) {
+      setInput("");
+      setBulkLines(0);
+      setResult(checkSources(value));
+      return;
+    }
+    const lines = value.split(/\r\n?|\n/);
+    setBulkLines(lines.length > 1000 || value.length > 24000 ? lines.length : 0);
     setInput(value);
     setResult(null);
   }
@@ -171,10 +180,31 @@ export function SourcePanel() {
         autoCapitalize="off"
         spellCheck={false}
         rows={6}
-        value={input}
-        placeholder={example}
+        readOnly={bulkLines > 0}
+        value={bulkLines ? "" : input}
+        placeholder={bulkLines ? "Lote em memória para conferência" : example}
+        onPaste={(event) => {
+          if (bulkLines) {
+            event.preventDefault();
+            return;
+          }
+          const text = event.clipboardData.getData("text/plain");
+          const { selectionStart, selectionEnd } = event.currentTarget;
+          const next = input.slice(0, selectionStart) + text + input.slice(selectionEnd);
+          // Avoid inserting thousands of editable nodes before React can process the batch.
+          if (next.length > 24000 || next.split(/\r\n?|\n/, 1001).length > 1000) {
+            event.preventDefault();
+            edit(next);
+          }
+        }}
         onChange={(event) => edit(event.target.value)}
       />
+      {bulkLines > 0 && (
+        <p role="status" className="text-sm">
+          Lote recebido com {bulkLines} linhas, incluindo eventuais linhas em branco. A conferência
+          usa o texto completo. Para substituir a lista, use Limpar dados e cole o novo lote.
+        </p>
+      )}
       <div className="flex flex-wrap gap-3">
         <Button
           type="button"
