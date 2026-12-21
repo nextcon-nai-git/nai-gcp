@@ -329,7 +329,10 @@ function AuditWorkspace() {
               </DialogHeader>
               <div className="p-10">
                 <Form {...form}>
-                  <form onSubmit={form.handleSubmit(handleCreateAudit)} className="space-y-6">
+                  <form
+                    onSubmit={(event) => void form.handleSubmit(handleCreateAudit)(event)}
+                    className="space-y-6"
+                  >
                     <FormField
                       control={form.control}
                       name="companyId"
