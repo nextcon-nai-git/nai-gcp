@@ -1,4 +1,5 @@
 "use client";
+import { isProviderStaff } from "@/lib/auth/provider-staff";
 import { getActionIdToken } from "@/lib/auth/action-token";
 import { STORAGE_PATHS } from "@/lib/storage-paths";
 
@@ -332,14 +333,7 @@ function ProvidersManagementSession() {
   const [tempPhoto, setTempPhoto] = React.useState<File | null>(null);
   const [tempCouncilCard, setTempCouncilCard] = React.useState<File | null>(null);
 
-  const isGlobalAdmin = React.useMemo(
-    () =>
-      role === "SUPER_ADMIN" ||
-      (["ADMIN", "OPERATIONS"].includes(role || "") &&
-        (tenantId == null || tenantId === "") &&
-        (companyId == null || companyId === "" || companyId === "nextcon")),
-    [role, companyId, tenantId]
-  );
+  const isGlobalAdmin = isProviderStaff(role, tenantId, companyId);
 
   const [providerQueryVersion, setProviderQueryVersion] = React.useState(0);
 
@@ -1228,6 +1222,17 @@ function ProvidersManagementSession() {
         </div>
       </header>
 
+      {user && (
+        <Link
+          href="/providers/home-care"
+          className="flex flex-wrap items-center gap-3 rounded-2xl border border-cyan-700/60 bg-slate-900 p-4 text-sm text-white hover:border-cyan-300"
+        >
+          <FileText className="size-5 text-cyan-300" aria-hidden />
+          <span className="font-semibold">Home Care · Regularização e protocolos</span>
+          <span className="text-slate-300">RDC 917 · Formulários e indicadores</span>
+          <span className="ml-auto font-semibold text-cyan-200">Abrir guia →</span>
+        </Link>
+      )}
       {user && !isLoading && !providersError && (
         <HomeCarePlanner providers={scopedProviders} matches={filteredProviders} />
       )}
