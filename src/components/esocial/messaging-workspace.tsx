@@ -34,6 +34,7 @@ import {
 } from "@/lib/esocial-messaging";
 import { esocialCertificateReady, esocialEventBlockers } from "@/lib/esocial-readiness";
 import { EventForm, valueAt } from "./event-form";
+import { DeliveryCheck } from "./delivery-check";
 import { EventStatus } from "./event-status";
 import { CertificateSettings, GrantSettings } from "./messaging-settings";
 import { PayrollLinkSettings, type PayrollDirectory } from "./payroll-link-settings";
@@ -656,6 +657,9 @@ function CompanyWorkspace({
           )}
         </div>
       </div>
+      {company.active && !busy && !error && !editor && (
+        <DeliveryCheck companyId={company.id} capabilities={capabilities} />
+      )}
       {!readyA1 ? (
         <p
           role="status"

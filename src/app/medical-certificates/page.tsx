@@ -5,7 +5,6 @@ import {
   FileSearch,
   UploadCloud,
   ShieldAlert,
-  ShieldCheck,
   Loader2,
   AlertTriangle,
   FileText,
@@ -17,9 +16,8 @@ import {
   XCircle,
   Sparkles,
   ExternalLink,
-  ShieldQuestion,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
@@ -28,69 +26,136 @@ import {
   type ValidatorOutput,
 } from "@/ai/flows/medical-certificate-validator-flow";
 import { cn } from "@/lib/utils";
-import { useUser } from "@/firebase";
+import { useAuth, useUser } from "@/firebase";
+import { useSgi } from "@/contexts/sgi-context";
+
+const fileTypes = new Map([
+  ["application/pdf", "PDF"],
+  ["image/png", "PNG"],
+  ["image/jpeg", "JPEG"],
+  ["image/webp", "WebP"],
+]);
+
+// Only check the header locally. A matching header says nothing about authenticity.
+async function matchesFormat(file: File) {
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const bytes = String.fromCharCode(...head);
+  switch (file.type) {
+    case "application/pdf":
+      return /^%PDF-\d\.\d/.test(bytes);
+    case "image/png":
+      return bytes.startsWith("\x89PNG\r\n\x1a\n");
+    case "image/jpeg":
+      return bytes.startsWith("\xff\xd8\xff");
+    case "image/webp":
+      return bytes.startsWith("RIFF") && /^WEBPVP8[ LX]/.test(bytes.slice(8));
+    default:
+      return false;
+  }
+}
 
 export default function MedicalCertificatesPage() {
-  const { user } = useUser();
-  return <MedicalCertificatesSession key={user?.uid || "signed-out"} />;
+  const { user, role, companyId, tenantId, servedCompanies, isUserLoading, userError } = useUser();
+  const { activeClientId } = useSgi();
+  if (isUserLoading) return <p role="status">Verificando o acesso aos atestados…</p>;
+  // Mirror the validator's role check. Its server-side authorization remains mandatory.
+  if (
+    !user?.uid ||
+    userError ||
+    !["SUPER_ADMIN", "ADMIN", "DOCTOR", "NURSE", "HEALTH_PROFESSIONAL", "PROVIDER"].includes(
+      role ?? ""
+    )
+  )
+    return <p role="alert">Seu perfil não pode analisar atestados nesta sessão.</p>;
+  return (
+    <MedicalCertificatesSession
+      key={JSON.stringify([user.uid, role, companyId, tenantId, servedCompanies, activeClientId])}
+    />
+  );
 }
+
+type Selection = { file: File; ticket: number; checked: boolean };
+
 function MedicalCertificatesSession() {
   const { toast } = useToast();
   const { user } = useUser();
-  const active = React.useRef(true);
+  const auth = useAuth();
+  const input = React.useRef<HTMLInputElement>(null);
+  const ticket = React.useRef(0);
   const pending = React.useRef(false);
-  React.useEffect(() => {
-    active.current = true;
+  React.useLayoutEffect(() => {
     return () => {
-      active.current = false;
+      ticket.current++;
     };
   }, []);
+  const [selection, setSelection] = React.useState<Selection | null>(null);
+  const [errorText, setErrorText] = React.useState("");
   const [isAnalyzing, setIsAnalyzing] = React.useState(false);
   const [result, setResult] = React.useState<ValidatorOutput | null>(null);
   const [dragActive, setDragActive] = React.useState(false);
 
-  const handleFile = async (file: File) => {
-    if (!file) return;
-    if (!user || pending.current) return;
-    if (!file.size) {
-      toast({ variant: "destructive", title: "Arquivo vazio" });
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      toast({ variant: "destructive", title: "Arquivo acima de 10 MB" });
-      return;
-    }
+  function current(id: number) {
+    return ticket.current === id && !!user && auth.currentUser === user;
+  }
 
-    if (!["application/pdf", "image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-      toast({
-        variant: "destructive",
-        title: "Formato inválido",
-        description: "Envie apenas PDF ou Imagem.",
-      });
-      return;
-    }
+  function clear() {
+    ticket.current++;
+    setResult(null);
+    setSelection(null);
+    setErrorText("");
+    if (input.current) input.current.value = "";
+  }
 
+  async function selectFiles(files: FileList | null) {
+    if (!files?.length || pending.current || !user || auth.currentUser !== user) return;
+    const file = files[0];
+    const count = files.length;
+    clear();
+    const id = ticket.current;
+    function reject(title: string) {
+      if (!current(id)) return;
+      setSelection(null);
+      setErrorText(title);
+      toast({ variant: "destructive", title });
+    }
+    if (count !== 1) return reject("Selecione apenas um atestado por vez.");
+    if (!file.size) return reject("Arquivo vazio");
+    if (file.size > 10 * 1024 * 1024) return reject("Arquivo acima de 10 MB");
+    if (!fileTypes.has(file.type)) return reject("Formato inválido");
+    setSelection({ file, ticket: id, checked: false });
+    try {
+      if (!(await matchesFormat(file)))
+        return reject("O conteúdo não corresponde ao formato informado. Confira o arquivo.");
+      if (current(id)) setSelection({ file, ticket: id, checked: true });
+    } catch {
+      reject("Não foi possível ler o arquivo. Selecione-o novamente.");
+    }
+  }
+
+  async function analyze() {
+    if (!user || !selection?.checked || pending.current || !current(selection.ticket)) return;
+    const { file, ticket: id } = selection;
     pending.current = true;
     setIsAnalyzing(true);
-    setResult(null);
-
+    setErrorText("");
     try {
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(new Error("Falha ao ler o arquivo do atestado."));
+        reader.onload = () =>
+          typeof reader.result === "string" ? resolve(reader.result) : reject();
+        reader.onerror = reader.onabort = () => reject();
         reader.readAsDataURL(file);
       });
-
-      if (!active.current) return;
+      if (!current(id)) return;
       const token = await user.getIdToken();
-      if (!active.current) return;
+      if (!current(id)) return;
       const analysis = await validateMedicalCertificate({
         fileDataUri: base64,
         fileName: file.name,
         idToken: token,
       });
-      if (!active.current) return;
+      if (!current(id)) return;
+      setSelection(null);
       setResult(analysis);
 
       if (analysis.authenticity === "forged") {
@@ -107,19 +172,16 @@ function MedicalCertificatesSession() {
           description: "O resultado exige revisão humana antes de qualquer decisão.",
         });
       }
-    } catch (error: any) {
-      if (!active.current) return;
-      console.error("[Medical Certificate Validation Error]:", error);
-      toast({
-        variant: "destructive",
-        title: "Erro na NAI",
-        description: error?.message || "Não foi possível validar o atestado.",
-      });
+    } catch {
+      if (!current(id)) return;
+      const title = "Não foi possível analisar o atestado. Confira sua conexão e tente novamente.";
+      setErrorText(title);
+      toast({ variant: "destructive", title });
     } finally {
       pending.current = false;
-      if (active.current) setIsAnalyzing(false);
+      if (current(id)) setIsAnalyzing(false);
     }
-  };
+  }
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -128,15 +190,6 @@ function MedicalCertificatesSession() {
       setDragActive(true);
     } else if (e.type === "dragleave") {
       setDragActive(false);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleFile(e.dataTransfer.files[0]);
     }
   };
 
@@ -174,53 +227,92 @@ function MedicalCertificatesSession() {
         <div className="space-y-6">
           <Card
             className={cn(
-              "border-2 border-dashed h-[400px] flex flex-col items-center justify-center text-center p-10 transition-all cursor-pointer relative overflow-hidden",
-              dragActive
-                ? "border-accent bg-accent/5 scale-[1.01]"
-                : "border-primary/10 hover:border-primary/20 bg-white",
-              isAnalyzing ? "pointer-events-none opacity-50" : ""
+              "border-2 border-dashed min-h-80 flex flex-col items-center justify-center text-center p-5 sm:p-8 gap-5 transition-colors",
+              dragActive ? "border-accent bg-accent/5" : "border-primary/20 bg-white"
             )}
             onDragEnter={handleDrag}
             onDragLeave={handleDrag}
             onDragOver={handleDrag}
-            onDrop={handleDrop}
-            onClick={() => document.getElementById("file-upload")?.click()}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragActive(false);
+              void selectFiles(e.dataTransfer.files);
+            }}
           >
             <input
               id="file-upload"
+              ref={input}
               type="file"
               className="hidden"
-              accept="application/pdf,image/*"
-              onChange={(e) => e.target.files && handleFile(e.target.files[0])}
+              aria-label="Arquivo do atestado"
+              accept={Array.from(fileTypes.keys()).join(",")}
+              disabled={isAnalyzing}
+              onChange={(e) => void selectFiles(e.currentTarget.files)}
             />
-
-            {isAnalyzing ? (
-              <div className="space-y-4 animate-pulse">
-                <Loader2 className="size-16 mx-auto animate-spin text-primary" />
-                <div>
-                  <p className="text-sm font-black uppercase text-primary tracking-widest">
-                    NAI Analisando Pixels...
+            <div className="space-y-3 max-w-full" role="status">
+              {isAnalyzing ? (
+                <>
+                  <Loader2
+                    aria-hidden="true"
+                    className="size-10 mx-auto animate-spin text-primary"
+                  />
+                  <p>Enviando o arquivo para triagem por IA…</p>
+                </>
+              ) : selection ? (
+                <>
+                  <FileText aria-hidden="true" className="size-10 mx-auto text-primary" />
+                  <h2 className="font-bold text-primary break-all">{selection.file.name}</h2>
+                  <p className="text-sm">
+                    {fileTypes.get(selection.file.type)} ·{" "}
+                    {selection.file.size.toLocaleString("pt-BR")} bytes
                   </p>
-                  <p className="text-[10px] text-muted-foreground uppercase mt-1">
-                    Verificando CRM e Metadados do arquivo
+                  <p className="text-sm font-semibold">
+                    {selection.checked
+                      ? "Formato e tamanho conferidos no dispositivo."
+                      : "Conferindo o arquivo no dispositivo…"}
                   </p>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-6">
-                <div className="p-6 bg-primary/5 rounded-full inline-block group-hover:scale-110 transition-transform">
-                  <UploadCloud className="size-12 text-primary" />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="text-xl font-bold text-primary">Arraste o Atestado aqui</h3>
-                  <p className="text-sm text-muted-foreground max-w-xs mx-auto">
-                    Suporta PDF, PNG ou JPG. A IA analisará carimbos, assinaturas e consistência de
-                    dados.
+                  <p className="text-sm text-muted-foreground">
+                    Confira o documento antes de enviar para triagem por IA.
                   </p>
-                </div>
-                <Button className="bg-primary rounded-xl font-black uppercase text-[10px] tracking-widest px-8">
-                  Selecionar Arquivo
+                </>
+              ) : (
+                <>
+                  <UploadCloud aria-hidden="true" className="size-10 mx-auto text-primary" />
+                  <h2 className="text-xl font-bold text-primary">Arraste um atestado aqui</h2>
+                  <p className="text-sm text-muted-foreground">
+                    PDF, PNG, JPEG ou WebP de até 10 MB.
+                  </p>
+                  <p className="text-sm">
+                    A seleção só confere o formato e o tamanho no dispositivo.
+                  </p>
+                </>
+              )}
+            </div>
+            {errorText && (
+              <p role="alert" className="text-sm text-red-700">
+                {errorText}
+              </p>
+            )}
+            {!isAnalyzing && (
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button
+                  type="button"
+                  variant={selection ? "outline" : "default"}
+                  onClick={() => input.current?.click()}
+                >
+                  {selection ? "Trocar arquivo" : "Selecionar Arquivo"}
                 </Button>
+                {selection && (
+                  <>
+                    <Button type="button" variant="ghost" onClick={clear}>
+                      Limpar
+                    </Button>
+                    <Button type="button" disabled={!selection.checked} onClick={analyze}>
+                      Enviar para análise com IA
+                    </Button>
+                  </>
+                )}
               </div>
             )}
           </Card>
@@ -363,7 +455,7 @@ function MedicalCertificatesSession() {
                 <Button
                   variant="outline"
                   className="flex-1 h-14 rounded-2xl font-black uppercase text-[10px] tracking-widest"
-                  onClick={() => setResult(null)}
+                  onClick={clear}
                 >
                   Nova Análise
                 </Button>
@@ -383,9 +475,13 @@ function MedicalCertificatesSession() {
               <FileSearch className="size-24 text-primary" />
               <div className="space-y-2">
                 <p className="text-xl font-black uppercase text-primary tracking-widest">
-                  Aguardando Documento
+                  {isAnalyzing
+                    ? "Em análise"
+                    : selection
+                      ? "Aguardando envio"
+                      : "Aguardando Documento"}
                 </p>
-                <p className="text-sm">Envie um atestado para iniciar a análise forense digital.</p>
+                <p className="text-sm">O resultado da triagem será exibido aqui.</p>
               </div>
             </div>
           )}
