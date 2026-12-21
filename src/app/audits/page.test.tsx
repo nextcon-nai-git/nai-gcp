@@ -7,6 +7,8 @@ const m = vi.hoisted(() => ({
   fetch: vi.fn(),
   token: vi.fn(),
   add: vi.fn(),
+  transaction: vi.fn(),
+  get: vi.fn(),
   update: vi.fn(),
   toast: vi.fn(),
 }));
@@ -32,7 +34,7 @@ vi.mock("firebase/firestore", () => ({
   orderBy: vi.fn(),
   collectionGroup: vi.fn(),
   addDoc: m.add,
-  updateDoc: m.update,
+  runTransaction: m.transaction,
 }));
 import Page from "./page";
 let v: ReturnType<typeof ui>;
@@ -54,7 +56,11 @@ beforeEach(() => {
   m.fetch.mockReset().mockResolvedValue(res({ audits: [row], truncated: false }));
   m.token.mockReset().mockResolvedValue("token-a");
   m.add.mockReset().mockResolvedValue({ id: "new" });
-  m.update.mockReset().mockResolvedValue(undefined);
+  m.get.mockReset().mockResolvedValue({ data: () => row });
+  m.update.mockReset();
+  m.transaction
+    .mockReset()
+    .mockImplementation((_db, work) => work({ get: m.get, update: m.update }));
   m.toast.mockReset();
   vi.stubGlobal("fetch", m.fetch);
   vi.stubGlobal(
@@ -95,15 +101,31 @@ describe("audit persistence workflows", () => {
     await v.click("Tentar novamente");
     expect(v.container.textContent).toContain("Auditor sintético");
   });
-  it("keeps checklist open until finished write completes", async () => {
+  it("keeps the checklist locked through commit and ignores a second click", async () => {
     await v.render(<Page />);
     await openAudit();
     const boxes = [...document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
     expect(boxes.length).toBeGreaterThan(0);
     await act(async () => boxes[0].click());
     const p = deferred<void>();
-    m.update.mockReturnValueOnce(p.promise);
-    await v.click("Encerrar e Protocolar");
+    m.transaction.mockImplementationOnce(async (_db, work) => {
+      const saved = await work({ get: m.get, update: m.update });
+      await p.promise;
+      return saved;
+    });
+    const finish = v.button("Encerrar e Protocolar");
+    await act(async () => {
+      finish.click();
+      finish.click();
+    });
+    expect(m.transaction).toHaveBeenCalledTimes(1);
+    expect(m.get).toHaveBeenCalledWith("companies/a/audits/audit");
+    expect(m.update).toHaveBeenCalledTimes(1);
+    expect(m.update.mock.lastCall![1].status).toBe("finished");
+    expect(finish.disabled).toBe(true);
+    expect(boxes[0].disabled).toBe(true);
+    await v.click("Fechar checklist");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(m.toast).not.toHaveBeenCalled();
     expect(m.update.mock.lastCall![0]).toBe("companies/a/audits/audit");
     expect(Object.values(m.update.mock.lastCall![1].results)).toContain(true);
@@ -115,12 +137,75 @@ describe("audit persistence workflows", () => {
     await v.render(<Page />);
     await openAudit();
     await act(async () => document.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
-    m.update.mockRejectedValueOnce(Error("denied"));
+    m.transaction.mockRejectedValueOnce(Error("denied"));
     await v.click("Encerrar e Protocolar");
     expect(m.toast).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Não foi possível salvar a auditoria" })
     );
     expect(document.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(v.button("Encerrar e Protocolar").disabled).toBe(false);
+  });
+  it("shows saved responses without allowing changes to a finished audit", async () => {
+    const closed = { ...row, status: "finished", results: { "45001-5.4": true } };
+    m.fetch.mockResolvedValueOnce(res({ audits: [closed], truncated: false }));
+    await v.render(<Page />);
+    await openAudit();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Ciclo finalizado. Somente leitura.");
+    expect(dialog.textContent).not.toContain("Encerrar e Protocolar");
+    const boxes = [...dialog.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => box.disabled)).toBe(true);
+    await act(async () => boxes[0].click());
+    expect(boxes[0].getAttribute("aria-checked")).toBe("true");
+    await v.click("Fechar checklist");
+    expect(m.transaction).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["closed by a second operator", { ...row, status: "finished" }],
+    ["deleted", undefined],
+    ["different standard", { ...row, scope: "ISO 9001:2015" }],
+    ["different company", { ...row, companyId: "b" }],
+    ["unknown status", { ...row, status: "archived" }],
+  ])("reloads without writing if the stored audit is %s", async (_reason, current) => {
+    m.get.mockResolvedValueOnce({ data: () => current });
+    await v.render(<Page />);
+    await openAudit();
+    await v.click("Encerrar e Protocolar");
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: expect.stringContaining("Nenhuma resposta") })
+    );
+    expect(m.fetch).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+  it("drops the checklist and discards a delayed transaction read on company change", async () => {
+    const pending = deferred<unknown>();
+    m.get.mockReturnValueOnce(pending.promise);
+    await v.render(<Page />);
+    await openAudit();
+    await v.click("Encerrar e Protocolar");
+    expect(m.get).toHaveBeenCalledTimes(1);
+    m.company = "b";
+    m.fetch.mockResolvedValueOnce(res({ audits: [], truncated: false }));
+    await v.render(<Page />);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => pending.resolve({ data: () => row }));
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.toast).not.toHaveBeenCalled();
+    expect(v.container.textContent).not.toContain("Auditor sintético");
+  });
+  it("hides a previous user's checklist on account changes within the same company", async () => {
+    await v.render(<Page />);
+    await openAudit();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    m.user = { uid: "other" };
+    m.fetch.mockResolvedValueOnce(res({ audits: [], truncated: false }));
+    await v.render(<Page />);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(v.container.textContent).not.toContain("Auditor sintético");
+    expect(m.transaction).not.toHaveBeenCalled();
   });
   it("ignores a delayed previous-company response", async () => {
     const p = deferred<unknown>();

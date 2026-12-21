@@ -3,28 +3,21 @@
 import * as React from "react";
 import { getActionIdToken } from "@/lib/auth/action-token";
 import {
-  Layers,
   Plus,
   ShieldCheck,
-  Building2,
   FileText,
-  Search,
   Loader2,
-  PlayCircle,
   Save,
   ChevronRight,
   X,
-  Globe,
   Info,
-  Lock,
-  ShieldAlert,
   Zap,
   Globe2,
   ClipboardCheck,
   Scale,
   Brain,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -42,7 +35,6 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Form, FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form";
@@ -56,17 +48,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useUser, useFirestore, useCollection, useMemoFirebase, useDoc } from "@/firebase";
-import {
-  collection,
-  query,
-  orderBy,
-  doc,
-  where,
-  collectionGroup,
-  addDoc,
-  updateDoc,
-} from "firebase/firestore";
-import { addDocumentNonBlocking, updateDocumentNonBlocking } from "@/firebase/non-blocking-updates";
+import { collection, query, orderBy, doc, where, addDoc, runTransaction } from "firebase/firestore";
 import { cn } from "@/lib/utils";
 import { useSgi } from "@/contexts/sgi-context";
 import { useForm } from "react-hook-form";
@@ -85,17 +67,51 @@ const auditFormSchema = z.object({
 });
 
 type AuditFormValues = z.infer<typeof auditFormSchema>;
+type Audit = Omit<AuditFormValues, "status"> & {
+  id: string;
+  companyName: string;
+  status: string;
+  results: Record<string, boolean>;
+};
+
+function canFinish(status: unknown) {
+  return status === "planned" || status === "in_progress";
+}
 
 export default function IsoAuditsElite() {
+  const { user, role, companyId, tenantId, servedCompanies } = useUser();
+  const { activeClientId, isGlobalStaff } = useSgi();
+  if (!user || !activeClientId || activeClientId === "unauthorized") return null;
+  // Discard the checklist, form and records together when the access context changes.
+  const scopeKey = JSON.stringify([
+    user.uid,
+    role,
+    companyId,
+    tenantId,
+    servedCompanies,
+    activeClientId,
+    isGlobalStaff,
+  ]);
+  return <AuditWorkspace key={scopeKey} />;
+}
+
+function AuditWorkspace() {
   const { toast } = useToast();
   const { user, role, companyId: userCompanyId } = useUser();
   const db = useFirestore();
   const { activeClientId, isGlobalStaff } = useSgi();
 
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
-  const [executingAudit, setExecutingAudit] = React.useState<any | null>(null);
+  const [executingAudit, setExecutingAudit] = React.useState<Audit | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [searchTerm, setSearchTerm] = React.useState("");
+  const finishing = React.useRef(false);
+  const active = React.useRef(false);
+  React.useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [checklistResponses, setChecklistResponses] = React.useState<Record<string, boolean>>({});
 
   const profileRef = useMemoFirebase(() => {
@@ -105,7 +121,7 @@ export default function IsoAuditsElite() {
   const { data: profile } = useDoc(profileRef);
 
   const isGlobalAdmin = isGlobalStaff;
-  const [audits, setAudits] = React.useState<any[]>([]);
+  const [audits, setAudits] = React.useState<Audit[]>([]);
   const [isLoading, setIsLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
   const [reload, setReload] = React.useState(0);
@@ -115,6 +131,7 @@ export default function IsoAuditsElite() {
     const controller = new AbortController();
     setIsLoading(true);
     setAudits([]);
+    setTruncated(false);
     setLoadError("");
     void (async () => {
       try {
@@ -199,38 +216,68 @@ export default function IsoAuditsElite() {
         createdAt: new Date().toISOString(),
         companyId: values.companyId,
       });
+      if (!active.current) return;
       toast({ title: "Auditoria Protocolada" });
       setIsCreateOpen(false);
       form.reset();
       setReload((n) => n + 1);
-    } catch (e) {
-      toast({ variant: "destructive", title: "Erro ao Salvar" });
+    } catch {
+      if (active.current) toast({ variant: "destructive", title: "Erro ao Salvar" });
     } finally {
-      setIsSubmitting(false);
+      if (active.current) setIsSubmitting(false);
     }
   }
 
-  const handleStartExecution = (audit: any) => {
+  const handleStartExecution = (audit: Audit) => {
+    if (finishing.current) return;
     setExecutingAudit(audit);
     setChecklistResponses(audit.results || {});
   };
 
+  const readOnly = !canFinish(executingAudit?.status);
   const handleFinishAudit = async () => {
-    if (!db || !executingAudit) return;
+    if (!db || !executingAudit || readOnly || finishing.current || !active.current) return;
+    finishing.current = true;
     setIsSubmitting(true);
     try {
-      await updateDoc(doc(db, "companies", executingAudit.companyId, "audits", executingAudit.id), {
-        status: "finished",
-        results: checklistResponses,
-        finishedAt: new Date().toISOString(),
+      const { companyId, id, scope } = executingAudit;
+      const ref = doc(db, "companies", companyId, "audits", id);
+      const saved = await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const current = snapshot.data();
+        if (
+          !active.current ||
+          !current ||
+          !canFinish(current.status) ||
+          current.scope !== scope ||
+          (current.companyId != null && current.companyId !== companyId)
+        ) {
+          return false;
+        }
+        transaction.update(ref, {
+          status: "finished",
+          results: checklistResponses,
+          finishedAt: new Date().toISOString(),
+        });
+        return true;
       });
-      toast({ title: "Auditoria Finalizada" });
+      if (!active.current) return;
+      if (saved) {
+        toast({ title: "Auditoria Finalizada" });
+      } else {
+        toast({
+          title: "O ciclo mudou ou não está mais disponível para encerramento.",
+          description: "Nenhuma resposta foi gravada. Confira a lista atualizada.",
+        });
+      }
       setExecutingAudit(null);
       setReload((n) => n + 1);
     } catch {
-      toast({ variant: "destructive", title: "Não foi possível salvar a auditoria" });
+      if (active.current)
+        toast({ variant: "destructive", title: "Não foi possível salvar a auditoria" });
     } finally {
-      setIsSubmitting(false);
+      finishing.current = false;
+      if (active.current) setIsSubmitting(false);
     }
   };
 
@@ -477,9 +524,9 @@ export default function IsoAuditsElite() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {audits?.map((audit: any) => (
+                  {audits.map((audit) => (
                     <TableRow
-                      key={audit.id}
+                      key={`${audit.companyId}/${audit.id}`}
                       className="hover:bg-slate-50 transition-all group border-b last:border-none cursor-pointer"
                       onClick={() => handleStartExecution(audit)}
                     >
@@ -525,7 +572,11 @@ export default function IsoAuditsElite() {
                               : "bg-amber-100 text-amber-700"
                           )}
                         >
-                          {audit.status === "finished" ? "FINALIZADO" : "EM CURSO"}
+                          {audit.status === "finished"
+                            ? "FINALIZADO"
+                            : canFinish(audit.status)
+                              ? "EM CURSO"
+                              : "A CONFERIR"}
                         </Badge>
                       </TableCell>
                       <TableCell className="pr-10 text-right">
@@ -550,7 +601,12 @@ export default function IsoAuditsElite() {
         </Card>
       </div>
 
-      <Sheet open={!!executingAudit} onOpenChange={(open) => !open && setExecutingAudit(null)}>
+      <Sheet
+        open={!!executingAudit}
+        onOpenChange={(open) => {
+          if (!open && !finishing.current) setExecutingAudit(null);
+        }}
+      >
         <SheetContent className="sm:max-w-2xl p-0 border-none shadow-2xl flex flex-col bg-white">
           {executingAudit && activeChecklist && (
             <>
@@ -564,6 +620,8 @@ export default function IsoAuditsElite() {
                       {executingAudit.scope}
                     </Badge>
                     <button
+                      aria-label="Fechar checklist"
+                      disabled={isSubmitting}
                       onClick={() => setExecutingAudit(null)}
                       className="hover:bg-white/10 p-2 rounded-xl transition-colors"
                     >
@@ -607,6 +665,8 @@ export default function IsoAuditsElite() {
                             </div>
                           </div>
                           <Checkbox
+                            aria-label={item.requirement}
+                            disabled={readOnly || isSubmitting}
                             checked={!!checklistResponses[item.id]}
                             onCheckedChange={(val) =>
                               setChecklistResponses((prev) => ({ ...prev, [item.id]: !!val }))
@@ -620,25 +680,36 @@ export default function IsoAuditsElite() {
                 </div>
               </ScrollArea>
               <div className="p-10 bg-white border-t flex flex-col items-center gap-6">
-                <div className="w-full flex items-center gap-4 p-5 bg-emerald-50 rounded-3xl border-2 border-dashed border-emerald-200">
-                  <ShieldCheck className="size-8 text-emerald-600 shrink-0" />
-                  <p className="text-[10px] text-emerald-800 font-black leading-relaxed uppercase italic">
-                    O encerramento salva as respostas deste checklist. Não emite certificação ISO
-                    nem relatório GRI; as evidências devem ser revisadas pelo responsável.
+                {readOnly ? (
+                  <p role="status" className="text-sm font-semibold text-primary">
+                    {executingAudit.status === "finished"
+                      ? "Ciclo finalizado."
+                      : "Ciclo indisponível para edição."}{" "}
+                    Somente leitura.
                   </p>
-                </div>
-                <Button
-                  onClick={handleFinishAudit}
-                  disabled={isSubmitting}
-                  className="w-full h-18 bg-primary text-white font-black uppercase text-sm tracking-widest rounded-2xl shadow-2xl gap-3 hover:scale-[1.01] active:scale-95 transition-all"
-                >
-                  {isSubmitting ? (
-                    <Loader2 className="size-6 animate-spin text-accent" />
-                  ) : (
-                    <Save className="size-6 text-accent" />
-                  )}
-                  Encerrar e Protocolar Ciclo Normativo
-                </Button>
+                ) : (
+                  <>
+                    <div className="w-full flex items-center gap-4 p-5 bg-emerald-50 rounded-3xl border-2 border-dashed border-emerald-200">
+                      <ShieldCheck className="size-8 text-emerald-600 shrink-0" />
+                      <p className="text-[10px] text-emerald-800 font-black leading-relaxed uppercase italic">
+                        O encerramento salva as respostas deste checklist. Não emite certificação
+                        ISO nem relatório GRI. O responsável deve revisar as evidências.
+                      </p>
+                    </div>
+                    <Button
+                      onClick={handleFinishAudit}
+                      disabled={isSubmitting}
+                      className="w-full h-18 bg-primary text-white font-black uppercase text-sm tracking-widest rounded-2xl shadow-2xl gap-3 hover:scale-[1.01] active:scale-95 transition-all"
+                    >
+                      {isSubmitting ? (
+                        <Loader2 className="size-6 animate-spin text-accent" />
+                      ) : (
+                        <Save className="size-6 text-accent" />
+                      )}
+                      Encerrar e Protocolar Ciclo Normativo
+                    </Button>
+                  </>
+                )}
               </div>
             </>
           )}
