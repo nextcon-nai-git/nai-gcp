@@ -20,6 +20,7 @@ export const additionalStaffShortcuts: [string, string][] = [
   ["/client-center", "Central do cliente"],
   ["/integrations/whatsapp-meta", "WhatsApp do NAI"],
   ["/integrations/rd-conversas", "RD Conversas · Tallos"],
+  ["/providers/home-care", "Home Care · Regularização e protocolos RDC 917"],
   ["/accredited-network", "Rede credenciada"],
   ["/suppliers/qualification", "Homologação de fornecedores"],
   ["/medical/health-management", "Prontuário médico"],
@@ -59,6 +60,8 @@ const taskTerms: Record<string, string> = {
   "/contracts": "assinar contrato aditivo vigencia renovacao",
   "/production":
     "implantacao ciclo prazos vencimentos atrasos agenda tarefa pendencias responsavel medicao contrato",
+  "/providers/home-care":
+    "homecare atendimento domiciliar rdc917 anvisa cnae cnaes licenca sanitaria cnes manual protocolos regimento pop pad pgrss pcpiea formularios indicadores enfermagem",
   "/providers":
     "home care homecare atendimento domiciliar sessoes frequencia profissional custo por sessao escala plantao",
   "/financial": "omie contas a pagar a receber titulos vencidos pagamentos caixa",

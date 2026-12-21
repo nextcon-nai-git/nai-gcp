@@ -11,6 +11,8 @@ describe("Busca de módulos por tarefa", () => {
     ["Licitações PNCP", "/comercial"],
     ["Comparar a DRE com Omie", "/financial/faturamento"],
     ["custo por sessão em Home Care", "/providers"],
+    ["RDC 917", "/providers/home-care"],
+    ["Licença sanitária CNES", "/providers/home-care"],
     ["atendimento domiciliar", "/providers"],
     ["Prazos de implantação", "/production"],
     ["a receber", "/financial"],
