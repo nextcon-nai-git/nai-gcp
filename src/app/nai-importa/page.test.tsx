@@ -444,6 +444,51 @@ describe("NAI Importa · troca de cliente e permissões", () => {
     expect(container.textContent).toContain("3 cards vinculados");
   });
 
+  it("consulta o histórico na primeira seleção local e permite limpar sem alterar a empresa global", async () => {
+    history = [historyFor()];
+    await render();
+    const field = container.querySelector<HTMLSelectElement>("select#nai-history-company")!;
+    expect(field.value).toBe("");
+    expect(field.options[1].textContent).toContain(company.name);
+    const change = async (id: string) =>
+      act(async () => {
+        field.value = id;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    await change(company.id);
+    expect(field.value).toBe(company.id);
+    expect(container.textContent).toContain("arquivo-da-unidade.pdf");
+    await change("");
+    expect(field.value).toBe("");
+    expect(container.textContent).not.toContain("arquivo-da-unidade.pdf");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/nai-importa/companies",
+      "/api/nai-importa/history?companyId=company-a",
+    ]);
+    expect(state.setActiveClientId).not.toHaveBeenCalled();
+  });
+
+  it("descarta respostas tardias ao trocar pelo filtro local do histórico", async () => {
+    const second = { ...company, id: "company-b", name: "Outra unidade" };
+    const finish = pauseRequest("/api/nai-importa/history?companyId=company-a");
+    fetchMock.mockResolvedValueOnce(json({ companies: [company, second] }));
+    await render();
+    const field = container.querySelector<HTMLSelectElement>("select#nai-history-company")!;
+    const change = async (id: string) =>
+      act(async () => {
+        field.value = id;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    await change(company.id);
+    history = [{ ...historyFor(second.id), fileName: "arquivo-segunda-unidade.pdf" }];
+    await change(second.id);
+    await finish({ records: [historyFor()] });
+    expect(field.value).toBe(second.id);
+    expect(container.textContent).toContain("arquivo-segunda-unidade.pdf");
+    expect(container.textContent).not.toContain("arquivo-da-unidade.pdf");
+    expect(state.setActiveClientId).not.toHaveBeenCalled();
+  });
+
   it("carrega o cliente seguinte sem reapresentar a resposta tardia do anterior", async () => {
     const second = { ...company, id: "company-b", name: "Outra unidade" };
     const finish = pauseRequest("/api/nai-importa/history?companyId=company-a");
