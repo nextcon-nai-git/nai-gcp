@@ -1115,3 +1115,143 @@ describe("Etapas da agenda e comprovantes de envio", () => {
     });
   });
 });
+
+describe("Limites da carteira e integridade da agenda de ASOs", () => {
+  it("interrompe a importação quando a consulta atinge o limite de cadastros para o mesmo CNPJ", async () => {
+    for (let n = 0; n < 3; n++) db.set(`companies/duplicada-${n}`, { ...db.get("companies/ONE") });
+    await expect(previewAsoFlowImport(user, input())).rejects.toThrow("múltiplos cadastros");
+    expect(m.transaction).not.toHaveBeenCalled();
+  });
+  it("não exibe dados de terceiros ao operador sem carteira nem trunca uma rede extensa", async () => {
+    await create();
+    expect(
+      await listAsoFlowCards({ ...user, role: "OPERATIONS", servedCompanies: [] })
+    ).toMatchObject({
+      cards: [],
+      clinics: [],
+      nextCursor: null,
+    });
+    for (let n = 0; n < 2000; n++) db.set(`providers/externo-${n}`, { servedCompanies: ["TWO"] });
+    await expect(listAsoFlowClinics(user)).rejects.toThrow("reduzir a lista");
+    expect(await listAsoFlowClinics(user, "ONE")).toHaveLength(1);
+  });
+  it("recusa falta antes da consulta", async () => {
+    const c = await create();
+    const { id, version } = await updateAsoFlowCard(user, {
+      action: "schedule",
+      id: c.id,
+      version: c.version,
+      date: "2099-01-15",
+      time: "08:00",
+      clinicId: "CLINIC",
+      reference: "Confirmado com a clínica",
+    });
+    await expect(
+      updateAsoFlowCard(user, {
+        action: "cancel",
+        id,
+        version,
+        outcome: "no_show",
+        reason: "Não compareceu",
+      })
+    ).rejects.toThrow("Aguarde o horário");
+    expect(db.get(casePath(id))).toMatchObject({ version, status: "scheduled" });
+  });
+  it("barra ASO futuro antes de gravar o PDF e aceita o mesmo exame à meia-noite de São Paulo", async () => {
+    const c = await create();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-10-20T02:59:59Z"));
+      const operator = db.get("users/operator")!;
+      operator.accessEnabled = false;
+      await expect(receive(c)).rejects.toMatchObject({ status: 403 });
+      operator.accessEnabled = true;
+      await expect(receive(c)).rejects.toThrow("não pode ser futura");
+      expect(db.get(casePath(c.id))).toMatchObject({ version: c.version, status: c.status });
+      expect(db.get(casePath(c.id))?.aso).toBeUndefined();
+      expect(m.file).not.toHaveBeenCalled();
+      expect(files.size).toBe(0);
+      vi.setSystemTime(new Date("2026-10-20T03:00:00Z"));
+      await expect(receive(c)).resolves.toMatchObject({
+        status: "received",
+        aso: { examDate: "2026-10-20" },
+      });
+      expect(files.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("não registra conferência ou envio fora da etapa correspondente ao PDF", async () => {
+    const kit = await nativeKit(await schedule(await create()));
+    const received = await receive(kit);
+    await expect(
+      updateAsoFlowCard(user, {
+        action: "record_kit_delivery",
+        id: received.id,
+        version: received.version,
+        recipient: "clinica@example.test",
+        reference: "Envio externo",
+        sentAt: "2026-10-20T12:00:00Z",
+        confirmed: true,
+      })
+    ).rejects.toThrow("PDF nativo SOC");
+    // Registro legado inconsistente conserva o PDF mas ainda indica agendamento.
+    db.get(casePath(received.id))!.status = "scheduled";
+    await expect(review(received)).rejects.toThrow("Receba o PDF");
+    expect(db.get(casePath(received.id))?.review).toBeUndefined();
+    expect(db.get(casePath(received.id))?.kitDelivery).toBeUndefined();
+  });
+  it("revalida a agenda quando a clínica muda durante a gravação privada do kit", async () => {
+    const scheduled = await schedule(await create());
+    m.file.mockImplementationOnce((path: string) => ({
+      save: async (bytes: Buffer) => {
+        files.set(path, Buffer.from(bytes));
+        delete db.get(casePath(scheduled.id))!.clinic;
+      },
+    }));
+    await expect(nativeKit(scheduled)).rejects.toThrow("agendamento ou documento mudou");
+    expect(db.get(casePath(scheduled.id))?.kit).toBeUndefined();
+    expect([...db.keys()].some((p) => p.includes("/socOrders/"))).toBe(false);
+  });
+  it("preserva o kit anterior se o pedido SOC passou a indicar outra pessoa", async () => {
+    const original = await nativeKit(await schedule(await create()));
+    const previous = [...db.entries()].find(([p]) => p.includes("/socOrders/"))![1];
+    previous.employeeId = "OUTRO";
+    await expect(nativeKit(original, "999999", pdf("substituto"))).rejects.toThrow(
+      "pedido SOC anterior"
+    );
+    expect(db.get(casePath(original.id))?.kit).toEqual(original.kit);
+    expect([...db.keys()].filter((p) => p.includes("/socOrders/"))).toHaveLength(1);
+  });
+  it("revalida vínculo na reserva e agenda na confirmação do envio", async () => {
+    const c = await nativeKit(await schedule(await create()));
+    const outboxId = "a".repeat(64);
+    const reservation = {
+      id: c.id,
+      version: c.version,
+      kind: "kit" as const,
+      recipient: c.clinic!.email,
+      mailbox: "sender@example.test",
+      outboxId,
+      documentHash: c.kit!.hash,
+      messageId: "<nai-aso-" + outboxId + "@example.test>",
+      startedAt: "2026-10-20T10:00:00Z",
+    };
+    const employee = db.get("companies/ONE/employees/E1")!;
+    employee.status = "fired";
+    await expect(reserveAsoFlowMail(user, reservation)).rejects.toThrow("vínculo");
+    expect(db.get(casePath(c.id))?.mailLock).toBeUndefined();
+    employee.status = "active";
+    await reserveAsoFlowMail(user, reservation);
+    delete db.get(casePath(c.id))!.appointment;
+    await expect(
+      recordAsoFlowSent(user, {
+        ...reservation,
+        providerMessageId: "m1",
+        sentAt: "2026-10-20T10:05:00Z",
+      })
+    ).rejects.toThrow("agenda mudou");
+    expect(db.get(casePath(c.id))?.kitDelivery).toBeUndefined();
+    expect(db.get(casePath(c.id))?.mailLock.outboxId).toBe(outboxId);
+  });
+});

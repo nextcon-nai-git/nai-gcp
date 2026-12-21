@@ -98,9 +98,60 @@ describe("NAI importa: revisão do responsável", () => {
     expect(state.reads).toEqual([]);
   });
 
+  it("bloqueia a revisão se a análise clínica for de outra empresa", async () => {
+    state.documents.set(clinicalPath, { companyId: "company-b", sourceHash: hash, analysis });
+    await expect(loadNaiImportForReview(user, input)).rejects.toMatchObject({ status: 400 });
+    expect(state.reads).toEqual([publicPath, clinicalPath]);
+  });
+
   it("não aceita um vínculo de documento adulterado", async () => {
     state.documents.set(publicPath, { companyId: "company-b", sourceHash: hash, restricted: true });
     await expect(loadNaiImportForReview(user, input)).rejects.toMatchObject({ status: 400 });
     expect(state.reads).toEqual([publicPath]);
   });
+});
+
+it("permite revisar o PGR pelo agente indicado na ação e recusa um terceiro agente", async () => {
+  const pgr: PgrAnalysisOutput = {
+    ...parsePgrDocumentPages([{ numero: 1, texto: "PGR sintético" }]),
+    documento: {
+      tipo: "PGR",
+      acesso: "sst",
+      agenteResponsavel: "engenheiro_seguranca",
+      statusClassificacao: "identificado",
+      evidencias: [],
+      justificativa: "PGR sintético",
+    },
+    acoesCategorizadas: [
+      {
+        id: "acao-1",
+        tipoAcao: "Verificação",
+        titulo: "Conferir mobiliário",
+        descricaoDetalhada: "Conferência de posto",
+        prioridade: "medium",
+        colunaKanban: "todo",
+        referenciaLegal: "",
+        responsavelSugerido: "Ergonomia",
+        agenteSugerido: "ergonomista",
+        riscosRelacionados: [],
+        evidencia: null,
+        checklist: ["Conferir cadeira"],
+        fundamento: "sugestao",
+        prazoDocumentado: "",
+      },
+    ],
+  };
+  state.documents.set(publicPath, {
+    companyId: input.companyId,
+    sourceHash: hash,
+    documentType: "PGR",
+    analysis: pgr,
+  });
+  const operator = { ...user, role: "OPERATIONS" as const };
+  const result = await loadNaiImportForReview(operator, { ...input, role: "ergonomista" });
+  expect(result.ref.path).toBe(publicPath);
+  await expect(
+    loadNaiImportForReview(operator, { ...input, role: "tecnico_seguranca" })
+  ).rejects.toMatchObject({ status: 403 });
+  expect(state.reads).toEqual([publicPath, publicPath]);
 });

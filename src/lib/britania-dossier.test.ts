@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import { isoDate, parseRegistration, readBritaniaDossier } from "./britania-dossier";
 import { isBritaniaSite } from "./britania-group";
@@ -73,4 +73,28 @@ describe("Britânia source reconciliation", () => {
       )
     ).rejects.toThrow("limite");
   });
+});
+
+it("rejects an incomplete directory before trying to read a dossier", async () => {
+  const zip = new JSZip().file("note.txt", "sample");
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  const view = new DataView(bytes);
+  view.setUint16(bytes.byteLength - 22 + 10, 2, true);
+  await expect(readBritaniaDossier(bytes, "source.zip")).rejects.toThrow("Diretório ZIP inválido");
+});
+
+it("checks the size of extracted records independently of the directory", async () => {
+  const path = "Group/76492701-0011-29/0011-29_123.456.789-09/01_Ficha_de_registro/sample.txt";
+  const zip = new JSZip().file(path, "small");
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  // Simulate a reader reporting more decoded data than the directory promised.
+  const decoded = new JSZip().file(path, new Uint8Array(500001));
+  const load = vi.spyOn(JSZip, "loadAsync").mockResolvedValueOnce(decoded);
+  try {
+    await expect(readBritaniaDossier(bytes, "source.zip")).rejects.toThrow(
+      "Conteúdo descompactado excede o limite"
+    );
+  } finally {
+    load.mockRestore();
+  }
 });

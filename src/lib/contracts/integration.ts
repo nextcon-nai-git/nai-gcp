@@ -137,8 +137,6 @@ function validateCompany(
     company.status === "archived"
   )
     throw new ContractImportRejected("O cadastro selecionado está inativo ou arquivado.");
-  if (!companyId || companyId.includes("/") || companyId.length > 128)
-    throw new Error("Identificador de empresa inválido.");
   const name = [company.name, company.razaoSocial].find(
     (value) => typeof value === "string" && value.trim()
   );

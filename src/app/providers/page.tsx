@@ -2255,22 +2255,6 @@ function ProvidersManagementSession() {
                           );
                         }
                         const providerRef = doc(db, "providers", editingProvider.id);
-                        const submittedIdentifier = (form.getValues("cnpj") || "")
-                          .replace(/[^a-z\d]/gi, "")
-                          .toUpperCase();
-                        if (
-                          assessment.active &&
-                          (!canKeepProviderActive(
-                            editingProvider.taxIdStatus,
-                            editingProvider.active === true,
-                            currentIdentifier === submittedIdentifier
-                          ) ||
-                            currentIdentifier !== submittedIdentifier)
-                        ) {
-                          throw new Error(
-                            "Não é possível ativar o prestador sem identificação fiscal confirmada."
-                          );
-                        }
                         await updateProviderIfCurrent({
                           store: createFirestoreProviderConditionalWriteStore(db),
                           reference: providerRef,

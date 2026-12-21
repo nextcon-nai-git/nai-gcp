@@ -338,6 +338,12 @@ describe("platform feedback rating and submission", () => {
     expect(stars().every((button) => button.disabled)).toBe(true);
     await v.click("Close");
     await key("Escape");
+    await act(async () => {
+      document.body.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true })
+      );
+      document.body.click();
+    });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => pending.resolve({ id: "synthetic-feedback" }));
   });

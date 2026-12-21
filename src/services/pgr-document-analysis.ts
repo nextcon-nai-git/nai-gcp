@@ -390,6 +390,10 @@ export async function analyzePgrDocument(input: PgrAnalysisInput): Promise<PgrAn
       )
       .filter(
         (risk) =>
+          !/\b(?:nao ha|sem|ausencia de) exposicao\b/.test(normalizePgrText(risk.evidencia.trecho))
+      )
+      .filter(
+        (risk) =>
           (isVisual && isNaiVisualEvidence(risk.evidencia, pages)) ||
           isPgrExposureEvidence(risk.evidencia, pages) ||
           (isErgonomic &&

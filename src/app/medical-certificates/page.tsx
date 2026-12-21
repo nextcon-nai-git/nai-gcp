@@ -29,30 +29,19 @@ import { cn } from "@/lib/utils";
 import { useAuth, useUser } from "@/firebase";
 import { useSgi } from "@/contexts/sgi-context";
 
-const fileTypes = new Map([
-  ["application/pdf", "PDF"],
-  ["image/png", "PNG"],
-  ["image/jpeg", "JPEG"],
-  ["image/webp", "WebP"],
+// Check only the header locally. A matching header does not establish authenticity.
+const fileTypes = new Map<string, { label: string; matches: (bytes: string) => boolean }>([
+  ["application/pdf", { label: "PDF", matches: (bytes) => /^%PDF-\d\.\d/.test(bytes) }],
+  ["image/png", { label: "PNG", matches: (bytes) => bytes.startsWith("\x89PNG\r\n\x1a\n") }],
+  ["image/jpeg", { label: "JPEG", matches: (bytes) => bytes.startsWith("\xff\xd8\xff") }],
+  [
+    "image/webp",
+    {
+      label: "WebP",
+      matches: (bytes) => bytes.startsWith("RIFF") && /^WEBPVP8[ LX]/.test(bytes.slice(8)),
+    },
+  ],
 ]);
-
-// Only check the header locally. A matching header says nothing about authenticity.
-async function matchesFormat(file: File) {
-  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-  const bytes = String.fromCharCode(...head);
-  switch (file.type) {
-    case "application/pdf":
-      return /^%PDF-\d\.\d/.test(bytes);
-    case "image/png":
-      return bytes.startsWith("\x89PNG\r\n\x1a\n");
-    case "image/jpeg":
-      return bytes.startsWith("\xff\xd8\xff");
-    case "image/webp":
-      return bytes.startsWith("RIFF") && /^WEBPVP8[ LX]/.test(bytes.slice(8));
-    default:
-      return false;
-  }
-}
 
 export default function MedicalCertificatesPage() {
   const { user, role, companyId, tenantId, servedCompanies, isUserLoading, userError } = useUser();
@@ -121,10 +110,12 @@ function MedicalCertificatesSession() {
     if (count !== 1) return reject("Selecione apenas um atestado por vez.");
     if (!file.size) return reject("Arquivo vazio");
     if (file.size > 10 * 1024 * 1024) return reject("Arquivo acima de 10 MB");
-    if (!fileTypes.has(file.type)) return reject("Formato inválido");
+    const format = fileTypes.get(file.type);
+    if (!format) return reject("Formato inválido");
     setSelection({ file, ticket: id, checked: false });
     try {
-      if (!(await matchesFormat(file)))
+      const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      if (!format.matches(String.fromCharCode(...head)))
         return reject("O conteúdo não corresponde ao formato informado. Confira o arquivo.");
       if (current(id)) setSelection({ file, ticket: id, checked: true });
     } catch {
@@ -264,7 +255,7 @@ function MedicalCertificatesSession() {
                   <FileText aria-hidden="true" className="size-10 mx-auto text-primary" />
                   <h2 className="font-bold text-primary break-all">{selection.file.name}</h2>
                   <p className="text-sm">
-                    {fileTypes.get(selection.file.type)} ·{" "}
+                    {fileTypes.get(selection.file.type)?.label} ·{" "}
                     {selection.file.size.toLocaleString("pt-BR")} bytes
                   </p>
                   <p className="text-sm font-semibold">

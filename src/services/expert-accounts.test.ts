@@ -237,7 +237,10 @@ it("interrompe a listagem acima do limite e bloqueia um profissional inativo sem
   m.provider.active = false;
   delete m.provider.accessReviewStatus;
   const result = await listExpertAccounts(admin);
-  expect(result.providers[0].ready).toBe(false);
+  expect(result.providers[0]).toMatchObject({
+    ready: false,
+    reason: expect.stringContaining("inativo ou pendente"),
+  });
   m.collection
     .mockImplementationOnce(m.collection.getMockImplementation()!)
     .mockImplementationOnce(() => ({

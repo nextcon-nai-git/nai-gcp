@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/lib/auth/auth-context";
+import * as calendar from "@/lib/work-source-query";
 import { WorkSourceQuery, currentWorkWeek } from "@/lib/work-source-query";
 
 const m = vi.hoisted(() => ({
@@ -309,4 +310,15 @@ it("não informa total de página inconsistente e sinaliza exibição parcial de
   const answer = await ask();
   expect(answer).toContain("Consulta parcial");
   expect(answer).not.toContain("Título 51");
+});
+
+it("retém a consulta RD se o formatador de data local não produzir o dia solicitado", async () => {
+  const format = vi.spyOn(calendar, "workDay").mockReturnValue("02/11/2026");
+  try {
+    const answer = await readWorkSources(user, "client", { ...selection, source: "rd" });
+    expect(answer).toContain("RD Conversas indisponível. Quantidade desconhecida.");
+    expect(m.rd).not.toHaveBeenCalled();
+  } finally {
+    format.mockRestore();
+  }
 });

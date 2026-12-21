@@ -1,9 +1,15 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
 import { CAMPAIGN_HEADERS, PROVIDER_HEADERS, PRICE_HEADERS } from "@/lib/avp-periodic-control";
-const m = vi.hoisted(() => ({ metadata: vi.fn(), batch: vi.fn(), values: vi.fn(), auth: vi.fn() }));
+const m = vi.hoisted(() => ({
+  providers: vi.fn(),
+  metadata: vi.fn(),
+  batch: vi.fn(),
+  values: vi.fn(),
+  auth: vi.fn(),
+}));
 vi.mock("@/lib/firebase-admin", () => ({
-  adminDb: { collection: () => ({ limit: () => ({ get: async () => ({ size: 0, docs: [] }) }) }) },
+  adminDb: { collection: () => ({ limit: () => ({ get: m.providers }) }) },
 }));
 vi.mock("googleapis/build/src/apis/sheets", () => ({
   auth: {
@@ -31,6 +37,7 @@ const property = (sheetId: number, title: string, columnCount: number) => ({
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  m.providers.mockResolvedValue({ size: 0, docs: [] });
   m.metadata.mockImplementation(async ({ spreadsheetId }) => ({
     data: {
       sheets:
@@ -281,11 +288,13 @@ it("lê admissionais por cabeçalho e conta somente marcos com evidência válid
     row("Recebimento confirmado", day, day, day, " ", day, "R-2"),
     row("Recebimento confirmado", day, day, day, "P-3", "31/02/2026", "R-3"),
     row("Recebimento confirmado", day, day, day, "P-4", "31/08/2026", "R-4"),
+    row("Recebimento confirmado", day, day, day, "P-5", "", "R-5"),
   ];
   m.metadata.mockResolvedValue({ data: { sheets: [property(2026120501, "Admissionais RH", 26)] } });
   m.values.mockResolvedValue({ data: { values: rows } });
   const result = await readAvpAdmissions(sources.campaignSpreadsheetId);
-  expect(result.records).toHaveLength(11);
+  expect(result.records).toHaveLength(12);
+  expect(result.records[11].stage).toBe("Conferir recebimento");
   expect(result.summary).toMatchObject({ pendingSignature: 1, pendingPortal: 1, received: 1 });
   expect(result.records[7]).toMatchObject({ stage: "Conferir recebimento", receiptRef: false });
   expect(result.records[8].publicationRef).toBe(false);
@@ -308,3 +317,40 @@ it("sinaliza inconsistência de credencial ou abas sem devolver uma lista vazia"
   m.metadata.mockResolvedValueOnce({ data: { sheets: [] } });
   await expect(readAvpPeriodicControl(sources)).rejects.toThrow("três abas");
 });
+
+it("não aceita participante sem UF válida na campanha", async () => {
+  const rows = await readAvpCampaignRows(sources.campaignSpreadsheetId);
+  rows[0][2] = "P";
+  m.metadata.mockResolvedValue({
+    data: { sheets: [property(2026102001, "Campanha Periódicos 2026", 31)] },
+  });
+  m.values.mockResolvedValue({ data: { values: [CAMPAIGN_HEADERS, ...rows] } });
+  await expect(readAvpCampaignRows()).rejects.toThrow("Participantes da campanha incompletos");
+});
+
+it.each([false, true])(
+  "confere o cadastro da clínica pelo CNPJ e cidade, respeitando exclusão (%s)",
+  async (isDeleted) => {
+    const provider = {
+      cnpj: "00000000000001",
+      name: "Clínica sintética",
+      city: "Curitiba",
+      state: "PR",
+      active: true,
+      type: "CLINIC",
+      isDeleted,
+    };
+    m.providers.mockResolvedValue({
+      size: 2,
+      docs: [
+        { data: () => provider },
+        { data: () => ({ ...provider, city: "Belém", state: "PA", isDeleted: false }) },
+      ],
+    });
+    const result = await readAvpPeriodicControl(sources);
+    expect(result.clinics.find((c) => c.city === "Curitiba")).toMatchObject({
+      naiRegistered: true,
+      naiActive: !isDeleted,
+    });
+  }
+);

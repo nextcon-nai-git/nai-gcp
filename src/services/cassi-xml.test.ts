@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CassiGuideData } from "@/lib/cassi-automation";
 import { generateCassiXml } from "./cassi-xml";
 const g = {
@@ -167,4 +167,25 @@ it("impede exportação TISS incompleta, divergente ou fora da competência", as
   await expect(generateCassiXml(guide, { ...fields, start: "2026-11-12" })).rejects.toThrow(
     "período"
   );
+});
+
+it("não exporta sem validador XSD e retoma a inicialização na tentativa seguinte", async () => {
+  vi.resetModules();
+  const register = vi.fn().mockReturnValue(false);
+  vi.doMock("libxml2-wasm", () => ({
+    xmlRegisterInputProvider: register,
+    XmlBufferInputProvider: class {},
+  }));
+  const guide = { ...g, guideType: "SP_SADT" as const };
+  try {
+    const isolated = await import("./cassi-xml");
+    await expect(isolated.generateCassiXml(guide, fields)).rejects.toThrow("XSD indisponível");
+    vi.doUnmock("libxml2-wasm");
+    const xml = await isolated.generateCassiXml(guide, fields);
+    expect(xml.toString("latin1")).toContain("<ans:guiaSP-SADT>");
+    expect(register).toHaveBeenCalledOnce();
+  } finally {
+    vi.doUnmock("libxml2-wasm");
+    vi.resetModules();
+  }
 });

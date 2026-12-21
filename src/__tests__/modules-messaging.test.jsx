@@ -188,3 +188,9 @@ it.each([
   expect(posts).toEqual([{ action, id: "entry", version: 1, confirmed: true }]);
   expect(find('form[aria-label^="Preparação"]')).toBeTruthy();
 });
+it("consulta somente a situação salva quando ainda não há protocolo", async () => {
+  const posts = await arrange({ status: "submitting" });
+  await click("Abrir");
+  await click("Consultar situação salva");
+  expect(posts).toEqual([expect.objectContaining({ id: "entry", action: "query" })]);
+});

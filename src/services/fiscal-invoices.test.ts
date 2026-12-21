@@ -165,6 +165,25 @@ describe("validação individual das NFS-e", () => {
       nfseEncontradas: rows,
     });
   }
+
+  it("classifica falhas de escopo e data e preserva a retenção se o ISS exceder o limite", async () => {
+    page([
+      makeRow(1, { cCNPJEmissor: "inválido" }),
+      makeRow(2, { cAmbienteNFSe: "X" }),
+      { ...makeRow(3), Emissao: { cDataEmissao: "2026-11-11" } },
+      { ...makeRow(4), Emissao: null },
+      { ...makeRow(5), Valores: { cIssRetido: "S", nValorISS: "1000000000001" } },
+    ]);
+    const result = await listFiscalInvoices(admin, period);
+    expect(result.omissions).toEqual([
+      { position: 1, reason: "scope" },
+      { position: 2, reason: "scope" },
+      { position: 3, reason: "date" },
+      { position: 4, reason: "date" },
+    ]);
+    expect(result.invoices).toMatchObject([{ id: "omie:5", issWithheld: true }]);
+    expect(result.invoices[0]).not.toHaveProperty("issCents");
+  });
   it("mantém sete registros íntegros no dia de uma nota com situação não reconhecida", async () => {
     const protectedValues = {
       cStatusNFSe: "X",

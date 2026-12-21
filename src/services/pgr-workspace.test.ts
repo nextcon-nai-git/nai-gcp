@@ -571,3 +571,63 @@ describe("Proteção de rascunhos e acervo", () => {
     await expect(savePgrDraft(user, params, bytes)).rejects.toThrow("todos os prestadores");
   });
 });
+
+it("interrompe prévia de análise acima de 800 kB e libera a análise seguinte", async () => {
+  const analysis = makeImportAnalysis();
+  analysis.riscosIdentificados = Array.from({ length: 100 }, (_, i) => ({
+    ...analysis.riscosIdentificados[0],
+    id: "risk-" + i,
+    controlesDocumentados: Array(12).fill("á".repeat(480)),
+  }));
+  memory.analyze.mockResolvedValueOnce(analysis).mockResolvedValueOnce(makeImportAnalysis());
+  const prepare = () => preparePgrDraft(user, bytes, "application/pdf", "teste.pdf");
+  await expect(prepare()).rejects.toThrow("Resultado acima do limite");
+  await expect(prepare()).resolves.toHaveProperty("draftId");
+  expect(memory.upload).not.toHaveBeenCalled();
+});
+
+it.each(["alterado", "removido"])(
+  "cancela a transação se o prestador for %s durante o envio",
+  async (mode) => {
+    const path = "providers/12345678000195";
+    memory.records.set(path, { name: "Prestador de teste", cnpj: "12.345.678/0001-95" });
+    memory.upload.mockImplementationOnce(async () => {
+      if (mode === "alterado")
+        memory.records.set(path, { name: "Outro prestador", cnpj: "11.222.333/0001-81" });
+      else memory.records.delete(path);
+    });
+    await expect(savePgrDraft(user, params, bytes)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining(
+        mode === "alterado" ? "cadastro do prestador mudou" : "prestador foi removido"
+      ),
+    });
+    expect(entries(companyPath + "/pgr_cards")).toHaveLength(0);
+    expect(entries(companyPath + "/provider_links")).toHaveLength(0);
+    expect(memory.records.get(path)?.cnpj).toBe(
+      mode === "alterado" ? "11.222.333/0001-81" : undefined
+    );
+  }
+);
+
+it.each(["antes", "durante"])(
+  "revalida o acesso a um card clínico identificado %s do envio",
+  async (quando) => {
+    const engineer: AuthContext = { ...user, role: "ENGINEER", tenantId: params.companyId };
+    const card = companyPath + "/pgr_cards/" + hash;
+    const restricted = { restricted: true, documentType: "ASO" };
+    const addCard = () => memory.records.set(card, restricted);
+    if (quando === "antes") addCard();
+    else
+      memory.upload.mockImplementationOnce(async () => {
+        addCard();
+      });
+    await expect(savePgrDraft(engineer, params, bytes)).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringContaining("consultar dados clínicos"),
+    });
+    expect(memory.upload).toHaveBeenCalledTimes(quando === "antes" ? 0 : 1);
+    expect(memory.records.get(card)).toEqual(restricted);
+    expect(memory.reads.some((path) => path.includes("/clinical_records/"))).toBe(false);
+  }
+);

@@ -10,6 +10,7 @@ import {
   FinanceCommandSchema,
 } from "@/lib/financial/operations";
 import { checkCycleFinance } from "@/lib/production/finance";
+import * as productionModel from "@/lib/production/model";
 import { progress, type ProductionCard } from "@/lib/production/model";
 import { ContractCommercialTermsSchema } from "@/lib/financial/contract-flow";
 const state = vi.hoisted(() => ({
@@ -432,6 +433,39 @@ describe("private central persistence", () => {
     expect(state.writes).toBe(1);
     expect(b.records[0].companyName).toBe("Cliente");
   });
+  it.each([false, true])(
+    "propagates an unexpected model failure without committing (replay: %s)",
+    async (replay) => {
+      const input = command();
+      if (replay) await saveProductionCommand(admin, input);
+      const failure = new Error("Unexpected production state");
+      const model = vi.spyOn(productionModel, "applyCommand").mockImplementationOnce(() => {
+        throw failure;
+      });
+      try {
+        await expect(saveProductionCommand(admin, input)).rejects.toBe(failure);
+        expect(state.writes).toBe(replay ? 1 : 0);
+      } finally {
+        model.mockRestore();
+      }
+    }
+  );
+  it("keeps the previous generation when an additional record would exceed 16 MiB", async () => {
+    const book = await saveProductionCommand(admin, command());
+    const stored = state.files.get("financial-operations/v1/production-central.json")!;
+    const headroom = 16 * 1024 * 1024 - stored.bytes.length - 512;
+    book.audit[0].details += "x".repeat(headroom);
+    stored.bytes = Buffer.from(JSON.stringify(book));
+    const generation = stored.generation;
+    const input = { ...command(), recordId: "record2", expectedVersion: book.version };
+    await expect(saveProductionCommand(admin, input)).rejects.toMatchObject({
+      status: 413,
+      message: expect.stringContaining("particionamento"),
+    });
+    expect(state.writes).toBe(1);
+    expect(stored.generation).toBe(generation);
+  });
+
   it("rejects soft-deleted customers even when still active", async () => {
     state.company.isDeleted = true;
     await expect(saveProductionCommand(admin, command())).rejects.toMatchObject({ status: 400 });
@@ -504,6 +538,22 @@ describe("private central persistence", () => {
     });
     finance.contractFlows.push({ contractId: "fin1", customerDocument: "11222333000181" } as never);
     state.finance.mockResolvedValue(finance);
+    const stored = state.files.get("financial-operations/v1/production-central.json")!;
+    const original = stored.bytes;
+    const secondRecord = { ...b.records[0], id: "record2", financeContractId: "fin1" };
+    stored.bytes = Buffer.from(JSON.stringify({ ...b, records: [...b.records, secondRecord] }));
+    await expect(saveProductionCommand(admin, link)).rejects.toThrow(
+      "já vinculado a outro registro"
+    );
+    const existing = structuredClone(b);
+    existing.records[0].financeContractId = "previous";
+    existing.records[0].cycles[0].financeTitleId = "title1";
+    stored.bytes = Buffer.from(JSON.stringify(existing));
+    await expect(saveProductionCommand(admin, link)).rejects.toThrow(
+      "preserve a associação financeira"
+    );
+    expect(state.writes).toBe(1);
+    stored.bytes = original;
     const linked = await saveProductionCommand(admin, link);
     expect(linked.records[0].financeContractId).toBe("fin1");
     expect(state.writes).toBe(2);
@@ -561,6 +611,17 @@ describe("private central persistence", () => {
     await expect(saveProductionCommand(admin, billing)).rejects.toThrow("competência");
     expect(state.writes).toBe(1);
     finance.titles[0].competence = "2026-10";
+    const otherCycle = { ...cycle, id: "cycle2", period: "2026-09", financeTitleId: "title1" };
+    const stored = state.files.get("financial-operations/v1/production-central.json")!;
+    const original = stored.bytes;
+    stored.bytes = Buffer.from(
+      JSON.stringify({ ...book, records: [{ ...record, cycles: [cycle, otherCycle] }] })
+    );
+    await expect(saveProductionCommand(admin, billing)).rejects.toThrow(
+      "Título já vinculado a outro ciclo"
+    );
+    expect(state.writes).toBe(1);
+    stored.bytes = original;
     const saved = await saveProductionCommand(admin, billing);
     expect(saved.records[0].cycles[0]).toMatchObject({
       period: "2026-10",

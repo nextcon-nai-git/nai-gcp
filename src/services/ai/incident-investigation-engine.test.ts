@@ -351,3 +351,25 @@ describe("falha e evidência insuficiente não produzem parecer simulado", () =>
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it("recusa relatos em branco antes de acionar a IA", async () => {
+  await expect(analyze("   ")).rejects.toThrow("identificação e o relato");
+  expect(mock.retrieve).not.toHaveBeenCalled();
+  expect(mock.generate).not.toHaveBeenCalled();
+});
+
+it("mantém a frase original de localização quando só o relato informa o local", async () => {
+  const text = "A ocorrência foi relatada no Setor Leste.";
+  mock.generate.mockResolvedValueOnce({
+    output: {
+      ...emptyDraft(),
+      extractedFacts: {
+        ...emptyDraft().extractedFacts,
+        location: { value: "Setor Leste", evidence: "no Setor Leste", source: "DESCRIPTION" },
+      },
+    },
+  });
+  const result = await analyzeIncidentWithNormativeGrounding("incident-a", "company-a", text);
+  expect(result.extractedFacts.location).toBe(text);
+  expect(result.reviewRequired).toBe(true);
+});

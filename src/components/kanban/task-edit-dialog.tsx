@@ -573,11 +573,7 @@ export function TaskEditDialog({ isOpen, onOpenChange, task }: TaskEditDialogPro
                   <label className="text-[10px] font-black uppercase text-slate-400 ml-1">
                     Unidade / Cliente
                   </label>
-                  <Select
-                    value={editedTask.companyId}
-                    disabled
-                    onValueChange={(v) => handleUpdateField("companyId", v)}
-                  >
+                  <Select value={editedTask.companyId} disabled>
                     <SelectTrigger className="h-12 bg-slate-50 border-none rounded-xl font-bold shadow-inner">
                       <SelectValue placeholder="Selecione..." />
                     </SelectTrigger>

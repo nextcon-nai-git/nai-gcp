@@ -159,6 +159,10 @@ it("keeps a manual preview open across queue changes and a rejected update", asy
   toast("A fila mudou");
   expect(m.update).not.toHaveBeenCalled();
   await apply();
+  m.merge.mockReturnValueOnce({ ...merge, success: false });
+  await apply();
+  toast("Confira a importação");
+  expect(m.update).not.toHaveBeenCalled();
   m.update.mockReturnValueOnce(false);
   await apply();
   toast("Alteração não aplicada");
@@ -229,7 +233,11 @@ it("filters queue states, copies a selected record and requests a managed sync",
     expect(writeText).toHaveBeenCalledTimes(1);
     await v.click("Close");
     await v.click("Importar / Google Drive");
-    await v.click("Atualizar agora");
+    const refresh = [...document.querySelectorAll("[role=dialog] button")].find(
+      (el) => el.textContent.trim() === "Atualizar agora"
+    );
+    await act(async () => refresh.click());
+    expect(m.refresh).toHaveBeenCalledTimes(1);
     expect(m.refresh).toHaveBeenCalledWith(true);
     await v.click("Fechar");
     await act(async () =>

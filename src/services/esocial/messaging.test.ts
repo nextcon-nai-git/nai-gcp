@@ -1380,3 +1380,42 @@ describe("conflitos e retomada de eventos", () => {
     await expect(operation(original, "rectify")).rejects.toThrow("mesmo cliente e trabalhador");
   });
 });
+
+it("preserva protocolo recuperado entre a verificação da reserva vencida e a transação", async () => {
+  const event = await submit();
+  const stored = db.get(path(event.id))!;
+  const attemptPath = path(event.id) + "/attempts/" + stored.submission.id;
+  stored.status = "submitting";
+  stored.submission.startedAt = "2026-11-01T11:55:00Z";
+  delete stored.protocol;
+  delete db.get(attemptPath)!.response;
+  afterRead = (documentPath) => {
+    if (documentPath === attemptPath) {
+      stored.protocol = SYNTHETIC_PROTOCOL;
+      stored.status = "processing";
+    }
+  };
+  expect(await operation(event, "query")).toMatchObject({
+    status: "processing",
+    protocol: SYNTHETIC_PROTOCOL,
+    version: event.version,
+  });
+  expect(db.get(path(event.id))!.status).toBe("processing");
+  expect(m.send).toHaveBeenCalledOnce();
+  expect(m.query).not.toHaveBeenCalled();
+});
+
+it("recusa importar o S-2220 se o exame for posterior ao ASO, mesmo com XSD válido", async () => {
+  const { generateEsocialEvent } = await import("./events");
+  const { xml } = await generateEsocialEvent(currentEventFixture("S2220"));
+  await expect(
+    mutate({
+      action: "import_xml",
+      companyId: "ONE",
+      xml: xml.replace("<dtExm>2026-10-19", "<dtExm>2026-10-21"),
+      sourceReference: "ASO sintético",
+    })
+  ).rejects.toThrow("complementado no formulário");
+  expect([...db.keys()].filter((p) => p.startsWith(base + "/events/"))).toEqual([]);
+  expect(m.send).not.toHaveBeenCalled();
+});

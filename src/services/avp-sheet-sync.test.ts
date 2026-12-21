@@ -672,3 +672,43 @@ it("protege a chave Pix, recusa clínica alterada, identidade ambígua e sincron
   await expect(resolveAvpConflict(revision, resolution, "revisor")).rejects.toThrow("CONFLICT");
   expect((await getAvpSnapshot()).revision).toBe(revision);
 });
+
+it("interrompe a sincronização quando há linhas estranhas à versão armazenada", async () => {
+  await syncAvpSource(true);
+  const sourceVersion = mock.docs.get(meta)?.sourceVersion;
+  const extra = parseAvpSourceValues(values(2)).rows[1];
+  mock.docs.set(`${meta}/versions/${sourceVersion}/rows/${extra.id}`, { ...extra });
+  vi.advanceTimersByTime(31000);
+  expect(await syncAvpSource(true)).toMatchObject({ started: true, error: expect.any(String) });
+  expect(mock.docs.get(meta)).toMatchObject({
+    sourceVersion,
+    status: "ERROR",
+    lease: null,
+    rowCount: 1,
+  });
+  expect(mock.commit).toHaveBeenCalledTimes(1);
+});
+
+it("impede conciliação sem revisor, com versão incompleta ou proposta local inválida", async () => {
+  const item = seed();
+  const id = item.id;
+  const resolution = { id, field: "status", choice: "local" as const };
+  const revision = await patchAvpQueue(
+    "version-one:0",
+    [{ id, fields: { status: "AGENDADO" } }],
+    "editor"
+  );
+  mock.docs.set(`${meta}/versions/version-one/rows/${id}`, { ...item, status: "EXAME FEITO" });
+  await expect(resolveAvpConflict(revision, resolution, "")).rejects.toThrow("INVALID_RESOLUTION");
+  mock.docs.get(meta)!.rowCount = 2;
+  await expect(resolveAvpConflict(revision, resolution, "revisor")).rejects.toThrow("CONFLICT");
+  mock.docs.get(meta)!.rowCount = 1;
+  mock.docs.get(`${meta}/overrides/${id}`)!.fields = { status: "DESCONHECIDO" };
+  await expect(resolveAvpConflict(revision, resolution, "revisor")).rejects.toThrow(
+    "INVALID_RESOLUTION"
+  );
+  expect((await getAvpSnapshot()).revision).toBe(revision);
+  expect([...mock.docs.values()].some((doc) => doc.action === "QUEUE_CONFLICT_RESOLVED")).toBe(
+    false
+  );
+});

@@ -261,6 +261,10 @@ describe("periódicos por cidade", () => {
     expect(host.querySelectorAll("article")).toHaveLength(12);
     await click("Próxima", pagination("cidades"));
     expect(pagination("cidades").textContent).toContain("Página 2 de 2");
+    await click("Anterior", pagination("cidades"));
+    expect(pagination("cidades").textContent).toContain("Página 1 de 2");
+    expect(host.querySelectorAll("article")).toHaveLength(12);
+    await click("Próxima", pagination("cidades"));
     expect(host.querySelectorAll("article")).toHaveLength(1);
     await click("Atualizar cards");
     expect(pagination("cidades").textContent).toContain("Página 1 de 1");

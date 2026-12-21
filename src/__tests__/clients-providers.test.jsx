@@ -192,11 +192,21 @@ it("only prepares local attachments, fills the verified city and preserves it if
     dados: { municipio: "Vila Sul", logradouro: "Rua A", numero: "123", bairro: "Centro" },
   });
   await v.input("[name=cnpj]", provider.cnpj);
-  await v.click("Buscar CNPJ");
+  await act(async () => {
+    const lookup = v.button("Buscar CNPJ");
+    lookup.click();
+    lookup.click();
+  });
+  expect(m.lookup).toHaveBeenCalledTimes(1);
   expect(document.querySelector("[name=city]").value).toBe("Vila Sul");
   fetch.mockResolvedValueOnce({ ok: false });
   await v.input("[name=cep]", "80000000");
-  await v.click("Buscar CEP");
+  await act(async () => {
+    const lookup = v.button("Buscar CEP");
+    lookup.click();
+    lookup.click();
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
   toast("Consulta de CEP indisponível");
   expect(document.querySelector("[name=city]").value).toBe("Vila Sul");
   expect(m.reserve).not.toHaveBeenCalled();
@@ -251,6 +261,28 @@ it("preserves a confirmed row on retry and includes a legacy identity appearing 
     attemptId: attempt,
     legacyProviderRefs: ["providers/legacy"],
   });
+});
+it("requires a valid attempt identifier before reserving an otherwise valid CSV record", async () => {
+  m.parse.mockImplementationOnce((_, opts) =>
+    opts.complete({ data: [{ NOME: "Clínica nova", CNPJ: "04252011000110" }], errors: [] })
+  );
+  await v.render(<Page />);
+  vi.spyOn(crypto, "randomUUID").mockReturnValueOnce("");
+  await file("#provider-csv-import");
+  await v.click("Confirmar gravação dos válidos");
+  expect(m.reserve).not.toHaveBeenCalled();
+  expect(body()).toContain("Reabra a prévia para gerar uma nova chave");
+});
+it("checks a verified provider without a tax ID against a same-name manual draft in the transaction", async () => {
+  m.providers = [{ ...provider, cnpj: "" }];
+  m.reserve.mockResolvedValueOnce({ status: "duplicate" });
+  await v.render(<Page />);
+  await v.click("Novo Credenciamento");
+  await v.input("[name=name]", provider.name);
+  await v.submit();
+  expect(m.reserve.mock.lastCall[0].legacyProviderRefs).toEqual(["providers/clinic"]);
+  expect(m.update).not.toHaveBeenCalled();
+  toast("Erro na Gravação");
 });
 it("sends no existing identity to reservation for an unrelated provider", async () => {
   await v.render(<Page />);

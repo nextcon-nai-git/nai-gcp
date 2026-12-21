@@ -214,8 +214,18 @@ it("separa a pauta do histórico e preserva os dados ao buscar novamente", async
     .mockResolvedValueOnce({ docs, size: 2 });
   await render(<Pericias />);
   await click("Atualizar registros");
-  expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ description: "Sem leitura" }));
+  expect(state.toast).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Erro ao consultar a pauta",
+      description: "Sem leitura",
+      variant: "destructive",
+    })
+  );
   await click("Atualizar registros");
+  expect(state.toast).toHaveBeenLastCalledWith({
+    title: "Pauta consultada",
+    description: "2 registros de perícias judiciais carregados.",
+  });
   expect(text()).toContain("Conferir documentos");
   await click("Copiar Dados");
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("Reclamante: Parte 0"));

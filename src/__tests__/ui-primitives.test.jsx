@@ -233,3 +233,18 @@ it.each([
   expect(find("[role=menuitemradio]", "Todos").getAttribute("aria-checked")).toBe("true");
   expect(text()).toContain("ExportarF2");
 });
+it("explains when a description is outside the field instead of binding it to an undefined name", async () => {
+  function MissingField() {
+    const form = useForm();
+    return (
+      <Form {...form}>
+        <FormItem>
+          <FormDescription>Observação</FormDescription>
+        </FormItem>
+      </Form>
+    );
+  }
+  await expect(async () => {
+    await draw(<MissingField />);
+  }).rejects.toThrow("useFormField should be used within <FormField>");
+});

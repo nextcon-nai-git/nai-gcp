@@ -73,3 +73,14 @@ describe("Kit ocupacional PDF", () => {
     expect(occupationalKitFilename(sampleKit)).toBe("Kit-NAI-Pessoa de Demonstracao.pdf");
   });
 });
+
+it("abre nova página para o cabeçalho de riscos quando os exames ocupam o fim da primeira", () => {
+  const doc = generateOccupationalKitPdf({
+    ...sampleKit,
+    examList: Array.from({ length: 6 }, (_, i) => ({ ...sampleKit.examList[0], code: "EX-" + i })),
+  });
+  const pages = doc.output().split(/\nstream\r?\n/);
+  expect(pages[1]).toContain("EX-5");
+  expect(pages[1]).not.toContain("Riscos declarados");
+  expect(pages[2]).toContain("Riscos declarados");
+});

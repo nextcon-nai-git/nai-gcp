@@ -1044,3 +1044,103 @@ describe("consistência dos documentos e dos valores do ciclo", () => {
     ).toThrow(/posterior/);
   });
 });
+
+describe("conferência de contratos e faturamento", () => {
+  it.each(["anexo", "aditivo"])("impede que um %s abra um contrato avulso", (kind) => {
+    expect(() => apply(emptyBook(), { ...create(), document: { ...document, kind } })).toThrow(
+      "Cadastre primeiro"
+    );
+  });
+  it("impede o registro de aditivo sem a respectiva aprovação", () => {
+    const b = apply(emptyBook(), { ...create(), document: null });
+    expect(() =>
+      apply(b, {
+        action: "document",
+        document: { ...document, kind: "aditivo" },
+        evidence: "Documento recebido",
+      })
+    ).toThrow("aprovação de aditivo");
+    expect(b.records[0].documents).toHaveLength(0);
+  });
+  it("recusa criação sem razão social e preserva a versão inicial", () => {
+    const b = emptyBook();
+    expect(() => applyCommand(b, create(), "admin", "2026-10-14T10:00:00Z", "hash")).toThrow(
+      "Estado inválido"
+    );
+    expect(b).toEqual(emptyBook());
+  });
+  it("rejeita prazo de tarefa inexistente e não altera as outras datas", () => {
+    const b = withTasks();
+    const before = structuredClone(b);
+    expect(() =>
+      apply(b, {
+        action: "scheduleTasks",
+        cycleId: "r1_initial",
+        plan: {
+          anchorLabel: "Início da execução",
+          anchorOn: "2026-10-10",
+          rules: [
+            { obligationId: "pgr", offsetDays: 5 },
+            { obligationId: "fora", offsetDays: 10 },
+          ],
+        },
+        reason: "Conferência de prazos",
+        reviewed: true,
+      })
+    ).toThrow("obrigações pertencentes");
+    expect(b).toEqual(before);
+  });
+  it("protege o planejamento de tarefas mesmo com os cartões ainda por iniciar", () => {
+    let b = changeTask(withTasks(), "pgr", {
+      status: "todo",
+      checks: [false, false, false, false],
+      evidence: "",
+    });
+    for (const id of ["budget", "proposal", "contract"] as const) b = finish(b, id);
+    b.records[0].revisions.push({ ...b.records[0].revisions[0], effectiveOn: "2026-11-01" });
+    expect(() =>
+      apply(b, {
+        action: "replan",
+        cycleId: "r1_initial",
+        revision: 1,
+        contractedCents: 10000,
+        reason: "Revisão posterior",
+        reviewed: true,
+      })
+    ).toThrow("não iniciados");
+  });
+  it("exige medição positiva e nota válida em etapas distintas", () => {
+    const cycleId = "r1_initial";
+    let b = signed();
+    for (const id of ["mobilize", "produce", "deliver"] as const) b = finish(b, id, cycleId);
+    expect(() => finish(b, "measure", cycleId)).toThrow("medição positiva");
+    b = apply(b, { action: "billing", cycleId, data: bill, reason: "Registrar medição" });
+    b = finish(b, "measure", cycleId);
+    expect(() => finish(b, "invoice", cycleId)).toThrow("NF válida");
+    expect(b.records[0].cycles[0].invoicedCents).toBe(0);
+  });
+  it("bloqueia a reabertura comercial e o cancelamento com tarefa legada em andamento", () => {
+    for (const formalized of [true, false]) {
+      let b = withTasks();
+      if (formalized)
+        for (const id of ["budget", "proposal", "contract"] as const) b = finish(b, id);
+      b.records[0].cycles[0].tasks[0].status = "doing";
+      if (formalized) {
+        const card = b.records[0].commercial[2];
+        expect(() =>
+          apply(b, {
+            action: "card",
+            card: { ...card, status: "todo" },
+            cycleId: "",
+            reason: "Corrigir contrato",
+          })
+        ).toThrow("dependentes");
+      } else {
+        expect(() =>
+          apply(b, { action: "active", active: false, reason: "Cancelar negociação" })
+        ).toThrow("execução ou registros financeiros");
+      }
+      expect(b.records[0].active).toBe(true);
+    }
+  });
+});

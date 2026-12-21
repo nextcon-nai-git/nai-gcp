@@ -118,3 +118,12 @@ describe("consumidor legado de incidentes preserva o recebimento e a revisão", 
     expect(state.analyze).not.toHaveBeenCalled();
   });
 });
+
+it("consulta somente os incidentes da empresa informada, sem gerar outro parecer", async () => {
+  const records = [{ id: "a", companyId: "company-a" }];
+  state.list.mockResolvedValue(records);
+  await expect(incidentService.listCompanyIncidents("company-a")).resolves.toEqual(records);
+  expect(state.list).toHaveBeenCalledExactlyOnceWith("company-a");
+  expect(state.analyze).not.toHaveBeenCalled();
+  expect(state.update).not.toHaveBeenCalled();
+});

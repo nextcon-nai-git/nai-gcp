@@ -169,3 +169,10 @@ describe("signature lifecycle foundation", () => {
     expect(() => applySignatureEvent(draft(), event())).toThrow();
   });
 });
+
+it("rejects persisted duplicate events even when their fingerprints match", () => {
+  const partial = applySignatureEvent(sent(), event());
+  expect(() =>
+    SignatureRequestSchema.parse({ ...partial, events: [...partial.events, ...partial.events] })
+  ).toThrow("Eventos repetidos");
+});

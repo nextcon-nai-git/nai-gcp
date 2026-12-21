@@ -25,6 +25,7 @@ const storage = vi.hoisted(() => ({
   }[],
   beforeWrite: null as (() => void) | null,
   failRead: false,
+  discardWrite: false,
 }));
 const production = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("./production-central", () => ({ getProductionBook: production.read }));
@@ -68,6 +69,7 @@ vi.mock("firebase-admin/storage", () => ({
               : !record || String(expected) !== record.generation
           )
             throw { code: 412 };
+          if (storage.discardWrite) return;
           storage.files.set(name, {
             bytes: Buffer.from(data),
             generation: String(++storage.sequence),
@@ -103,6 +105,7 @@ beforeEach(() => {
   storage.sequence = 0;
   storage.writes = [];
   storage.beforeWrite = null;
+  storage.discardWrite = false;
   storage.failRead = false;
   production.read.mockReset();
 });
@@ -401,4 +404,38 @@ describe("service allocation persistence in the financial book", () => {
     );
     expect(result.summary.billedCents).toBe(0);
   });
+});
+
+it("não confirma uma alocação ausente na releitura do acervo", async () => {
+  const { payload, finance } = seedServiceAllocation();
+  storage.discardWrite = true;
+  await expect(saveFinanceCommand(admin, payload)).rejects.toMatchObject({ status: 503 });
+  expect(storage.writes).toHaveLength(1);
+  expect(await getFinanceBook(admin)).toEqual(finance);
+});
+
+it("preserva o acervo se o novo lançamento ultrapassar 16 MiB", async () => {
+  const book = emptyFinanceBook();
+  const limit = 16 * 1024 * 1024;
+  book.audit = Array.from({ length: 32 }, (_, index) => ({
+    id: randomUUID(),
+    hash: "hash",
+    actor: admin.uid,
+    at: "2026-01-01T00:00:00.000Z",
+    action: "import",
+    reason: "Histórico",
+    version: index + 1,
+    details: "",
+  }));
+  book.version = book.audit.length;
+  const length = Math.floor((limit - Buffer.byteLength(JSON.stringify(book))) / book.audit.length);
+  for (const row of book.audit) row.details = "x".repeat(length);
+  const stored = { bytes: Buffer.from(JSON.stringify(book)), generation: "1" };
+  const key = "financial-operations/v1/nextcon.json";
+  storage.files.set(key, stored);
+  await expect(
+    saveFinanceCommand(admin, { ...cmd(), expectedVersion: book.version })
+  ).rejects.toMatchObject({ status: 413 });
+  expect(storage.writes).toHaveLength(0);
+  expect(storage.files.get(key)).toBe(stored);
 });

@@ -177,3 +177,105 @@ describe("PKCS12 bounded resource preflight", () => {
     }
   );
 });
+
+describe("Integridade do contêiner A1 antes da leitura das chaves", () => {
+  it.each([
+    ["contador composto", seq([]), "INVALID_PKCS12"],
+    ["contador de tipo incompatível", octets("1"), "PKCS12_COST_LIMIT"],
+  ] as const)("recusa MAC com %s", async (_, count, code) => {
+    const root = metadataPfx(seq([]));
+    children(children(root)[2])[2] = count;
+    const { decrypt, parser } = mockDecryption(seq([]));
+    await expect(inspectPkcs12(bytes(root), "synthetic")).rejects.toMatchObject({ code });
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["tipo de fragmento inválido", [integer(1)], "INVALID_PKCS12"],
+    [
+      "mais de dez mil fragmentos",
+      Array.from({ length: 10_001 }, () => octets("")),
+      "PKCS12_COST_LIMIT",
+    ],
+  ] as const)("recusa conteúdo com %s", async (_, fragments, code) => {
+    const root = metadataPfx(seq([]));
+    const wrapper = children(children(children(root)[1])[1]);
+    wrapper[0] = a.create(a.Class.UNIVERSAL, a.Type.OCTETSTRING, true, [...fragments]);
+    const { parser } = mockDecryption(seq([]));
+    await expect(inspectPkcs12(bytes(root), "synthetic")).rejects.toMatchObject({ code });
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it("limita a profundidade de metadados mesmo em pacotes pequenos", async () => {
+    let nested = seq([]);
+    for (let i = 0; i < 50; i++) nested = seq([nested]);
+    const { parser } = mockDecryption(seq([]));
+    await expect(inspectPkcs12(bytes(metadataPfx(nested)), "synthetic")).rejects.toMatchObject({
+      code: "PKCS12_COST_LIMIT",
+    });
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it("também limita o tamanho dos octetos devolvidos pelo provedor de decifração", async () => {
+    const { decrypt, parser } = mockDecryption(seq([octets("a".repeat(256 * 1024 + 1))]));
+    await expect(
+      inspectPkcs12(bytes(metadataPfx(seq([encryptedInfo(64)]))), "synthetic")
+    ).rejects.toMatchObject({ code: "PKCS12_COST_LIMIT" });
+    expect(decrypt).toHaveBeenCalledOnce();
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it("não aceita contêiner sem identificação do conteúdo protegido", async () => {
+    const root = metadataPfx(seq([]));
+    children(root)[1] = seq([]);
+    const { parser } = mockDecryption(seq([]));
+    await expect(inspectPkcs12(bytes(root), "synthetic")).rejects.toMatchObject({
+      code: "INVALID_PKCS12",
+    });
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sem identificador", seq([])],
+    ["sem dados", seq([oid(forge.pki.oids.encryptedData)])],
+    [
+      "com proteção desconhecida",
+      seq([
+        oid(forge.pki.oids.encryptedData),
+        context([
+          seq([
+            integer(0),
+            seq([
+              oid(forge.pki.oids.data),
+              seq([oid("1.2.3.4"), seq([])]),
+              context([octets("data")]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ],
+  ] as const)("impede a abertura do conteúdo %s", async (_, info) => {
+    const { decrypt, parser } = mockDecryption(seq([]));
+    await expect(inspectPkcs12(bytes(metadataPfx(seq([info]))), "synthetic")).rejects.toMatchObject(
+      { code: "INVALID_PKCS12" }
+    );
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it("interrompe a leitura quando o provedor não confirma a decifração", async () => {
+    const { decrypt, parser } = mockDecryption(seq([]));
+    decrypt.mockReturnValue({
+      update: vi.fn(),
+      finish: () => false,
+    } as unknown as forge.cipher.BlockCipher);
+    await expect(
+      inspectPkcs12(bytes(metadataPfx(seq([encryptedInfo(64)]))), "synthetic")
+    ).rejects.toMatchObject({
+      code: "PKCS12_OPEN_FAILED",
+      message: "Confira o arquivo e a senha do certificado A1.",
+    });
+    expect(parser).not.toHaveBeenCalled();
+  });
+});

@@ -35,3 +35,16 @@ it("distingue uma dependência ausente e descarta o erro original", async () => 
   );
   expect(await result).toEqual({ status: "dependency" });
 });
+
+it("libera o leitor e protege o diagnóstico quando o processo não inicia", async () => {
+  worker.start.mockImplementationOnce(() => {
+    throw new Error("diagnóstico privado");
+  });
+  const uri = "data:image/png;base64,AAAA";
+  expect(await readNaiScan(uri, 1)).toEqual({ status: "failed" });
+  expect(worker.terminate).not.toHaveBeenCalled();
+  const retry = readNaiScan(uri, 1);
+  worker.start.mock.calls[1][0].emit("message", { status: "ok", texts: ["teste"] });
+  expect(await retry).toEqual({ status: "ok", texts: ["teste"] });
+  expect(worker.terminate).toHaveBeenCalledTimes(1);
+});

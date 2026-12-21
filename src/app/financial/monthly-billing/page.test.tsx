@@ -199,3 +199,15 @@ describe("monthly group billing", () => {
     expect(v.container.querySelector("#billing-source")).toBeNull();
   });
 });
+it("grava uma única vez quando duas confirmações chegam antes da renderização", async () => {
+  await v.render(<Page />);
+  await review();
+  const confirm = v.button("Confirmar cadastro e mensalidades");
+  m.fetch.mockResolvedValueOnce(res({ saved: true })).mockResolvedValueOnce(res(data([record])));
+  await act(async () => {
+    confirm.click();
+    confirm.click();
+  });
+  expect(m.fetch.mock.calls.filter((c) => c[1].method === "POST")).toHaveLength(1);
+  expect(v.container.textContent).toContain("1 CNPJs conferidos no banco");
+});

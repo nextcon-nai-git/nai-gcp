@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { beforeAll, describe, expect, it } from "vitest";
-import { createHash, verify } from "node:crypto";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createHash, generateKeyPairSync, verify, X509Certificate } from "node:crypto";
+import { SignedXml } from "xml-crypto";
 import forge from "node-forge";
 import { XmlDocument } from "libxml2-wasm";
 import {
@@ -259,5 +260,125 @@ describe("validação de cadastro do titular e estrutura de eventos", () => {
       [xml.replace("<ideEvento>", "<ideEvento><Signature/>"), "filha direta"],
     ])
       expect(() => signEsocialXml(input, material)).toThrow(message);
+  });
+});
+
+describe("Perfil do titular e integridade do material sintético A1", () => {
+  const a = forge.asn1;
+  const seq = (...nodes: forge.asn1.Asn1[]) =>
+    a.create(a.Class.UNIVERSAL, a.Type.SEQUENCE, true, nodes);
+  const field = (type: forge.asn1.Type, value: string) =>
+    a.create(a.Class.UNIVERSAL, type, false, value);
+  const der = (node: forge.asn1.Asn1) => a.toDer(node).getBytes();
+  const cnpj = field(a.Type.UTF8, SYNTHETIC_CNPJ);
+  const holder = (...values: forge.asn1.Asn1[]) =>
+    a.create(a.Class.CONTEXT_SPECIFIC, 0, true, [
+      field(a.Type.OID, a.oidToDer("2.16.76.1.3.3").getBytes()),
+      a.create(a.Class.CONTEXT_SPECIFIC, 0, true, values),
+    ]);
+  function inspectExtension(id: string, value: forge.asn1.Asn1) {
+    const cert = forge.pki.certificateFromPem(material.certificatePem);
+    const key = forge.pki.privateKeyFromPem(material.privateKeyPem);
+    cert.setExtensions(
+      cert.extensions.map((ext) => (ext.id === id ? { id, value: der(value) } : ext))
+    );
+    cert.sign(key, forge.md.sha256.create());
+    const pfx = forge.pkcs12.toPkcs12Asn1(key, cert, SYNTHETIC_PASSWORD, {
+      algorithm: "aes256",
+      count: 64,
+    });
+    return inspectPkcs12(Buffer.from(der(pfx), "binary"), SYNTHETIC_PASSWORD);
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("recusa uma política cujo identificador não é um OID", async () => {
+    await expect(inspectExtension("2.5.29.32", seq(seq(cnpj)))).rejects.toMatchObject({
+      code: "INVALID_CERTIFICATE_POLICY",
+    });
+  });
+  it.each([
+    ["valores ambíguos", seq(holder(seq(cnpj, cnpj))), "INVALID_CERTIFICATE_HOLDER"],
+    ["tipo incompatível", seq(holder(field(a.Type.INTEGER, "\x01"))), "INVALID_CERTIFICATE_HOLDER"],
+    ["mais de um titular", seq(holder(cnpj), holder(cnpj)), "CERTIFICATE_HOLDER_MISSING"],
+  ] as const)("recusa otherName com %s", async (_, value, code) => {
+    await expect(inspectExtension("2.5.29.17", value)).rejects.toMatchObject({ code });
+  });
+  it("lê o CNPJ encapsulado em octetos DER sem declarar confiança", async () => {
+    const inspected = await inspectExtension(
+      "2.5.29.17",
+      seq(holder(field(a.Type.OCTETSTRING, der(cnpj))))
+    );
+    expect(inspected.metadata).toMatchObject({
+      holder: { type: "1", number: SYNTHETIC_CNPJ },
+      trustChain: "NOT_VALIDATED",
+    });
+  });
+  it("recusa pacote que contém o certificado sem a chave privada", async () => {
+    const cert = forge.pki.certificateFromPem(material.certificatePem);
+    const pfx = forge.pkcs12.toPkcs12Asn1(null, cert, SYNTHETIC_PASSWORD, {
+      count: 64,
+      algorithm: "aes256",
+    });
+    await expect(
+      inspectPkcs12(Buffer.from(der(pfx), "binary"), SYNTHETIC_PASSWORD)
+    ).rejects.toMatchObject({ code: "INVALID_PKCS12_CONTENT" });
+  });
+  it("não aceita chave de outro algoritmo ou de outro par no carregamento", () => {
+    const ec = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey;
+    const other = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+    for (const [key, code] of [
+      [ec, "CERTIFICATE_KEY_TYPE"],
+      [other, "CERTIFICATE_KEY_MISMATCH"],
+    ] as const) {
+      const privateKeyPem = key.export({ type: "pkcs8", format: "pem" }).toString();
+      expect(() => assertCertificateMaterialCurrent({ ...material, privateKeyPem })).toThrow(
+        expect.objectContaining({ code })
+      );
+    }
+  });
+  it("exige que o provedor informe o tamanho da chave pública RSA", () => {
+    const key = new X509Certificate(material.certificatePem).publicKey;
+    vi.spyOn(key, "asymmetricKeyDetails", "get").mockReturnValue(undefined);
+    vi.spyOn(X509Certificate.prototype, "publicKey", "get").mockReturnValue(key);
+    expect(() => assertCertificateMaterialCurrent(material)).toThrow(
+      expect.objectContaining({ code: "CERTIFICATE_KEY_SIZE" })
+    );
+  });
+});
+
+describe("Validação independente da resposta do verificador XML", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("exige que o verificador devolva a referência autenticada", () => {
+    const signed = signEsocialXml(syntheticUnsignedXml(), material);
+    vi.spyOn(SignedXml.prototype, "getSignedReferences").mockReturnValueOnce([]);
+    expect(() => verifyEsocialXmlSignature(signed, material.certificatePem)).toThrow(
+      "Referência de assinatura inválida"
+    );
+  });
+  it("exige digest SHA-256 completo mesmo se o provedor declarar sucesso", () => {
+    const signed = signEsocialXml(syntheticUnsignedXml(), material);
+    const provider: { checkSignature(xml: string): boolean } = SignedXml.prototype;
+    vi.spyOn(provider, "checkSignature").mockReturnValueOnce(true);
+    vi.spyOn(SignedXml.prototype, "getSignedReferences").mockReturnValueOnce([
+      syntheticUnsignedXml(),
+    ]);
+    const incomplete = signed.replace(/<DigestValue>[^<]+/, "<DigestValue>AA==");
+    expect(() => verifyEsocialXmlSignature(incomplete, material.certificatePem)).toThrow(
+      "DigestValue SHA-256 inválido"
+    );
+  });
+  it("não expõe detalhes de falha interna do provedor", () => {
+    const signed = signEsocialXml(syntheticUnsignedXml(), material);
+    vi.spyOn(SignedXml.prototype, "loadSignature").mockImplementationOnce(() => {
+      throw new Error("erro interno sintético");
+    });
+    expect(() => verifyEsocialXmlSignature(signed, material.certificatePem)).toThrow(
+      expect.objectContaining({
+        code: "XML_SIGNATURE_INVALID",
+        message: "Falha na verificação criptográfica da assinatura.",
+      })
+    );
   });
 });

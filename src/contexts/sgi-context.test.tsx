@@ -254,3 +254,9 @@ describe("seleção SGI reflete autorização atual", () => {
     expect(seen.slice(start).every((value) => value.activeClientId === "company-a")).toBe(true);
   });
 });
+
+it("fails explicitly when a company selector is mounted without its provider", async () => {
+  await expect(act(async () => root.render(<Consumer />))).rejects.toThrow(
+    "useSgi deve ser utilizado dentro de um SgiProvider"
+  );
+});

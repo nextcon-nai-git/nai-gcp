@@ -115,6 +115,23 @@ it("links a keyboard map selection to the list, handles unlocated cities and pag
   );
   await v.input('[aria-label="Buscar no controle de periódicos"]', "");
 });
+it("filters clinics missing clinical prices without treating other exams as an ASO quote", async () => {
+  const data = campaign();
+  const clinic = data.clinics[0];
+  const price = { clinical: true, cents: 3000, description: "ASO", reference: "Ref" };
+  data.clinics = [
+    { ...clinic, prices: [{ ...price, clinical: false }] },
+    { ...clinic, cnpj: "00000000000004", name: "Clínica cotada", prices: [price] },
+  ];
+  reply(data);
+  await v.render(<Control />);
+  await v.click("Cobertura por cidade");
+  await v.click("Fortaleza/CE");
+  expect(body()).toContain("Clínica cotada");
+  await v.input('[aria-label="Filtrar valores das clínicas"]', "missing");
+  expect(body()).not.toContain("Clínica cotada");
+  expect(body()).toContain("Clínica teste");
+});
 it("exports the filtered coverage, opens the linked clinic and checks the contract before downloading", async () => {
   const data = campaign();
   reply(data);

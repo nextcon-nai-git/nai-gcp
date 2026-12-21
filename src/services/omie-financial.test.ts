@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as dre from "@/lib/financial/omie-dre";
 import type { AuthContext } from "@/lib/auth/auth-context";
 const storage = vi.hoisted(() => ({ data: null as string | null, calls: 0 }));
 const access = vi.hoisted(() => ({
@@ -272,6 +273,20 @@ describe("Omie financial boundary", () => {
     registros: 1,
     conta_receber_cadastro: [financialTitle],
   };
+
+  it("mantém o título sem atribuir um nome se o diretório retornar códigos inválidos", async () => {
+    storage.data = JSON.stringify(saved);
+    fetchMock.mockResolvedValueOnce(response(financialPage)).mockResolvedValueOnce(
+      response({
+        clientes_cadastro_resumido: [
+          { codigo_cliente: 77, razao_social: "Parcial" },
+          { codigo_cliente: 0 },
+        ],
+      })
+    );
+    const result = await listOmie(admin, {});
+    expect(result.rows).toMatchObject([{ partyCode: "77", partyName: null, amount: 123.45 }]);
+  });
   it.each([
     ["a different page", { pagina: 2 }],
     ["zero pages with a title", { total_de_paginas: 0 }],
@@ -871,4 +886,49 @@ it("avisa sobre despesas positivas e classificação insuficiente", async () => 
   const report = await listOmieDre(admin, dreQuery);
   expect(report.warnings.join(" ")).toMatch(/positivos em contas/);
   expect(report.warnings.join(" ")).toMatch(/não foram atribuídos/);
+});
+
+it("rejeita a soma de duas despesas válidas quando o total ultrapassa o limite monetário", async () => {
+  storage.data = JSON.stringify(saved);
+  const expense = { ...dreRow, valor: -600_000_000_000 };
+  fetchMock.mockResolvedValueOnce(response({ listaDRE: [expense, expense] }));
+  await expect(listOmieDre(admin, dreQuery)).rejects.toMatchObject({ status: 503 });
+});
+
+it("confere o período original mesmo se o particionamento incluir um dia extra", async () => {
+  storage.data = JSON.stringify(saved);
+  const splitter = vi
+    .spyOn(dre, "splitOmieDreQuery")
+    .mockReturnValueOnce([{ ...dreQuery, dateBasis: "emission", end: "2026-10-01" }]);
+  try {
+    fetchMock.mockResolvedValueOnce(
+      response({ listaDRE: [{ ...dreRow, dataMovimento: "01/10/2026" }] })
+    );
+    await expect(listOmieDre(admin, dreQuery)).rejects.toMatchObject({ status: 503 });
+    expect(splitter).toHaveBeenCalledOnce();
+  } finally {
+    splitter.mockRestore();
+  }
+});
+
+it("aplica o limite da DRE ao conjunto mesmo quando as duas respostas cabem individualmente", async () => {
+  storage.data = JSON.stringify(saved);
+  const field = "x".repeat(1000);
+  const slice = (dataMovimento: string) =>
+    response({
+      listaDRE: Array(1800).fill({
+        ...dreRow,
+        dataMovimento,
+        dreTipo: field,
+        dreGrupo: field,
+        dreConta: field,
+        categoria: field,
+        nomeClienteFornecedor: field,
+      }),
+    });
+  fetchMock.mockResolvedValueOnce(slice("01/09/2026")).mockResolvedValueOnce(slice("01/10/2026"));
+  await expect(listOmieDre(admin, { ...dreQuery, end: "2026-10-01" })).rejects.toMatchObject({
+    status: 413,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

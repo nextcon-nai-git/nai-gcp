@@ -16,7 +16,12 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/firebase", () => ({ useUser: () => ({ user: state.user, ...state.profile }) }));
 vi.mock("@/lib/pgr-request-headers", () => ({ pgrRequestHeaders: state.headers }));
-import { usePgrCollection, usePgrCompanies, updatePgrTask } from "./use-pgr-workspace";
+import {
+  useOperationalTaskList,
+  usePgrCollection,
+  usePgrCompanies,
+  updatePgrTask,
+} from "./use-pgr-workspace";
 
 type Result = { data: unknown[]; loading: boolean; error?: string };
 type Scope = { enabled?: boolean; company?: string; kind?: "tasks" | "risks" };
@@ -266,4 +271,26 @@ describe("PGR subscription boundaries", () => {
     expect(changed).toHaveBeenCalledTimes(1);
     window.removeEventListener("nai:pgr-task-updated", changed);
   });
+});
+
+it("scopes operational tasks to a company, ordering and optional board", async () => {
+  function Tasks({ company, recent }: { company: string | null; recent?: boolean }) {
+    const items = useOperationalTaskList<{ id: string }>(
+      company,
+      recent,
+      recent ? "commercial" : undefined
+    );
+    return <output>{items.data.map((item) => item.id).join(",")}</output>;
+  }
+  await act(async () => root.render(<Tasks company={null} />));
+  expect(requests).toHaveLength(0);
+  await act(async () => root.render(<Tasks company="one" recent />));
+  expect(requests[0].url).toBe("/api/operational/tasks?company=one&order=recent&board=commercial");
+  await reply(0, { tasks: [{ id: "task-one" }] });
+  expect(host.textContent).toBe("task-one");
+  await act(async () => root.render(<Tasks company="one" />));
+  expect(requests[1].url).toBe("/api/operational/tasks?company=one&order=due");
+  await act(async () => root.render(<Tasks company={null} />));
+  expect(host.textContent).toBe("");
+  expect(requests[1].init.signal?.aborted).toBe(true);
 });

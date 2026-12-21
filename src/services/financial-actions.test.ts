@@ -12,6 +12,7 @@ const storage = vi.hoisted(() => ({
   }[],
   beforeWrite: null as (() => void) | null,
   failRead: false,
+  discardWrite: false,
 }));
 vi.mock("@/lib/firebase-admin", () => ({}));
 vi.mock("firebase-admin/storage", () => ({
@@ -49,6 +50,7 @@ vi.mock("firebase-admin/storage", () => ({
           storage.writes.push({ name, options });
           if (expected === 0 ? Boolean(record) : !record || String(expected) !== record.generation)
             throw { code: 412 };
+          if (storage.discardWrite) return;
           storage.files.set(name, {
             bytes: Buffer.from(data),
             generation: String(++storage.sequence),
@@ -82,6 +84,7 @@ beforeEach(() => {
   storage.sequence = 0;
   storage.writes = [];
   storage.beforeWrite = null;
+  storage.discardWrite = false;
   storage.failRead = false;
 });
 
@@ -229,4 +232,39 @@ describe("private financial action persistence", () => {
     ).rejects.toMatchObject({ status: 400 });
     expect(storage.calls).toBe(0);
   });
+});
+
+it("limita o tamanho em bytes mesmo que cada evidência respeite o limite de caracteres", async () => {
+  const item = actionImportFixture.actions[0];
+  const actions = Array.from({ length: 50 }, (_, i) => ({
+    ...item,
+    key: "revisao-" + i,
+    evidence: Array.from({ length: 6 }, (_, page) => ({
+      label: "Página " + page,
+      detail: "á".repeat(4000),
+    })),
+  }));
+  await expect(importFinancialActions(admin, { ...actionImportFixture, actions })).rejects.toThrow(
+    "2 MB"
+  );
+  expect(storage.calls).toBe(0);
+});
+
+it("distingue falha de gravação de atualização sem confirmação", async () => {
+  const { batch } = await importFinancialActions(admin, actionImportFixture);
+  const change = {
+    batchId: batch.id,
+    actionId: batch.actions[0].id,
+    expectedVersion: 1,
+    status: "in_progress",
+  };
+  const outage = new Error("storage offline");
+  storage.beforeWrite = () => {
+    throw outage;
+  };
+  await expect(updateFinancialAction(admin, change)).rejects.toBe(outage);
+  storage.beforeWrite = null;
+  storage.discardWrite = true;
+  await expect(updateFinancialAction(admin, change)).rejects.toThrow("Update confirmation failed");
+  expect((await listFinancialActions(admin)).batches).toEqual([batch]);
 });

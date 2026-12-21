@@ -98,3 +98,15 @@ describe("logger", () => {
     expect(output).not.toContain("synthetic-sensitive-detail");
   });
 });
+
+it("redacts credentials in debug output", () => {
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    logger.debug("status", { password: "sensitive-value", attempt: 2 });
+    const record = spy.mock.calls[0][0] as string;
+    expect(JSON.parse(record)).toMatchObject({ severity: "DEBUG", message: "status", attempt: 2 });
+    expect(record).not.toContain("sensitive-value");
+  } finally {
+    spy.mockRestore();
+  }
+});

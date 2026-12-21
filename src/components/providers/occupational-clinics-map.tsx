@@ -247,14 +247,6 @@ export function OccupationalClinicsMap() {
     return `https://wa.me/${cleanDigits}?text=${encodeURIComponent(msg)}`;
   };
 
-  const getWhatsAppLink = (phoneDigits: string, clinicName: string) => {
-    const cleanDigits = phoneDigits.replace(/\D/g, "");
-    const msg = encodeURIComponent(
-      `Olá, equipe da ${clinicName}! Gostaria de informações sobre agendamento de exames de saúde ocupacional.`
-    );
-    return `https://wa.me/${cleanDigits}?text=${msg}`;
-  };
-
   const handleCopyProposal = (clinic: OccupationalClinic) => {
     const text = generateProposalText(clinic.name);
     navigator.clipboard.writeText(text);
