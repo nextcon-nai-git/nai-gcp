@@ -276,3 +276,22 @@ it("concurrent queue workers send each delivery only once", async () => {
   expect(state.post).toHaveBeenCalledTimes(1);
   expect(row().status).toBe("DELIVERED");
 });
+
+it("blocks replay of a delivery without an owner", async () => {
+  Object.assign(row(), { status: "FAILED", clientId: "" });
+  await expect(replayWebhookDelivery("d", principal)).rejects.toThrow("empresa válida");
+  expect(row().status).toBe("FAILED");
+  expect(state.post).not.toHaveBeenCalled();
+});
+it.each([{ active: false }, { clientId: "b" }, { secret: "" }, { url: "https://changed.test/" }])(
+  "rejects replay when the destination was changed or revoked: %j",
+  async (change) => {
+    Object.assign(row(), { status: "DEAD_LETTER", attempt: 5 });
+    Object.assign(webhook(), change);
+    await expect(replayWebhookDelivery("d", principal)).rejects.toThrow(
+      "url" in change ? "destino mudou" : "incompatível"
+    );
+    expect(row()).toMatchObject({ status: "DEAD_LETTER", attempt: 5 });
+    expect(state.post).not.toHaveBeenCalled();
+  }
+);

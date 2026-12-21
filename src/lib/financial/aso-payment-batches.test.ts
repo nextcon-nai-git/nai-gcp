@@ -322,3 +322,13 @@ describe("clinic ASO payment batches", () => {
     expect(FinanceBookSchema.parse(legacy).clinicPaymentBatches).toEqual([]);
   });
 });
+
+it("interrompe o cálculo sem inventar um vencimento se o calendário estiver indisponível", () => {
+  const weekday = vi.spyOn(Date.prototype, "getUTCDay").mockReturnValue(NaN);
+  try {
+    expect(() => nextClinicPaymentDate("2026-12-31")).toThrow("Não foi possível calcular");
+  } finally {
+    weekday.mockRestore();
+  }
+  expect(nextClinicPaymentDate("2026-12-31")).toBe("2027-01-01");
+});

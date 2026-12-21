@@ -13,9 +13,12 @@ export function expertProviderSource(id: string, data: Record<string, unknown>) 
   const email = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
   const name = typeof data.name === "string" ? data.name.trim().slice(0, 150) : "";
   const companyIds = expertCompanyIds(data.servedCompanies).sort();
+  if (data.active !== true && data.accessReviewStatus !== "confirmed")
+    throw badRequest(
+      "Cadastro profissional inativo ou pendente. Confirme a relação atual antes de liberar acesso."
+    );
   if (
     data.isDeleted === true ||
-    (data.active !== true && data.accessReviewStatus !== "confirmed") ||
     !name ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
     /(^seu@email\.com\.br$|@prestador\.nai\.com\.br$|@nextconsaude\.com\.br$)/i.test(email) ||
@@ -56,10 +59,6 @@ export async function listExpertAccounts(user: AuthContext) {
         const data = d.data();
         try {
           const source = expertProviderSource(d.id, data);
-          if (data.active !== true && data.accessReviewStatus !== "confirmed")
-            throw badRequest(
-              "Cadastro profissional inativo ou pendente. Confirme a relação atual antes de liberar acesso."
-            );
           const linked = source.companyIds.map((id) => units.get(id));
           if (linked.some((c) => !c)) throw badRequest("Vínculo de unidade indisponível.");
           return { ...source, companies: linked, ready: true, reason: "" };

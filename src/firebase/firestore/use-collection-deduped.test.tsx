@@ -1,3 +1,4 @@
+import { useCollection } from "./use-collection";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initializeApp, deleteApp, type FirebaseApp } from "firebase/app";
@@ -251,4 +252,35 @@ describe("useCollectionDeduped", () => {
     expect(read("first").getAttribute("data-error")).toBe("Setup failed");
     expect(read("second").getAttribute("data-error")).toBe("Setup failed");
   });
+});
+
+it("delivers the original permission failure to all subscribers if diagnostics throw", async () => {
+  mocks.emit.mockImplementationOnce(() => {
+    throw new Error("diagnostic failure");
+  });
+  await act(async () => root.render(pair()));
+  await publish(0, "Private contract");
+  await fail(0, "permission-denied");
+  for (const key of ["first", "second"]) {
+    expect(read(key).getAttribute("data-error")).toBe("Database unavailable");
+    expect(read(key).textContent).toBe("none");
+  }
+});
+it("shares the public collection hook with a direct subscriber", async () => {
+  function PublicList() {
+    const { data } = useCollection<{ name: string }>(target);
+    return <output>{data?.[0]?.name}</output>;
+  }
+  await act(async () =>
+    root.render(
+      <>
+        <PublicList />
+        <Subscriber label="direct" target={target} />
+      </>
+    )
+  );
+  expect(mocks.onSnapshot).toHaveBeenCalledTimes(1);
+  await publish(0, "Shared");
+  expect(element.querySelector("output")?.textContent).toBe("Shared");
+  expect(read("direct").textContent).toBe("Shared");
 });

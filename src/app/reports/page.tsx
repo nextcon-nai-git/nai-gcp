@@ -30,14 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useFirestore, useCollection, useMemoFirebase, useStorage, useUser } from "@/firebase";
-import {
-  collection,
-  query,
-  orderBy,
-  addDoc,
-  serverTimestamp,
-  collectionGroup,
-} from "firebase/firestore";
+import { collection, query, orderBy, addDoc, serverTimestamp } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, getBlob } from "firebase/storage";
 import { cn } from "@/lib/utils";
 import { classifyDocument } from "@/ai/flows/document-classifier-flow";
@@ -56,11 +49,12 @@ export default function ReportsCenter() {
     return <p>Selecione uma empresa autorizada.</p>;
   return (
     <ReportsSession
+      activeClientId={activeClientId}
       key={JSON.stringify([user.uid, role, tenantId, companyId, servedCompanies, activeClientId])}
     />
   );
 }
-function ReportsSession() {
+function ReportsSession({ activeClientId }: { activeClientId: string }) {
   const mounted = React.useRef(true);
   const busy = React.useRef(false);
   React.useEffect(() => {
@@ -72,7 +66,6 @@ function ReportsSession() {
   const { toast } = useToast();
   const db = useFirestore();
   const storage = useStorage();
-  const { activeClientId } = useSgi();
 
   const [isClassifying, setIsClassifying] = React.useState(false);
   const [classifiedResult, setClassifiedResult] = React.useState<any>(null);
@@ -84,9 +77,6 @@ function ReportsSession() {
 
   const reportsQuery = useMemoFirebase(() => {
     if (!db) return null;
-    if (activeClientId === "all") {
-      return query(collectionGroup(db, "reports"), orderBy("createdAt", "desc"));
-    }
     return query(
       collection(db, "companies", activeClientId, "reports"),
       orderBy("createdAt", "desc")
@@ -101,10 +91,7 @@ function ReportsSession() {
 
   const filteredReports = React.useMemo(() => {
     if (!reports) return [];
-    if (activeClientId && activeClientId !== "all" && activeClientId !== "unauthorized") {
-      return reports.filter((r) => !r.companyId || r.companyId === activeClientId);
-    }
-    return reports;
+    return reports.filter((r) => !r.companyId || r.companyId === activeClientId);
   }, [reports, activeClientId]);
 
   const downloadProtocol = async (path: string, name: string) => {

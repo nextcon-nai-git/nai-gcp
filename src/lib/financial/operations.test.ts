@@ -899,3 +899,68 @@ describe("limites de lançamento e conciliação", () => {
     expect(next.bank.map((row) => row.transferPeer)).toEqual([null, null]);
   });
 });
+
+it("descarta detalhes de auditoria ilegíveis sem atribuir editor fictício a título legado", () => {
+  const b = run(emptyFinanceBook(), { action: "title", data });
+  b.audit.push({
+    ...b.audit[0],
+    id: randomUUID(),
+    action: "editTitle",
+    details: "{",
+    actor: "operador",
+  });
+  expect(latestTitleEditors(b).size).toBe(0);
+});
+
+it("bloqueia a edição manual do vencimento calculado a partir da emissão fiscal", () => {
+  const b = run(emptyFinanceBook(), { action: "title", data });
+  const title = b.titles[0];
+  title.invoiceBasis = { issuedOn: "2026-09-30", paymentDays: 10, reference: "NF-TEST-1" };
+  const { description, amountCents, competence, category, center, contractId, evidence } = data;
+  expect(() =>
+    run(b, {
+      action: "editTitle",
+      id: title.id,
+      data: {
+        description,
+        amountCents,
+        competence,
+        category,
+        center,
+        contractId,
+        evidence,
+        dueDate: "2026-10-11",
+      },
+      reason: "Alteração manual",
+    })
+  ).toThrow("referência fiscal");
+  expect(title.dueDate).toBe("2026-10-10");
+});
+
+it("reconfere o saldo do próximo mês fechado antes de encerrar o mês anterior", () => {
+  let b = run(emptyFinanceBook(), { action: "account", name: "Banco de teste" });
+  const accountId = b.accounts[0].id;
+  for (const month of ["2026-09", "2026-10"])
+    b = run(b, {
+      action: "statement",
+      data: {
+        accountId,
+        month,
+        openingCents: 10000,
+        closingCents: 10000,
+        evidence: "Extrato conferido",
+      },
+    });
+  b = run(b, {
+    action: "period",
+    month: "2026-10",
+    close: true,
+    evidence: "Conferência concluída",
+  });
+  expect(closingIssues(b, "2026-09")).toEqual([]);
+  b.statements[0].openingCents = b.statements[0].closingCents = 9000;
+  expect(closingIssues(b, "2026-09")).toEqual([expect.stringContaining("mês seguinte já fechado")]);
+  expect(() =>
+    run(b, { action: "period", month: "2026-09", close: true, evidence: "Encerrar mês anterior" })
+  ).toThrow("mês seguinte já fechado");
+});

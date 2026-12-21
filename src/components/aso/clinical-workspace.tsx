@@ -409,14 +409,21 @@ function ClinicalWorkspaceSession() {
       !/^[a-f0-9]{64}$/.test(selectedAso?.clinicalReview?.identityFingerprint || ""));
 
   const loadAsoOriginal = async () => {
-    if (!user || !selectedApptForSign?.companyId || !selectedAsoCardId || loadingAsoOriginal)
+    if (
+      !user ||
+      !selectedApptForSign?.companyId ||
+      !selectedAsoCardId ||
+      loadingAsoOriginal ||
+      (originalRequest.current && !originalRequest.current.signal.aborted)
+    )
       return;
     const requestGeneration = currentScopeGeneration;
     const isCurrentRequest = () => scopeGeneration.isCurrent(requestGeneration);
     const controller = new AbortController();
-    originalRequest.current?.abort();
     originalRequest.current = controller;
     setLoadingAsoOriginal(true);
+    setConfirmedOriginal(false);
+    setConfirmedOriginalGeneration(-1);
     setAsoOriginalUrl("");
     try {
       const params = new URLSearchParams({

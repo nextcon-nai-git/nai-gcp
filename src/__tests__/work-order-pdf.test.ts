@@ -1,8 +1,21 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+const save = vi.hoisted(() => vi.fn());
+vi.mock("jspdf", async (original) => {
+  const { jsPDF } = await original<typeof import("jspdf")>();
+  return {
+    jsPDF: class extends jsPDF {
+      constructor() {
+        super();
+        this.save = save;
+      }
+    },
+  };
+});
 import { writeFileSync } from "node:fs";
 import {
   getDefaultWorkOrderData,
   generateWorkOrderPdf,
+  downloadWorkOrderPdf,
   getWhatsAppOsDispatchMessage,
   workOrderFilename,
 } from "@/services/documents/work-order-pdf-generator";
@@ -69,10 +82,22 @@ describe("Ordens de Serviço para todos os clientes", () => {
         finalidade: "Finalidade de teste",
       },
     ];
+    data.regrasSeguranca = [
+      { titulo: "Orientacao do setor", descricao: "Conferir o equipamento antes do uso." },
+      { titulo: "", descricao: "Informar danos ao supervisor." },
+    ];
     const doc = generateWorkOrderPdf(data);
+    expect(doc.output()).toContain("Orientacao do setor");
+    expect(doc.output()).toContain("Conferir o equipamento antes do uso.");
+    expect(doc.output()).toContain("Informar danos ao supervisor.");
     expect(doc.getNumberOfPages()).toBeGreaterThan(2);
     expect(doc.output()).toContain("FINAL DAS MEDIDAS");
     expect(doc.output()).toContain("EPI DE TESTE");
+    data.episObrigatorios[0].equipamento = " ";
+    expect(() => generateWorkOrderPdf(data)).toThrow("equipamento de cada EPI");
+    data.episObrigatorios = [];
+    data.riscosIdentificados[0].medidasPrevenconais = " ";
+    expect(() => generateWorkOrderPdf(data)).toThrow("medidas preventivas");
   });
   it("bloqueia geração sem identidade, empresa ou referência técnica", () => {
     expect(() => generateWorkOrderPdf(getDefaultWorkOrderData())).toThrow("CPF");
@@ -92,4 +117,14 @@ describe("Ordens de Serviço para todos os clientes", () => {
     expect(message).toContain("Anexe o arquivo");
     expect(workOrderFilename(data)).toContain("CLIENTE_BETA_LTDA");
   });
+});
+
+it("salva a minuta validada com o nome seguro e bloqueia o download de uma ordem incompleta", () => {
+  const data = sample("CLIENTE / TESTE");
+  downloadWorkOrderPdf(data);
+  expect(save).toHaveBeenCalledExactlyOnceWith(workOrderFilename(data));
+  expect(workOrderFilename(data)).not.toContain("/");
+  data.colaborador.cargo = "";
+  expect(() => downloadWorkOrderPdf(data)).toThrow("cargo");
+  expect(save).toHaveBeenCalledOnce();
 });

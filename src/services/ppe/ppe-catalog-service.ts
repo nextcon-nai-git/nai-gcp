@@ -4,7 +4,7 @@
  * e geração de termos de entrega com assinatura digital e hash imutável.
  */
 
-import { PpeCatalogItem, PpeDeliveryReceipt, CaStatus, PpeCategory } from "@/types/schema";
+import { PpeCatalogItem, PpeDeliveryReceipt, CaStatus } from "@/types/schema";
 import { createHash } from "crypto";
 
 export const INITIAL_PPE_CATALOG: PpeCatalogItem[] = [
@@ -216,13 +216,18 @@ export class PpeCatalogService {
     if (!delivery.caExpirationDate) {
       issues.push("Data de validade do C.A. não informada.");
     } else {
-      const status = this.checkCaStatus(delivery.caExpirationDate);
+      const status = this.checkCaStatus(
+        delivery.caExpirationDate,
+        delivery.caStatus === "CANCELADO"
+      );
       if (status === "VENCIDO") {
         issues.push(
           `INFRAÇÃO NR-06: O C.A. nº ${delivery.caNumber} está VENCIDO no Ministério do Trabalho. É proibido fornecer EPI sem C.A. válido.`
         );
       } else if (status === "CANCELADO") {
-        issues.push(`INFRAÇÃO GRAVE NR-06: O C.A. nº ${delivery.caNumber} foi CANCELADO pelo MTE.`);
+        issues.push(
+          `O C.A. nº ${delivery.caNumber} está marcado como CANCELADO no catálogo. Confira o cadastro antes de registrar a entrega.`
+        );
       }
     }
 
@@ -264,7 +269,7 @@ export class PpeCatalogService {
     let expiredOrCanceled = 0;
 
     for (const item of items) {
-      const status = this.checkCaStatus(item.caExpirationDate);
+      const status = this.checkCaStatus(item.caExpirationDate, item.caStatus === "CANCELADO");
       if (status === "VALIDO") valid++;
       else if (status === "VENCENDO_30D") expiringSoon++;
       else expiredOrCanceled++;

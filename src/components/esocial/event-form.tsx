@@ -19,11 +19,13 @@ import type { PayrollEmployee, PayrollDirectory } from "./payroll-link-settings"
 type Payload = Record<string, unknown>;
 const inputClass = "min-h-10 w-full rounded-md border bg-white px-3 py-2 text-sm";
 
+function assertFieldPart(part: string) {
+  if (!part || part === "__proto__" || part === "constructor" || part === "prototype")
+    throw new Error("Caminho de campo inválido.");
+}
 function fieldPathParts(path: string): string[] {
   const parts = path.split(".");
-  for (const part of parts)
-    if (!part || part === "__proto__" || part === "constructor" || part === "prototype")
-      throw new Error("Caminho de campo inválido.");
+  for (const part of parts) assertFieldPart(part);
   return parts;
 }
 
@@ -44,8 +46,7 @@ export function updateAt(payload: Payload, path: string, value: unknown): Payloa
   for (let index = 0; index < parts.length - 1; index++) {
     const part = parts[index];
     // Reject prototype navigation at the property access as well as before cloning.
-    if (part === "__proto__" || part === "constructor" || part === "prototype")
-      throw new Error("Caminho de campo inválido.");
+    assertFieldPart(part);
     if (Object.hasOwn(cursor, part)) {
       const child = cursor[part];
       if (child && typeof child === "object") {
@@ -65,8 +66,7 @@ export function updateAt(payload: Payload, path: string, value: unknown): Payloa
     cursor = child as Payload;
   }
   const leaf = parts[parts.length - 1];
-  if (leaf === "__proto__" || leaf === "constructor" || leaf === "prototype")
-    throw new Error("Caminho de campo inválido.");
+  assertFieldPart(leaf);
   if (value === undefined) delete cursor[leaf];
   else
     Object.defineProperty(

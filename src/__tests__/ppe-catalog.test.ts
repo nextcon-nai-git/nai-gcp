@@ -97,3 +97,29 @@ describe("PpeCatalogService - Conformidade NR-06 & Gestão de C.A.", () => {
     expect(stats.expiringSoon).toBeGreaterThanOrEqual(1); // ppe_respirador_pff2 vence em out/2026
   });
 });
+
+it("mantém o cancelamento do C.A. na entrega e nos alertas mesmo com validade futura", () => {
+  const item = {
+    ...INITIAL_PPE_CATALOG[0],
+    caExpirationDate: "2099-01-01",
+    caStatus: "CANCELADO" as const,
+  };
+  const result = PpeCatalogService.validateDeliveryCompliance({
+    employeeName: "Pessoa de teste",
+    cpfMatricula: "A-1",
+    caNumber: item.caNumber,
+    caExpirationDate: item.caExpirationDate,
+    caStatus: item.caStatus,
+    termAccepted: true,
+  });
+  expect(result.valid).toBe(false);
+  expect(result.issues).toEqual([
+    `O C.A. nº ${item.caNumber} está marcado como CANCELADO no catálogo. Confira o cadastro antes de registrar a entrega.`,
+  ]);
+  expect(PpeCatalogService.calculatePpeAlerts([item])).toEqual({
+    total: 1,
+    valid: 0,
+    expiringSoon: 0,
+    expiredOrCanceled: 1,
+  });
+});

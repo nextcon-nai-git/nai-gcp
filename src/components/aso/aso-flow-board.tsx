@@ -123,6 +123,23 @@ const emptyCapabilities: Capabilities = {
   emailMonitoring: false,
   socPdfReception: false,
 };
+function mailBlockReason(
+  card: AsoFlowCard,
+  capabilities: Capabilities,
+  kind: "kit" | "aso",
+  confirmed: boolean
+) {
+  if (!capabilities.emailSend) return "A conexão de e-mail ainda não está configurada no NAI.";
+  if (kind === "aso" && !capabilities.clientEmailSend) return "Envio ao cliente desativado.";
+  if (!confirmed) return "Revise o documento e autorize o envio antes de continuar.";
+  if (
+    kind === "aso"
+      ? card.status !== "reviewed" || !card.clientEmail
+      : !card.kit || !card.clinic?.email
+  )
+    return "Confira o documento e o destinatário antes de enviar.";
+  return "";
+}
 const examLabels: Record<string, string> = {
   admissional: "Admissional",
   periodico: "Periódico",
@@ -502,10 +519,11 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
       if (active.current) downloadBlob(blob, card[kind]?.fileName || `${kind}.pdf`);
     });
   }
-  async function sendMail(kind: "kit" | "aso", recipient: string) {
+  async function sendMail(kind: "kit" | "aso", confirmed: boolean) {
     if (!selected) return;
-    if (kind === "aso" && !capabilities.clientEmailSend) {
-      setError("Envio ao cliente desativado.");
+    const blocked = mailBlockReason(selected, capabilities, kind, confirmed);
+    if (blocked) {
+      setError(blocked);
       return;
     }
     await perform(async () => {
@@ -520,8 +538,8 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
               id: selected.id,
               version: selected.version,
               kind,
-              recipient,
-              confirmed: true,
+              recipient: kind === "kit" ? selected.clinic?.email : selected.clientEmail,
+              confirmed,
             }),
           })
         ).json();
@@ -1216,7 +1234,7 @@ function CardOperation({
   busy: boolean;
   capabilities: Capabilities;
   onSave: (payload: Record<string, unknown>, file?: File) => Promise<void>;
-  onSend: (kind: "kit" | "aso", recipient: string) => Promise<void>;
+  onSend: (kind: "kit" | "aso", confirmed: boolean) => Promise<void>;
 }) {
   const [checked, setChecked] = useState(false);
   const [documentChecked, setDocumentChecked] = useState(false);
@@ -1225,11 +1243,12 @@ function CardOperation({
   const available = clinics.filter((clinic) => clinic.companyIds.includes(card.companyId));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setClientError("");
     const data = new FormData(event.currentTarget),
       get = (key: string) => String(data.get(key) || "").trim();
     if (operation === "email") {
-      await onSend(kind, kind === "kit" ? card.clinic?.email || "" : card.clientEmail);
+      await onSend(kind, checked);
       return;
     }
     const payload: Record<string, unknown> = { action: operation };
@@ -1306,12 +1325,7 @@ function CardOperation({
   if (operation === "record_kit_delivery") disabled ||= !card.kit || !card.appointment;
   if (operation === "schedule") disabled ||= !available.length;
   if (operation === "email") {
-    disabled ||=
-      !capabilities.emailSend ||
-      !checked ||
-      (kind === "aso"
-        ? !capabilities.clientEmailSend || card.status !== "reviewed" || !card.clientEmail
-        : !card.kit || !card.clinic?.email);
+    disabled ||= !!mailBlockReason(card, capabilities, kind, checked);
     label = kind === "aso" ? "Enviar ASO e encerrar" : "Enviar kit à clínica";
   }
   if (operation === "record_delivery") label = "Registrar entrega e encerrar";

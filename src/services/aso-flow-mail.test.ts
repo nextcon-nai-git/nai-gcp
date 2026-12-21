@@ -265,6 +265,15 @@ describe("ASO email evidence and delivery", () => {
     recipient: "clinic@example.test",
     confirmed: true as const,
   });
+  it("preserva a reserva após falha no envio e na consulta do comprovante", async () => {
+    m.send.mockRejectedValueOnce(Error("timeout"));
+    m.transaction.mockRejectedValueOnce(Error("banco indisponível"));
+    await expect(sendAsoFlowMail(user, sendInput())).rejects.toThrow("precisa de conferência");
+    expect(db.get(`${root}/cases/${id}`)?.mailLock.documentHash).toBe(documentHash);
+    await expect(sendAsoFlowMail(user, sendInput())).rejects.toMatchObject({ status: 409 });
+    expect(m.send).toHaveBeenCalledTimes(1);
+    expect(m.recordSent).not.toHaveBeenCalled();
+  });
   it("sends the native kit once and binds confirmation to hash, recipient and provider id", async () => {
     const result = await sendAsoFlowMail(user, sendInput());
     expect(result.status).toBe("kit_sent");
@@ -705,5 +714,66 @@ describe("Envios e anexos com mudança de cadastro", () => {
     await expect(syncAsoFlowMail(user, id)).rejects.toThrow("Outra consulta");
     await expect(syncAsoFlowMail(user, id)).rejects.toThrow("sendo consultada");
     expect(db.get(path)?.lease).toBe("other");
+  });
+});
+
+describe("Falhas na consulta de anexos do ASO", () => {
+  const reply = {
+    data: {
+      internalDate: "1792497600000",
+      payload: {
+        headers: [
+          { name: "Subject", value: `Re: [NAI-ASO:${id}]` },
+          { name: "From", value: "clinic@example.test" },
+        ],
+        parts: [
+          {
+            partId: "1",
+            filename: "aso.pdf",
+            mimeType: "application/pdf",
+            body: { size: bytes.length, data: bytes.toString("base64url") },
+          },
+        ],
+      },
+    },
+  };
+  beforeEach(() => {
+    const messages = client.users.messages;
+    messages.list.mockResolvedValue({ data: { messages: [{ id: "resposta" }] } });
+    messages.get.mockResolvedValue(reply);
+  });
+
+  it("não trata uma falha temporária ao consultar o card como falta de acesso", async () => {
+    m.getCard.mockRejectedValueOnce(new AuthError("Consulta indisponível", 503));
+    await expect(syncAsoFlowMail(user)).rejects.toThrow("Consulta indisponível");
+    expect(files.size).toBe(0);
+    expect(m.upload).not.toHaveBeenCalled();
+  });
+
+  it("interrompe a consulta sem avançar o cursor se o provedor retornar partes inválidas", async () => {
+    client.users.messages.get.mockResolvedValueOnce({
+      data: { ...reply.data, payload: { ...reply.data.payload, parts: { unexpected: true } } },
+    });
+    await expect(syncAsoFlowMail(user)).rejects.toMatchObject({ status: 503 });
+    const sync = [...db.entries()].find(([p]) => p.includes("/mailSync/"))![1];
+    expect(sync.lastErrorAt).toBeTruthy();
+    expect(sync.pageToken).toBeUndefined();
+    expect(files.size).toBe(0);
+  });
+
+  it("preserva a falha de armazenamento mesmo se não conseguir liberar a reserva", async () => {
+    m.file.mockReturnValueOnce({
+      save: async () => {
+        m.transaction.mockRejectedValueOnce(Error("banco indisponível"));
+        throw Object.assign(Error("sem espaço"), { code: 503 });
+      },
+    });
+    await expect(syncAsoFlowMail(user)).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining("Falha na consulta"),
+    });
+    expect([...db.keys()].some((p) => p.includes("/inbox/"))).toBe(false);
+    expect(m.recordSent).not.toHaveBeenCalled();
+    await expect(syncAsoFlowMail(user)).rejects.toMatchObject({ status: 409 });
   });
 });

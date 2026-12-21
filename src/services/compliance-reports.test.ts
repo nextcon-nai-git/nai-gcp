@@ -25,7 +25,11 @@ vi.mock("@/lib/firebase-admin", () => ({
   },
 }));
 
-import { ComplianceReportSchema, createComplianceReport } from "./compliance-reports";
+import {
+  ComplianceReportSchema,
+  createComplianceReport,
+  complianceBadRequest,
+} from "./compliance-reports";
 
 const base = {
   isAnonimo: true,
@@ -82,6 +86,27 @@ describe("compliance reports", () => {
         email: "invalido",
       })
     ).toThrow();
+  });
+
+  it("returns a safe validation error for an identified report missing a name", () => {
+    const result = ComplianceReportSchema.safeParse({
+      ...base,
+      isAnonimo: false,
+      nome: " ",
+      email: "test@example.test",
+    });
+    if (result.success) throw new Error("Missing name accepted");
+    expect(complianceBadRequest(result.error)).toMatchObject({
+      status: 400,
+      message: "Informe seu nome ou selecione relato anônimo.",
+    });
+    expect(memory.creates).toHaveLength(0);
+  });
+  it("fails closed after three conflicting protocol reservations", async () => {
+    memory.failures.push({ code: 6 }, { code: "already-exists" }, { code: 6 });
+    await expect(createComplianceReport(base)).rejects.toMatchObject({ status: 503 });
+    expect(memory.creates).toHaveLength(0);
+    expect(memory.failures).toHaveLength(0);
   });
 
   it("rejects invalid category, short description and future dates", () => {

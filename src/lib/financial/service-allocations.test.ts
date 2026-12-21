@@ -585,3 +585,15 @@ describe("reconferência de distribuições gravadas", () => {
     expect(() => validateServiceAllocations(b)).toThrow(/Vínculo de custo/);
   });
 });
+
+it("bloqueia a origem sem caixa positivo mesmo quando as deduções coincidem com o principal", () => {
+  const b = receipt(bill());
+  const source = b.settlements[0];
+  source.interestCents = source.fineCents = source.withholdingCents = 0;
+  source.discountCents = source.principalCents;
+  expect(() => validateServiceAllocations(b)).toThrow(
+    "baixa de origem possui componentes incompatíveis"
+  );
+  source.reversed = true;
+  expect(() => validateServiceAllocations(b)).not.toThrow();
+});

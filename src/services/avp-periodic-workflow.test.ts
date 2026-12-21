@@ -2,6 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   control: vi.fn(),
+  orderBy: vi.fn(),
+  limit: vi.fn(),
+  doc: vi.fn(),
+  subcollection: vi.fn(),
   query: vi.fn(),
   txGet: vi.fn(),
   set: vi.fn(),
@@ -11,7 +15,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./avp-periodic-sync", () => ({ readAvpPeriodicSnapshot: mocks.control }));
 vi.mock("@/lib/firebase-admin", () => {
   const ref: Record<string, unknown> = {};
-  Object.assign(ref, { collection: () => ref, doc: () => ref, limit: () => ref, get: mocks.query });
+  Object.assign(ref, {
+    collection: mocks.subcollection.mockReturnValue(ref),
+    doc: mocks.doc.mockReturnValue(ref),
+    orderBy: mocks.orderBy.mockReturnValue(ref),
+    limit: mocks.limit.mockReturnValue(ref),
+    get: mocks.query,
+  });
   return {
     adminDb: {
       collection: (name: string) => {
@@ -22,7 +32,7 @@ vi.mock("@/lib/firebase-admin", () => {
     },
   };
 });
-import { readPeriodicWork, patchPeriodicWork } from "./avp-periodic-workflow";
+import { readPeriodicHistory, readPeriodicWork, patchPeriodicWork } from "./avp-periodic-workflow";
 const person = {
   id: `periodico-2026-${"a".repeat(64)}`,
   name: "Pessoa de teste",
@@ -49,6 +59,22 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (fn) => fn({ get: mocks.txGet, set: mocks.set }));
 });
 describe("persistência de cards periódicos", () => {
+  it("solicita as 30 entradas mais recentes do histórico sem alterar o card", async () => {
+    const events = [
+      { revision: 2, stage: "agendar" },
+      { revision: 1, stage: "validar" },
+    ];
+    mocks.query.mockResolvedValue({
+      size: events.length,
+      docs: events.map((event) => ({ data: () => event })),
+    });
+    expect(await readPeriodicHistory(person.workId)).toEqual(events);
+    expect(mocks.doc).toHaveBeenLastCalledWith(person.workId);
+    expect(mocks.subcollection).toHaveBeenLastCalledWith("history");
+    expect(mocks.orderBy).toHaveBeenCalledWith("updatedAt", "desc");
+    expect(mocks.limit).toHaveBeenCalledWith(30);
+    expect(mocks.set).not.toHaveBeenCalled();
+  });
   it("não transforma agendado na fonte em realização ou conclusão e não grava na leitura", async () => {
     const result = await readPeriodicWork();
     expect(result.cards[0].stage).toBe("validar");
@@ -106,7 +132,7 @@ describe("persistência de cards periódicos", () => {
     mocks.control.mockResolvedValueOnce({ people: [person], sync: { status: "ERROR" } });
     await expect(readPeriodicWork()).rejects.toThrow("sincronização");
   });
-  it("grava ação e evidência juntas com operador e revisão", async () => {
+  it("grava ação e evidência com operador e revisão apenas depois de resolver duplicidades", async () => {
     const { cards } = await readPeriodicWork();
     const patch = {
       id: person.id,
@@ -123,6 +149,12 @@ describe("persistência de cards periódicos", () => {
       receiptNumber: "",
       nonApplicabilityReason: "",
     };
+    mocks.control.mockResolvedValueOnce({ people: [{ ...person, duplicateRows: 1 }] });
+    await expect(patchPeriodicWork(patch, "actor")).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("duplicidades"),
+    });
+    expect(mocks.set).not.toHaveBeenCalled();
     await patchPeriodicWork(patch, "actor");
     expect(mocks.set).toHaveBeenCalledTimes(2);
     expect(mocks.set.mock.calls[0][1]).toMatchObject({

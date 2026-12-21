@@ -154,3 +154,18 @@ describe("NAI importa: tabelas de identificação e dados com evidência", () =>
     expect(mergeNaiIdentity(base, model, pages, false).detail.cidadeUf).toBe("");
   });
 });
+
+it("só completa o grau de risco quando a evidência da mesma empresa o confirma", () => {
+  const texto =
+    "Razão Social: EMPREGADORA SINTÉTICA\nCNPJ: 43.776.491/0001-70\nGrau de risco: Grau 02";
+  const pages = [{ numero: 1, texto }];
+  const base = parsePgrDocumentPages(pages);
+  base.identidade.evidencias = [{ pagina: 1, trecho: texto }];
+  base.pgrCardDetalhado.grauDeRisco = null;
+  const model = structuredClone(base);
+  model.pgrCardDetalhado.grauDeRisco = 2;
+  expect(mergeNaiIdentity(base, model, pages, false).detail.grauDeRisco).toBe(2);
+  model.pgrCardDetalhado.grauDeRisco = 3;
+  expect(mergeNaiIdentity(base, model, pages, false).detail.grauDeRisco).toBeNull();
+  expect(base.pgrCardDetalhado.grauDeRisco).toBeNull();
+});

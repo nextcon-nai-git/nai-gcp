@@ -154,3 +154,19 @@ describe("authorized clinical history", () => {
     }
   );
 });
+
+it("sinaliza o ASO sem data confirmada e ordena primeiro o registro datado", async () => {
+  mock.get.mockResolvedValueOnce({
+    docs: [
+      { id: "antigo", data: () => ({ resultado: "Indefinido" }) },
+      { id: "datado", data: () => ({ data_emissao: "2026-09-01", resultado: "Pendente" }) },
+    ],
+  });
+  const history = await getAuthorizedMedicalHistory(user, "tenant-a", "patient");
+  expect(history).toMatchObject({
+    statusConsulta: "CONSULTADO",
+    data: "2026-09-01",
+    resultado: "Pendente",
+    aviso: expect.stringContaining("ASO sem data confirmada"),
+  });
+});

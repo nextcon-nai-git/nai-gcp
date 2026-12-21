@@ -856,6 +856,9 @@ export async function uploadAsoFlowDocument(
     hash = sha(bytes);
   requireUploadVersion(before, data.version, kind, hash);
   if (before[kind]?.hash !== hash) mutable(before);
+  // Reject future exams before persisting the private PDF without a card link.
+  if (data.action === "receive_aso" && data.examDate > saoPauloDay())
+    throw badRequest("A data do ASO recebido não pode ser futura.");
   if (
     kind === "kit" &&
     before.kit?.hash !== hash &&
@@ -967,8 +970,6 @@ export async function uploadAsoFlowDocument(
         nativeSocDeclared: true,
       };
     } else {
-      if (data.examDate > saoPauloDay(new Date(at)))
-        throw badRequest("A data do ASO recebido não pode ser futura.");
       card.aso = {
         ...base,
         fileName: `${safeFileName(`ASO - ${card.employeeName} - ${data.examDate} - ${card.city}`)}.pdf`,

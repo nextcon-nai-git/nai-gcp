@@ -616,7 +616,7 @@ describe("Omie controlled exports", () => {
       expect(remote.call).not.toHaveBeenCalled();
     }
   );
-  it("uses the enrolled customer document across renamed legacy names", async () => {
+  it.each(["migration", "order"])("checks the customer document via %s", async (origin) => {
     const original = seedTitle();
     const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
     const contractId = randomUUID(),
@@ -661,6 +661,32 @@ describe("Omie controlled exports", () => {
         at: "2026-10-12",
       },
     });
+    if (origin === "order") {
+      const orderId = randomUUID();
+      delete book.contractFlows[0].migration;
+      book.contractFlows[0].orderId = orderId;
+      book.erp.orders.push({
+        id: orderId,
+        kind: "sale",
+        number: "100",
+        partyId,
+        partyName: "Nome legado",
+        categoryId: "cat",
+        categoryName: "Serviços",
+        centerId: "sst",
+        centerName: "SST",
+        competence: "2026-10",
+        dueDate: "2099-10-20",
+        items: [{ description: "Serviço técnico", quantity: 1, unitCents: 10001 }],
+        discountCents: 0,
+        totalCents: 10001,
+        status: "converted",
+        createdBy: "creator",
+        approvedBy: "approver",
+        titleId: original.sourceId,
+        evidence: "Pedido vinculado",
+      });
+    }
     put(fp, book);
     const selection = { ...original, kind: "receivable" };
     const lookup = remote.call.getMockImplementation()!;
@@ -676,6 +702,11 @@ describe("Omie controlled exports", () => {
     expect((await previewConnectorExport(admin, selection)).payload.codigo_cliente_fornecedor).toBe(
       123
     );
+    book.erp.parties[0].active = false;
+    put(fp, book);
+    await expect(previewConnectorExport(admin, selection)).rejects.toThrow("sem cadastro ativo");
+    expect(storage.writes).toHaveLength(0);
+    book.erp.parties[0].active = true;
     book.erp.parties[0].document = "99999999000199";
     put(fp, book);
     await expect(previewConnectorExport(admin, selection)).rejects.toThrow(
@@ -1045,4 +1076,28 @@ describe("prévia de títulos antes do envio ao Omie", () => {
       previewConnectorExport(admin, { ...s, registrationDate: s.issueDate })
     ).rejects.toThrow(/registro separada/);
   });
+});
+
+it("recusa razão social de 61 caracteres sem truncar o cadastro nem reservar envio", async () => {
+  const application = supplier();
+  application.profile.name = "A".repeat(61);
+  put(sp, SupplierBook.parse({ version: 1, applications: [application], audit: [] }));
+  await expect(previewConnectorExport(admin, supplierSelection(application.id))).rejects.toThrow(
+    "até 60 caracteres"
+  );
+  expect(storage.writes).toHaveLength(0);
+  expect(remote.call).not.toHaveBeenCalled();
+});
+
+it("interrompe antes do envio se o acervo de homologação desaparecer após a reserva", async () => {
+  const selection = supplierSelection(seedSupplier().id);
+  const { hash } = await previewConnectorExport(admin, selection);
+  storage.afterWrite = () => {
+    storage.files.delete(sp);
+  };
+  await expect(executeConnectorExport(admin, { selection, hash })).rejects.toThrow(
+    "homologação mudou"
+  );
+  expect(storage.writes).toHaveLength(1);
+  expect(remote.call).not.toHaveBeenCalled();
 });

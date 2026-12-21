@@ -98,3 +98,25 @@ describe("private balance storage", () => {
     expect(await listBalances(admin)).toHaveLength(1);
   });
 });
+
+it("prioriza o período mais recente e desempata pela data de importação", async () => {
+  for (const [id, year, importedAt] of [
+    ["anterior", "2024", "2026-01-03"],
+    ["primeiro", "2025", "2026-01-01"],
+    ["ultimo", "2025", "2026-01-02"],
+  ]) {
+    const record = {
+      ...data,
+      id,
+      periodStart: year + "-01-01",
+      periodEnd: year + "-12-31",
+      importedAt: importedAt + "T12:00:00Z",
+    };
+    storage.files.set(id + "/balance.json", Buffer.from(JSON.stringify(record)));
+  }
+  expect((await listBalances(admin)).map((item) => item.id)).toEqual([
+    "ultimo",
+    "primeiro",
+    "anterior",
+  ]);
+});

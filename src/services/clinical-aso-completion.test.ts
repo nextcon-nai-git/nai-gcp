@@ -7,6 +7,8 @@ import type { AuthContext } from "@/lib/auth/auth-context";
 const state = vi.hoisted(() => ({
   records: new Map<string, Record<string, unknown>>(),
   transactionQueue: Promise.resolve(),
+  beforeTransaction: vi.fn(),
+  afterCommit: vi.fn(),
   failBeforeCommit: false,
   failReadback: false,
   storagePath: "",
@@ -87,6 +89,7 @@ vi.mock("@/lib/firebase-admin", () => {
         let release!: () => void;
         state.transactionQueue = new Promise<void>((resolve) => (release = resolve));
         await previous;
+        state.beforeTransaction();
         const writes: Array<{
           type: "update" | "create";
           ref: { path: string };
@@ -111,6 +114,7 @@ vi.mock("@/lib/firebase-admin", () => {
             if (write.type === "update" && !current) throw new Error("missing document");
             state.records.set(write.ref.path, { ...current, ...write.data });
           }
+          state.afterCommit();
           return result;
         } finally {
           release();
@@ -163,6 +167,8 @@ function asoAnalysis() {
 
 function seed() {
   state.records.clear();
+  state.beforeTransaction.mockReset();
+  state.afterCommit.mockReset();
   state.failBeforeCommit = false;
   state.failReadback = false;
   state.storagePath = "";
@@ -784,5 +790,51 @@ describe("Revalidação do original na consulta", () => {
       status: 409,
     });
     expect(state.records.has(auditPath)).toBe(false);
+  });
+});
+
+describe("Revalidação do vínculo clínico entre leitura, transação e confirmação", () => {
+  const changeGeneration = () => {
+    state.records.get(clinicalPath)!.storageGeneration = "18";
+  };
+  it("interrompe a revisão se a geração da ficha mudar depois da leitura do original", async () => {
+    state.beforeTransaction.mockImplementationOnce(changeGeneration);
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining("durante a revisão"),
+    });
+    expect(state.records.get(clinicalPath)?.clinicalReview).toBeUndefined();
+    expect(state.records.get(appointmentPath)?.status).toBe("Em Atendimento");
+  });
+  it("interrompe a conclusão se a geração da ficha mudar depois da leitura do original", async () => {
+    await reviewClinicalAso(user, reviewInput);
+    state.beforeTransaction.mockImplementationOnce(changeGeneration);
+    await expect(completeClinicalAppointmentWithAso(user, completeInput)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining("durante a conclusão"),
+    });
+    expect(state.records.has(auditPath)).toBe(false);
+    expect(state.records.get(appointmentPath)?.status).toBe("Em Atendimento");
+  });
+  it("não confirma a revisão sem a identificação do revisor na releitura", async () => {
+    state.afterCommit.mockImplementationOnce(() => {
+      const review = state.records.get(clinicalPath)!.clinicalReview as Record<string, unknown>;
+      delete review.reviewerUid;
+    });
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining("revisão clínica não pôde ser confirmada"),
+    });
+    expect(state.records.get(appointmentPath)?.status).toBe("Em Atendimento");
+  });
+  it("não informa sucesso se a auditoria relida não corresponde ao ASO", async () => {
+    await reviewClinicalAso(user, reviewInput);
+    state.afterCommit.mockImplementationOnce(() => {
+      state.records.get(auditPath)!.sourceHash = "a".repeat(64);
+    });
+    await expect(completeClinicalAppointmentWithAso(user, completeInput)).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining("conclusão não pôde ser confirmada"),
+    });
   });
 });

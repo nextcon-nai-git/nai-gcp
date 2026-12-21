@@ -232,3 +232,22 @@ describe("financial action workspace", () => {
     expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual(actionImportFixture);
   });
 });
+it("recusa atualização após o encerramento da sessão, sem pedir outro token", async () => {
+  const controllers: AbortController[] = [];
+  vi.stubGlobal(
+    "AbortController",
+    class extends AbortController {
+      constructor() {
+        super();
+        controllers.push(this);
+      }
+    }
+  );
+  mocks.fetch.mockResolvedValueOnce(list([]));
+  await act(async () => root.render(<FinancialActionsWorkspace />));
+  controllers.forEach((controller) => controller.abort());
+  await act(async () => button("Atualizar").click());
+  expect(container.textContent).toContain("Entre no NAI para acessar as ações financeiras.");
+  expect(mocks.user!.getIdToken).toHaveBeenCalledOnce();
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});

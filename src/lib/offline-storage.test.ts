@@ -120,3 +120,16 @@ describe("scoped offline drafts", () => {
     }
   );
 });
+
+it("returns pending work in timestamp order even if the device clock changes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-01-01T12:10:00Z"));
+    const later = await offlineStorage.addItem("FIELD_INSPECTION", { note: "later" }, a);
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+    const earlier = await offlineStorage.addItem("FIELD_INSPECTION", { note: "earlier" }, a);
+    expect((await offlineStorage.getQueue(a)).map((row) => row.id)).toEqual([earlier.id, later.id]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -59,3 +59,10 @@ describe("NAI importa: permissões clínicas", () => {
     expect(() => requirePgrCompany(user("DOCTOR"), "company-a")).not.toThrow();
   });
 });
+
+it.each(["", "tenant/sub", "inv\u0000alid", "x".repeat(129)])(
+  "valida o identificador antes de conceder acesso global (%j)",
+  (id) => {
+    expect(() => requirePgrCompany(user("SUPER_ADMIN"), id)).toThrow("Cliente inválido.");
+  }
+);

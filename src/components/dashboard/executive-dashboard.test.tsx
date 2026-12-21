@@ -290,3 +290,36 @@ describe("executive metrics evidence", () => {
     }
   );
 });
+it("permite tentar novamente e selecionar a empresa da carteira, priorizando vencimento e criticidade", async () => {
+  m.error = "Consulta incompleta";
+  const base = {
+    companyId: "a",
+    companyName: "Empresa a",
+    owner: "Equipe",
+    status: "open",
+    sourceType: "task",
+    overdue: false,
+    priority: "normal",
+    dueDate: "2026-11-01",
+  };
+  m.data!.clients[0].tasks!.priorities = [
+    { ...base, id: "one", title: "Rotina sem data", dueDate: null },
+    { ...base, id: "two", title: "Rotina datada" },
+    { ...base, id: "three", title: "Documento crítico", priority: "critical" },
+    { ...base, id: "four", title: "Entrega vencida", overdue: true },
+  ];
+  await v.render(<ExecutiveDashboardView />);
+  const priorities = Array.from(v.container.querySelectorAll("a p"))
+    .map((p) => p.textContent)
+    .filter((value) => m.data!.clients[0].tasks!.priorities.some((task) => task.title === value));
+  expect(priorities).toEqual([
+    "Entrega vencida",
+    "Documento crítico",
+    "Rotina datada",
+    "Rotina sem data",
+  ]);
+  await v.click("Tentar novamente");
+  expect(m.refresh).toHaveBeenCalledOnce();
+  await v.click("Empresa b");
+  expect(m.select).toHaveBeenCalledWith("b");
+});

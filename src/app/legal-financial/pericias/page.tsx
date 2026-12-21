@@ -69,22 +69,13 @@ export default function BritaniaPericiasPage() {
       setPericiasList(
         snapshot.docs.map((item) => ({ ...item.data(), id: item.id }) as JudicialPericia)
       );
-      const res = { success: true, count: snapshot.size, error: "" };
-      if (res.success) {
-        toast({
-          title: "Pauta Atualizada no Firestore!",
-          description: `${res.count} perícias judiciais da Britânia (Martinelli Advogados) sincronizadas.`,
-        });
-      } else {
-        toast({
-          title: "Erro ao sincronizar",
-          description: res.error,
-          variant: "destructive",
-        });
-      }
+      toast({
+        title: "Pauta consultada",
+        description: `${snapshot.size} registros de perícias judiciais carregados.`,
+      });
     } catch (e: any) {
       toast({
-        title: "Erro na sincronização",
+        title: "Erro ao consultar a pauta",
         description: e.message,
         variant: "destructive",
       });

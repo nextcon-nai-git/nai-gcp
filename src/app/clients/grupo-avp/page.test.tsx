@@ -30,7 +30,11 @@ vi.mock("@/components/clients/avp-workflow-panel", () => ({
   AvpWorkflowPanel: () => <div data-workflow="true" />,
 }));
 vi.mock("@/components/clients/avp-periodic-control", () => ({
-  AvpPeriodicControlPanel: () => <div data-periodic="true" />,
+  AvpPeriodicControlPanel: ({ onOpenCosts }: { onOpenCosts: () => void }) => (
+    <button onClick={onOpenCosts} data-periodic="true">
+      Abrir custos
+    </button>
+  ),
 }));
 vi.mock("@/components/ui/tabs", () => {
   const View = ({ children }: { children: ReactNode }) => <div>{children}</div>;
@@ -101,6 +105,22 @@ describe("hub AVP: navegação e evidências", () => {
       );
     }
   );
+  it("restaura o ícone de cópia depois da confirmação temporária", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<GrupoAvpClientHubPage />));
+      const button = copyButton("E-mail");
+      await act(async () => button.click());
+      expect(button.querySelector(".lucide-check")).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(button.querySelector(".lucide-copy")).not.toBeNull();
+      expect(clipboard.write).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("ignora confirmação de cópia concluída após sair da tela", async () => {
     const pending = deferred<void>();
     clipboard.write.mockReturnValueOnce(pending.promise);
@@ -205,6 +225,11 @@ describe("hub AVP: navegação e evidências", () => {
         select.dispatchEvent(new Event("change", { bubbles: true }));
       });
       expect(host.querySelector(selector)).not.toBeNull();
+      if (value === "periodicos") {
+        await act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+        expect(select.value).toBe("fila");
+        expect(host.querySelector(selector)).toBeNull();
+      }
     }
     session.role = "ADMIN";
     session.tenantId = "GRUPO_AVP";

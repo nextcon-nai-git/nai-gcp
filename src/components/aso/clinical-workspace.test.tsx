@@ -225,6 +225,32 @@ describe("clinical confirmation workflow", () => {
     );
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
+  it("requests credentials and the original once for two clicks in a single frame", async () => {
+    await selectAso();
+    const pending = deferred<{ Authorization: string }>();
+    m.headers.mockReturnValue(pending.promise);
+    const button = v.button("Carregar ASO original");
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(m.headers).toHaveBeenCalledOnce();
+    expect(button.disabled).toBe(true);
+    await act(async () => pending.resolve({ Authorization: "Bearer token" }));
+    expect(m.fetch).toHaveBeenCalledOnce();
+    expect(button.disabled).toBe(false);
+    expect(document.querySelector('a[href="blob:aso"]')).not.toBeNull();
+  });
+  it("requires a fresh confirmation after fetching a new copy of the original", async () => {
+    await original();
+    expect(v.button("Registrar revisão clínica").disabled).toBe(false);
+    m.fetch.mockResolvedValueOnce(new Response("refreshed PDF"));
+    await v.click("Carregar ASO original");
+    expect(m.fetch).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(v.button("Registrar revisão clínica").disabled).toBe(true);
+    expect(m.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
   it("reports unavailable originals and leaves confirmation disabled", async () => {
     await selectAso();
     m.fetch.mockResolvedValueOnce(json({ error: "Original indisponível" }, 404));

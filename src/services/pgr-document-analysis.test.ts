@@ -360,6 +360,17 @@ describe("NAI importa: análise real do especialista e controle clínico", () =>
       fakeRisk,
       {
         ...fakeRisk,
+        id: "negative-scan",
+        evidencia: { pagina: 2, trecho: "Não há exposição a benzeno nesta atividade." },
+      },
+      {
+        ...fakeRisk,
+        id: "positive-scan",
+        agente: "Tolueno",
+        evidencia: { pagina: 2, trecho: "Exposição a tolueno na pintura." },
+      },
+      {
+        ...fakeRisk,
         id: "missing-page",
         evidencia: { pagina: 3, trecho: "Trecho em página inexistente" },
       },
@@ -384,6 +395,7 @@ describe("NAI importa: análise real do especialista e controle clínico", () =>
       .mockResolvedValueOnce({ output });
     const result = await analyzePgrDocument({ pdfDataUri: "data:application/pdf;base64,aGVsbG8=" });
     expect(result.analiseAgente?.status).toBe("concluida");
+    expect(result.riscosIdentificados.some((risk) => risk.agente === "Tolueno")).toBe(true);
     expect(result.riscosIdentificados.some((risk) => risk.agente === "Benzeno")).toBe(false);
     expect(
       result.acoesCategorizadas.some((action) => action.titulo === "Ação com evidência falsa")
@@ -902,4 +914,31 @@ it("aborta a análise sem parecer técnico quando esgota o tempo de resposta", a
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ["Observação direta", "Na tarefa de montagem, a atividade exige postura inclinada.", true],
+  ["Introdução", "Na tarefa de montagem, a atividade exige postura inclinada.", false],
+  ["Observação direta", "Na tarefa de montagem, não há exposição a postura inclinada.", false],
+  ["Observação direta", "Atividade sem exposição a postura inclinada.", false],
+  ["Observação direta", "Posto com ausência de exposição a postura inclinada.", false],
+] as const)("avalia a evidência ergonômica de %s (%s)", async (section, trecho, accepted) => {
+  const source =
+    "AET\nRAZÃO SOCIAL: EMPRESA TESTE\nCNPJ: 11.222.333/0001-81\n" + section + "\n" + trecho;
+  const output = parsePgrDocumentPages([{ numero: 1, texto: source }]);
+  output.riscosIdentificados = [
+    {
+      id: "ergonomia-1",
+      agente: "Postura inclinada",
+      categoria: "ergonomico",
+      evidencia: { pagina: 1, trecho },
+      setorGhe: "",
+      controlesDocumentados: [],
+      classificacaoOriginal: "",
+    },
+  ];
+  mocks.generate.mockResolvedValue({ output });
+  const result = await analyzePgrDocument({ pdfDataUri: source });
+  expect(result.documento?.tipo).toBe("AET");
+  expect(result.riscosIdentificados.some((r) => r.agente === "Postura inclinada")).toBe(accepted);
 });

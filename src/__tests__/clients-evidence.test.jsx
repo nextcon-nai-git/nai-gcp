@@ -1,6 +1,6 @@
 import React, { act } from "react";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { ui } from "../../tests/ui/harness";
+import { ui, deferred } from "../../tests/ui/harness";
 import { AvpEvidencePanel as Evidence } from "../components/clients/avp-evidence-panel";
 import { AvpWorkflowPanel as Workflow } from "../components/clients/avp-workflow-panel";
 import { emptyWorkflow } from "../lib/avp-workflow";
@@ -37,6 +37,46 @@ const aso = {
   notes: "",
 };
 const principal = { ...aso, uploaded: true };
+it("discards a stale JSON response after a fresher AVP query", async () => {
+  const first = deferred();
+  fetch.mockResolvedValueOnce({ ok: true, json: () => first.promise });
+  await v.render(<Evidence kind="aso" />);
+  reply({ records: [principal] });
+  await v.click("Atualizar evidências");
+  await act(async () => first.resolve({ records: [], nextCursor: "stale" }));
+  expect(body()).toContain(principal.employee);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it.each(["index", "pdf"])(
+  "prevents a %s upload when the account changes before the view catches up",
+  async (kind) => {
+    reply({ records: [aso] });
+    await v.render(<Evidence kind="aso" />);
+    async function selectFile(selector, file) {
+      const field = document.querySelector(selector);
+      Object.defineProperty(field, "files", { value: [file] });
+      await act(async () => {
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    await selectFile('input[accept=".json"]', {
+      size: 50,
+      text: async () => JSON.stringify({ records: [aso] }),
+    });
+    const owner = session.user.uid;
+    try {
+      reply({ records: [] });
+      session.user.uid = "other";
+      if (kind === "index") await v.click("Salvar 1 evidências");
+      else await selectFile('input[accept=".pdf"][multiple]', new File(["%PDF-"], aso.fileName));
+      expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+      expect(body()).not.toContain(principal.employee);
+      expect(body()).not.toContain("Salvar 1 evidências");
+    } finally {
+      session.user.uid = owner;
+    }
+  }
+);
 it("submits a link confirmation, reloads the record and displays a rejected correction", async () => {
   const load = () => reply({ records: [principal] });
   load();

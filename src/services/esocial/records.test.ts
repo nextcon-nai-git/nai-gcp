@@ -104,6 +104,7 @@ vi.mock("@/lib/firebase-admin", () => {
 import {
   esocialHash,
   esocialReader,
+  esocialTransactionReader,
   getEsocialGrant,
   listEsocialCompanies,
   listEsocialEmployeeLinks,
@@ -619,5 +620,15 @@ it("bloqueia vínculo sem funcionário e não exibe uma relação truncada", asy
   await expect(listEsocialEmployeeLinks(operator, "company-a")).rejects.toThrow(
     "limite de consulta"
   );
+  expect(state.writes).toHaveLength(0);
+});
+
+it("consulta o CPF com e sem máscara na mesma transação antes de vincular a matrícula", async () => {
+  const { adminDb } = await import("@/lib/firebase-admin");
+  const identity = await adminDb.runTransaction((tx) =>
+    resolveEsocialIdentity(esocialTransactionReader(tx), "company-a", employer, worker)
+  );
+  expect(identity.employeeId).toBe("employee-a");
+  expect(state.reads.filter((path) => path === "companies/company-a/employees/*")).toHaveLength(2);
   expect(state.writes).toHaveLength(0);
 });

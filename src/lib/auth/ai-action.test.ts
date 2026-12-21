@@ -93,3 +93,14 @@ describe("Autorização das ações de IA", () => {
     });
   });
 });
+
+it("recusa objetos circulares antes de chamar o modelo", async () => {
+  const input: Record<string, unknown> = {};
+  input.self = input;
+  await expect(requireAiAction("token", DOCUMENT_AI_ROLES, input)).rejects.toMatchObject({
+    status: 400,
+    message: "Dados inválidos para análise.",
+  });
+  expect(mocks.prompt).not.toHaveBeenCalled();
+  expect(mocks.generate).not.toHaveBeenCalled();
+});

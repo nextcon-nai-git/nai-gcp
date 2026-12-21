@@ -119,3 +119,12 @@ it("não permite cadastrar sobre falha do bucket ou objeto corrompido", async ()
   expect((await GET(req())).status).toBe(503);
   expect(state.save).not.toHaveBeenCalled();
 });
+
+it("não confunde indisponibilidade ao gravar preços com uma referência já existente", async () => {
+  state.save.mockRejectedValueOnce(Object.assign(Error("falha-interna-bucket"), { code: 503 }));
+  const response = await POST(req(prices));
+  expect(response.status).toBe(503);
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(await response.text()).not.toContain("falha-interna-bucket");
+  expect(state.save).toHaveBeenCalledTimes(1);
+});

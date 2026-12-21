@@ -190,3 +190,13 @@ describe("limites de descompactação da importação ASO", () => {
     );
   });
 });
+
+it("normaliza falha de leitura durante a descompactação da planilha", async () => {
+  const bytes = await archive();
+  const { view, start } = directory(bytes);
+  // The workbook is small and readable, but its reported size does not match the stream.
+  const expected = view.getUint32(start + 24, true) + 1;
+  view.setUint32(start + 24, expected, true);
+  view.setUint32(22, expected, true);
+  await expect(assertSafeAsoXlsx(bytes)).rejects.toThrow("XLSX inválido ou não suportado");
+});

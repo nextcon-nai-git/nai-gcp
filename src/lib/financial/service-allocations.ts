@@ -140,6 +140,15 @@ function add(totals: Map<string, number>, key: string, value: number) {
   totals.set(key, sumCents([totals.get(key) || 0, value]));
 }
 
+function validateSettlementSource(source: FinanceBook["settlements"][number]) {
+  if (
+    !ComponentsSchema.safeParse(source).success ||
+    source.discountCents + source.withholdingCents > source.principalCents ||
+    settlementCash(source) <= 0
+  )
+    fail("A baixa de origem possui componentes incompatíveis.");
+}
+
 /** Validate the whole financial aggregate, including allocations in other contracts/cycles.
  * Central identity/CNPJ/occurrence validation is performed separately by the server.
  * No amount is inferred from a legacy cycle, a description or an Omie reservation.
@@ -204,14 +213,7 @@ export function validateServiceAllocations(book: FinanceBook): void {
     const liveSettlements = book.settlements.filter(
       (row) => row.titleId === titleId && !row.reversed
     );
-    for (const source of liveSettlements) {
-      if (
-        !ComponentsSchema.safeParse(source).success ||
-        source.discountCents + source.withholdingCents > source.principalCents ||
-        settlementCash(source) <= 0
-      )
-        fail("A baixa de origem possui componentes incompatíveis.");
-    }
+    for (const source of liveSettlements) validateSettlementSource(source);
     const principal = sumCents(liveSettlements.map((row) => row.principalCents));
     if (principal > title.amountCents)
       fail("As baixas excedem o valor do título distribuído. Confira o financeiro.");
@@ -232,11 +234,7 @@ export function validateServiceAllocations(book: FinanceBook): void {
     if (source.reversed) continue;
     if (target.voided)
       fail("Anule as alocações de recebimento antes de anular o faturamento do serviço.");
-    if (
-      source.discountCents + source.withholdingCents > source.principalCents ||
-      settlementCash(source) <= 0
-    )
-      fail("A baixa de origem possui componentes incompatíveis.");
+    validateSettlementSource(source);
     if (row.discountCents + row.withholdingCents > row.principalCents)
       fail("Desconto e retenção alocados não podem exceder o principal do serviço.");
     const totals = allocatedComponents.get(source.id) || new Map<string, number>();

@@ -158,6 +158,16 @@ it("previews a FAP dossier locally, retains rejected data and filters saved hist
   expect(body()).toContain("Pessoa B");
   await v.input("input:not([type=file])", "Pessoa A");
   expect(document.querySelectorAll("details")).toHaveLength(0);
+  await v.render(null);
+  reply({ dossier });
+  await v.render(<Britania />);
+  expect(fetch.mock.lastCall[1]).toMatchObject({
+    cache: "no-store",
+    headers: { Authorization: "Bearer local" },
+  });
+  expect(body()).toContain("Pessoa A");
+  expect(body()).toContain("Pessoa B");
+  expect(body()).toContain("Transferência");
 });
 it("filters the admission queue and drops stale results on a failed refresh", async () => {
   reply({

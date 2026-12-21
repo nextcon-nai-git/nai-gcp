@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { CommandSchema, applyCommand, emptyBook } from "./model";
 import {
@@ -264,4 +264,18 @@ describe("contractual schedule preview", () => {
     record.active = false;
     expect(() => previewTaskSchedule(record, "record_initial", input)).toThrow(/Reative/);
   });
+});
+
+it("não grava um prazo quando a operação de calendário produz data inválida", () => {
+  const change = vi.spyOn(Date.prototype, "setUTCDate").mockImplementationOnce(function (
+    this: Date
+  ) {
+    return this.setTime(NaN);
+  });
+  try {
+    expect(() => addCalendarDays("2026-12-31", 1)).toThrow("excede as datas suportadas");
+  } finally {
+    change.mockRestore();
+  }
+  expect(addCalendarDays("2026-12-31", 1)).toBe("2027-01-01");
 });

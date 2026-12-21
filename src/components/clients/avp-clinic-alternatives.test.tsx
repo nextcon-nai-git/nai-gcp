@@ -143,6 +143,7 @@ describe("opções de clínicas sem sucesso ou evidência inventados", () => {
     { provider: "GOOGLE_MAPS", clinics: [{ ...suggestion(), nome: { value: "not a name" } }] },
     { provider: "GOOGLE_MAPS", clinics: [suggestion("Recife", "PE")] },
     { provider: "GOOGLE_MAPS", clinics: [{ ...suggestion(), sourceUrl: "javascript:alert(1)" }] },
+    { provider: "GOOGLE_MAPS", clinics: [{ ...suggestion(), sourceUrl: "https://[" }] },
     { provider: "GOOGLE_MAPS", clinics: [{ ...suggestion(), verifiedAt: "2026-10-01" }] },
     { provider: "GOOGLE_MAPS", clinics: [suggestion(), suggestion()] },
   ])("descarta lista inválida inteira e mantém contatos locais: %s", async (body) => {

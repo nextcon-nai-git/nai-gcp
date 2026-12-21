@@ -251,3 +251,26 @@ describe("production changes with attributed financial services", () => {
     ).not.toThrow();
   });
 });
+
+it("impede nova revisão de tarefa cuja origem financeira já estava desatualizada", () => {
+  const { central, finance, command } = fixture();
+  finance.serviceBillingAllocations[0].sourceFingerprint = "a".repeat(64);
+  const after = structuredClone(central);
+  const record = after.records[0];
+  record.revisions.push({ ...record.revisions[0], effectiveOn: "2026-11-15" });
+  record.cycles[0].revision = 1;
+  const replan = CommandSchema.parse({
+    action: "replan",
+    requestId: command.requestId,
+    expectedVersion: 0,
+    recordId: record.id,
+    cycleId: "c1",
+    revision: 1,
+    contractedCents: 10000,
+    reason: "Aditivo confirmado",
+    reviewed: true,
+  });
+  expect(() => guardServiceAssociations(central, after, finance, replan)).toThrow(
+    "Há valores ou custos vinculados"
+  );
+});

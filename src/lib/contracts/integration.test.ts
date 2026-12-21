@@ -509,3 +509,13 @@ describe("conferência de origem e confirmação de integração", () => {
     await expect(integrate()).rejects.toThrow(/sem vínculo/);
   });
 });
+
+it.each(["company/other", "x".repeat(129)])(
+  "rejeita identificador inválido antes de acessar a fonte ou abrir transação",
+  async (companyId) => {
+    await expect(integrate({ companyId })).rejects.toThrow("Identificador de empresa inválido");
+    expect(mocks.getMetadata).not.toHaveBeenCalled();
+    expect(mocks.getBytes).not.toHaveBeenCalled();
+    expect(mocks.runTransaction).not.toHaveBeenCalled();
+  }
+);

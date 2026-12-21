@@ -609,3 +609,16 @@ it("não sobrescreve perfil que já exista para o UID retornado", async () => {
   await expect(manageUserAccess(admin, await input())).rejects.toThrow("Perfil inconsistente");
   expect(m.rows.get("users/new")).toEqual({ role: "HR" });
 });
+
+it("impede alterar a própria conta se o perfil se tornar administrador após a prévia", async () => {
+  existing();
+  const body = await input("provider", "p", "disable");
+  m.rows.set("users/new", { role: "SUPER_ADMIN", accessEnabled: true });
+  await expect(manageUserAccess({ ...admin, uid: "new" }, body)).rejects.toMatchObject({
+    status: 403,
+    message: expect.stringContaining("próprio acesso"),
+  });
+  expect(m.rows.get("users/new")?.accessEnabled).toBe(true);
+  expect(m.revoke).not.toHaveBeenCalled();
+  expect(m.update).not.toHaveBeenCalled();
+});

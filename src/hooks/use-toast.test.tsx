@@ -70,3 +70,14 @@ describe("toast lifecycle", () => {
     expect(reducer(state, { type: "REMOVE_TOAST" }).toasts).toEqual([]);
   });
 });
+
+it("schedules only one removal when the same notice is dismissed twice", async () => {
+  await v.render(<Notices />);
+  await act(async () => {
+    const item = toast({ title: "Saved" });
+    item.dismiss();
+    const pending = vi.getTimerCount();
+    item.dismiss();
+    expect(vi.getTimerCount()).toBe(pending);
+  });
+});

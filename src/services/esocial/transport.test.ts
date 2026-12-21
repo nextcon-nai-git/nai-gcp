@@ -654,3 +654,26 @@ it.each(["RESPONSE_ENCODING", "TRANSPORT_ERROR"])(
     expect(https.request).toHaveBeenCalledOnce();
   }
 );
+
+it("limita o envelope inteiro em bytes UTF-8 antes de abrir conexão", async () => {
+  // Isola o limite do transporte do limite menor imposto pelo leitor do evento.
+  const certificate = await import("./certificate");
+  const verified = certificate.verifyEsocialXmlSignature(
+    sendInput.signedXml,
+    material.certificatePem
+  );
+  const verifier = vi.spyOn(certificate, "verifyEsocialXmlSignature").mockReturnValueOnce(verified);
+  try {
+    const signedXml = sendInput.signedXml.replace(
+      "</eSocial>",
+      "€".repeat(384 * 1024) + "</eSocial>"
+    );
+    await expect(sendEsocialBatch({ ...sendInput, signedXml })).resolves.toMatchObject({
+      status: "uncertain",
+      code: "REQUEST_SIZE",
+    });
+    expect(https.request).not.toHaveBeenCalled();
+  } finally {
+    verifier.mockRestore();
+  }
+});

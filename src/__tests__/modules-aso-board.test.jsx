@@ -47,6 +47,7 @@ const candidate = {
 const capabilities = { emailSend: true, emailMonitoring: true, clientEmailSend: true };
 async function start({
   cards = [card],
+  permissions = capabilities,
   initialCompany = "",
   catalog = { companies: [{ id: "c", name: "Empresa", active: true }] },
   nextCursor = null,
@@ -68,7 +69,7 @@ async function start({
     if (special) return special;
     if (body) return json({ card: cards[0] });
     if (path.includes("/documents") || path.includes("&download=")) return new Response("fixture");
-    return json({ cards, nextCursor, capabilities, clinics: [clinic] });
+    return json({ cards, nextCursor, capabilities: permissions, clinics: [clinic] });
   });
   await render(<Board initialCompany={initialCompany} />);
   return posts;
@@ -122,6 +123,70 @@ it("aplica filtro de cidade, mapa e expansão e exige recalibração após edita
   expect(text()).toContain("5.00");
   await change(probability, "0.6");
   expect(find("input[type=checkbox]").checked).toBe(false);
+});
+it("bloqueia o submit direto do kit sem aceite e do ASO ainda não conferido", async () => {
+  const posts = await start();
+  await click("Enviar kit");
+  await submit(form());
+  expect(text(dialog())).toContain("autorize o envio");
+  await change(find("select", form()), "aso");
+  await click(find("[type=checkbox]", form()));
+  await submit(form());
+  expect(text(dialog())).toContain("Confira o documento e o destinatário");
+  expect(posts).toHaveLength(0);
+});
+it("bloqueia o submit do ASO mesmo com aceite se o envio ao cliente estiver desativado", async () => {
+  const posts = await start({
+    permissions: { ...capabilities, clientEmailSend: false },
+    cards: [{ ...card, status: "reviewed", aso: { fileName: "aso.pdf" } }],
+  });
+  await click("Teste 1");
+  await action("Enviar e-mail");
+  await click(find("[type=checkbox]", form()));
+  expect(find("button[type=submit]", form()).disabled).toBe(true);
+  await submit(form());
+  expect(find('[role="alert"]', dialog()).textContent).toContain("Envio ao cliente desativado");
+  expect(posts).toHaveLength(0);
+});
+it("preserva o bloqueio durante a conferência de uma tentativa anterior mesmo com submit direto", async () => {
+  const posts = await start({
+    cards: [
+      {
+        ...card,
+        mailLock: {
+          kind: "kit",
+          outboxId: "pending",
+          documentHash: "h",
+          version: 1,
+          recipient: clinic.email,
+          startedAt: "2026-10-02T12:00:00Z",
+        },
+      },
+    ],
+  });
+  await click("Enviar kit");
+  await click(find("[type=checkbox]", form()));
+  expect(find("button[type=submit]", form()).disabled).toBe(true);
+  await submit(form());
+  expect(posts).toHaveLength(0);
+  expect(text(dialog())).toContain("Verificar envio");
+});
+it("encaminha o ASO conferido ao cliente selecionado após aceite explícito", async () => {
+  const posts = await start({
+    cards: [{ ...card, status: "reviewed", aso: { fileName: "aso.pdf" } }],
+  });
+  await click("Enviar ASO");
+  await click(find("[type=checkbox]", form()));
+  await submit(form());
+  expect(posts).toEqual([
+    expect.objectContaining({
+      action: "send",
+      id: card.id,
+      recipient: card.clientEmail,
+      confirmed: true,
+      kind: "aso",
+    }),
+  ]);
 });
 it("reinicia o aceite ao trocar o documento e recarrega após falha de envio do kit", async () => {
   let fail = true;

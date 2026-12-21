@@ -177,7 +177,10 @@ function PpeManagementSession() {
 
   const selectedPpeStatus = React.useMemo(() => {
     if (!selectedPpe) return "VALIDO";
-    return PpeCatalogService.checkCaStatus(selectedPpe.caExpirationDate);
+    return PpeCatalogService.checkCaStatus(
+      selectedPpe.caExpirationDate,
+      selectedPpe.caStatus === "CANCELADO"
+    );
   }, [selectedPpe]);
 
   const filteredCatalog = React.useMemo(() => {
@@ -236,6 +239,7 @@ function PpeManagementSession() {
       cpfMatricula: deliveryForm.cpfMatricula,
       caNumber: selectedPpe.caNumber,
       caExpirationDate: selectedPpe.caExpirationDate,
+      caStatus: selectedPpe.caStatus,
       termAccepted: deliveryForm.termAccepted,
     };
 
@@ -1386,7 +1390,10 @@ function PpeManagementSession() {
                 </TableHeader>
                 <TableBody>
                   {filteredCatalog.map((item) => {
-                    const status = PpeCatalogService.checkCaStatus(item.caExpirationDate);
+                    const status = PpeCatalogService.checkCaStatus(
+                      item.caExpirationDate,
+                      item.caStatus === "CANCELADO"
+                    );
                     return (
                       <TableRow key={item.id} className="hover:bg-slate-50/60 transition-colors">
                         <TableCell className="pl-8 py-4">
