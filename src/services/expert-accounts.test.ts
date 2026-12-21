@@ -232,3 +232,17 @@ for (const mode of ["preview", "list"]) {
     }
   );
 }
+
+it("interrompe a listagem acima do limite e bloqueia um profissional inativo sem revisão", async () => {
+  m.provider.active = false;
+  delete m.provider.accessReviewStatus;
+  const result = await listExpertAccounts(admin);
+  expect(result.providers[0].ready).toBe(false);
+  m.collection
+    .mockImplementationOnce(m.collection.getMockImplementation()!)
+    .mockImplementationOnce(() => ({
+      limit: () => ({ get: async () => ({ size: 1001, docs: [] }) }),
+    }));
+  await expect(listExpertAccounts(admin)).rejects.toMatchObject({ status: 409 });
+  expect(m.manage).not.toHaveBeenCalled();
+});

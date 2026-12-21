@@ -5,6 +5,7 @@ import forge from "node-forge";
 import { XmlDocument } from "libxml2-wasm";
 import {
   ESOCIAL_XMLDSIG,
+  assertCertificateMaterialCurrent,
   inspectPkcs12,
   parseEsocialXmlSafely,
   signEsocialXml,
@@ -195,5 +196,68 @@ describe("eSocial document XMLDSig", () => {
     "<eSocial>&undeclared;</eSocial>",
   ])("rejects unsafe or malformed XML without resolving resources", (xml) => {
     expect(() => parseEsocialXmlSafely(xml)).toThrow();
+  });
+});
+describe("validação de cadastro do titular e estrutura de eventos", () => {
+  it("não cadastra titular com CPF inválido", async () => {
+    await expect(
+      inspectPkcs12(makeSyntheticA1({ cpf: true, holder: "00000000000" }).pfx, SYNTHETIC_PASSWORD)
+    ).rejects.toMatchObject({ code: "INVALID_CERTIFICATE_HOLDER" });
+  });
+  it("diferencia certificado expirado e conteúdo ausente ao carregar o material", () => {
+    expect(() =>
+      assertCertificateMaterialCurrent({
+        ...material,
+        certificatePem: makeSyntheticA1({ expired: true }).certificatePem,
+      })
+    ).toThrow("vencido");
+    expect(() => assertCertificateMaterialCurrent({ ...material, certificatePem: "" })).toThrow(
+      "Material do certificado"
+    );
+  });
+  it("aceita cadeia sintética fora de ordem e retorna só a intermediária para TLS, sem atribuir confiança", async () => {
+    const rootKey = forge.pki.rsa.generateKeyPair(2048);
+    const intermediateKey = forge.pki.rsa.generateKeyPair(2048);
+    const root = forge.pki.certificateFromPem(makeSyntheticA1({ ca: true }).certificatePem);
+    root.publicKey = rootKey.publicKey;
+    root.setSubject([{ name: "commonName", value: "Test root" }]);
+    root.setIssuer(root.subject.attributes);
+    root.sign(rootKey.privateKey, forge.md.sha256.create());
+    const intermediate = forge.pki.certificateFromPem(makeSyntheticA1({ ca: true }).certificatePem);
+    intermediate.serialNumber = "02";
+    intermediate.publicKey = intermediateKey.publicKey;
+    intermediate.setSubject([{ name: "commonName", value: "Test intermediate" }]);
+    intermediate.setIssuer(root.subject.attributes);
+    intermediate.sign(rootKey.privateKey, forge.md.sha256.create());
+    const leaf = forge.pki.certificateFromPem(material.certificatePem);
+    leaf.setIssuer(intermediate.subject.attributes);
+    leaf.sign(intermediateKey.privateKey, forge.md.sha256.create());
+    const container = forge.pkcs12.toPkcs12Asn1(
+      forge.pki.privateKeyFromPem(material.privateKeyPem),
+      [leaf, root, intermediate],
+      SYNTHETIC_PASSWORD,
+      { algorithm: "aes256" }
+    );
+    const result = await inspectPkcs12(
+      Buffer.from(forge.asn1.toDer(container).getBytes(), "binary"),
+      SYNTHETIC_PASSWORD
+    );
+    expect(result.chainPem).toEqual([forge.pki.certificateToPem(intermediate)]);
+    expect(result.metadata.trustChain).toBe("NOT_VALIDATED");
+  });
+  it("exige tamanho e profundidade válidos", () => {
+    expect(() => parseEsocialXmlSafely("")).toThrow("vazio");
+    expect(() => parseEsocialXmlSafely("<a>".repeat(65) + "</a>".repeat(65))).toThrow("estrutura");
+  });
+  it("recusa evento com identificação, ambiente, empregador ou estrutura inválidos", () => {
+    const xml = syntheticUnsignedXml();
+    for (const [input, message] of [
+      ["<evento/>", "Raiz"],
+      [xml.replace(SYNTHETIC_EVENT_ID, ""), "Identificador"],
+      [xml.replace("<tpAmb>2", "<tpAmb>3"), "Ambiente"],
+      [xml.replace("<tpInsc>1", "<tpInsc>3"), "Tipo de inscrição"],
+      [xml.replace("<ideEvento>", "<ideEvento><Signature/>"), "filha direta"],
+    ])
+      expect(() => signEsocialXml(input, material)).toThrow(message);
   });
 });

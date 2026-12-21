@@ -142,3 +142,34 @@ describe("Client center access and persistence", () => {
     expect(m.create).not.toHaveBeenCalled();
   });
 });
+it("nega solicitações inválidas ou para clientes removidos", async () => {
+  await expect(createClientRequest(user, {})).rejects.toMatchObject({ status: 400 });
+  m.collection.mockReturnValue({ doc: () => ({ get: async () => ({ exists: false }) }) });
+  await expect(createClientRequest(user, request)).rejects.toMatchObject({ status: 404 });
+  expect(m.create).not.toHaveBeenCalled();
+});
+it("avisa sobre limites de leitura e mostra a solicitação mais recente primeiro", async () => {
+  const base = m.collection().doc();
+  const collection = (name: string) => {
+    const query = base.collection(name);
+    if (name !== "reports")
+      query.get = async () => ({
+        size: name === "tasks" ? 1001 : 2001,
+        docs:
+          name === "tasks"
+            ? ["01", "02"].map((id) => ({
+                id,
+                data: () => ({ sourceType: "client_request", createdAt: "2026-11-" + id }),
+              }))
+            : [],
+      });
+    return query;
+  };
+  m.collection.mockReturnValue({ doc: () => ({ ...base, collection }) });
+  const result = await getClientCenter(user, "a");
+  expect(result.requests?.map((r) => r.id)).toEqual(["02", "01"]);
+  expect(result.issues).toEqual([
+    expect.stringContaining("2.000"),
+    expect.stringContaining("1.000"),
+  ]);
+});

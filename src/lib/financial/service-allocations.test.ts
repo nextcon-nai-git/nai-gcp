@@ -539,3 +539,49 @@ describe("explicit service financial allocations", () => {
     expect(() => validateServiceAllocations(excessive)).toThrow("As baixas excedem");
   });
 });
+
+describe("reconferência de distribuições gravadas", () => {
+  it("rejeita valores inconsistentes e origens ausentes", () => {
+    const b = receipt(bill());
+    const check = (change: (state: FinanceBook) => void, error: RegExp) => {
+      const copy = structuredClone(b);
+      change(copy);
+      expect(() => validateServiceAllocations(copy)).toThrow(error);
+    };
+    check((s) => {
+      s.serviceBillingAllocations[0].amountCents = -1;
+    }, /faturamento inválida/);
+    check((s) => {
+      s.titles[0].amountCents = 0;
+    }, /título distribuído inválido/);
+    check((s) => {
+      s.settlements[0].withholdingCents = 180000;
+    }, /componentes incompatíveis/);
+    check((s) => {
+      s.serviceSettlementAllocations[0].principalCents = -1;
+    }, /recebimento inválida/);
+    check((s) => {
+      s.serviceSettlementAllocations[0].settlementId = "missing";
+    }, /mesmo título/);
+    const grouped = bill(b, "another", 50000, { ...origin, taskId: "task_2" });
+    expect(() => receipt(grouped, { billingAllocationId: "another" })).toThrow(/mudar a origem/);
+  });
+  it("aceita retificação de evidência e preserva a associação única do serviço", () => {
+    const request = {
+      action: "linkProductionService",
+      serviceId: "service_1",
+      ...origin,
+      evidence,
+    };
+    const b = run(run(fixture(), request), { ...request, evidence: "Nova referência conferida" });
+    expect(b.serviceProductionLinks).toMatchObject([{ evidence: "Nova referência conferida" }]);
+    const row = b.serviceProductionLinks[0];
+    b.serviceProductionLinks.push({ ...row });
+    expect(() => validateServiceAllocations(b)).toThrow(/só pode estar/);
+    b.serviceProductionLinks.pop();
+    b.services[0].quantity = 0;
+    expect(() => validateServiceAllocations(b)).toThrow(/Quantidade/);
+    row.evidence = "";
+    expect(() => validateServiceAllocations(b)).toThrow(/Vínculo de custo/);
+  });
+});

@@ -1066,3 +1066,317 @@ describe("recibos, recuperação e retificações", () => {
     await expect(operation(await submit(), "cancel")).rejects.toThrow("Cancelar rascunho");
   });
 });
+
+describe("Importação e ciclo de revisão de rascunhos", () => {
+  it("filtra carteira, exige cliente e só sugere dados do ASO revisado", async () => {
+    const scoped: AuthContext = { ...user, role: "OPERATIONS" };
+    expect(await getEsocialWorkspace(scoped)).toMatchObject({ events: [] });
+    await expect(
+      getEsocialWorkspace({
+        ...scoped,
+        servedCompanies: Array.from({ length: 31 }, (_, i) => String(i)),
+      })
+    ).rejects.toThrow("Selecione");
+    expect(await getEsocialWorkspace({ ...scoped, servedCompanies: ["TWO"] })).toMatchObject({
+      events: [],
+    });
+    const asoCaseId = "case1",
+      companyId = "ONE",
+      hash = "d".repeat(64);
+    for (const summary of [false, true])
+      await expect(getEsocialWorkspace(user, { asoCaseId, summary })).rejects.toThrow("cliente");
+    await expect(getEsocialWorkspace(user, { companyId, asoCaseId })).rejects.toMatchObject({
+      status: 404,
+    });
+    db.set("clinic_portal_private/aso-flow/cases/" + asoCaseId, {
+      id: asoCaseId,
+      version: 1,
+      companyId,
+      employeeId: "E1",
+      cnpj: "12345678000195",
+      examType: "periodico",
+      status: "reviewed",
+      employeeIdentityHash: esocialHash(JSON.stringify([companyId, "E1", "12345678909"])),
+      aso: { hash, examDate: "2026-10-20" },
+      review: {
+        hash,
+        identityConfirmed: true,
+        documentChecked: true,
+        reviewedBy: "operator",
+        reviewedAt: "2026-10-20T00:00:00Z",
+      },
+    });
+    expect(await getEsocialWorkspace(user, { companyId, asoCaseId })).toMatchObject({
+      suggestion: { sourceDocumentHash: hash, employeeId: "E1", payload: { eventType: "S2220" } },
+    });
+    expect(await getEsocialWorkspace(user, { companyId, asoCaseId, summary: true })).toMatchObject({
+      events: [],
+    });
+    const origin = {
+      action: "prepare",
+      companyId,
+      asoCardId: asoCaseId,
+      sourceDocumentHash: "a".repeat(64),
+      sourceReference: "ASO conferido",
+    };
+    await expect(mutate({ ...origin, payload: currentEventFixture("S2220") })).rejects.toThrow(
+      "origem mudou"
+    );
+    await expect(mutate({ ...origin, payload: currentEventFixture("S2221") })).rejects.toThrow(
+      "monitoramento"
+    );
+    expect(m.send).not.toHaveBeenCalled();
+  });
+  it("importa XML apenas como rascunho e reserva outra identificação após editar a data", async () => {
+    const { generateEsocialEvent } = await import("./events");
+    const { xml } = await generateEsocialEvent(currentEventFixture("S2220"));
+    const draft = await mutate({
+      action: "import_xml",
+      companyId: "ONE",
+      xml,
+      sourceReference: "Arquivo sintético",
+    });
+    const edit = (payload: unknown) =>
+      mutate({
+        action: "update",
+        id: draft.id,
+        version: draft.version,
+        payload,
+        sourceReference: "Anexo revisado",
+      });
+    await expect(edit(currentEventFixture("S2221"))).rejects.toThrow("não podem mudar");
+    const payload = currentEventFixture("S2220");
+    await expect(
+      edit({ ...payload, ideEvento: { ...payload.ideEvento, indRetif: 2, nrRecibo: receipt } })
+    ).rejects.toThrow("Retificação");
+    payload.aso.dtAso = "2026-10-21";
+    const edited = await edit(payload);
+    expect(edited.eventId).not.toBe(draft.eventId);
+    expect(edited.status).toBe("draft");
+    expect(edited.payload).toMatchObject({ aso: { dtAso: "2026-10-21" } });
+    await expect(operation(edited, "query")).rejects.toThrow("protocolo");
+    await expect(operation(edited, "rectify")).rejects.toThrow("aceito");
+    await expect(downloadEsocialDocument(user, edited.id, "other")).rejects.toThrow("inválido");
+    expect((await operation(edited, "cancel")).status).toBe("cancelled");
+    expect(m.send).not.toHaveBeenCalled();
+  });
+  it("bloqueia data de ASO já reservada por outra ocorrência", async () => {
+    const draft = await prepare(),
+      payload = currentEventFixture("S2220");
+    payload.aso.dtAso = "2026-10-21";
+    await prepare(payload);
+    await expect(
+      mutate({
+        action: "update",
+        id: draft.id,
+        version: draft.version,
+        payload,
+        sourceReference: "Outro documento",
+      })
+    ).rejects.toThrow("duplicidade");
+  });
+  it("cancela uma retificação sem apagar o evento original e revalida o recibo", async () => {
+    const original = await accepted(),
+      change = await operation(original, "rectify");
+    const saved = db.get(path(original.id))!;
+    saved.receipt = "1.1.0000000000000000002";
+    await expect(approve(change)).rejects.toThrow("recibo");
+    saved.receipt = receipt;
+    saved.correctionId = "other";
+    await expect(approve(change)).rejects.toThrow("outra retificação");
+    saved.correctionId = change.id;
+    expect((await operation(change, "cancel")).status).toBe("cancelled");
+    expect(db.get(path(original.id))?.status).toBe("accepted");
+    expect(db.get(path(original.id))?.correctionId).toBeUndefined();
+  });
+  it("revalida empresa e existência do evento antes de aprovar exclusão", async () => {
+    const original = await accepted(),
+      exclusion = await operation(original, "exclude");
+    db.get("companies/ONE")!.active = false;
+    await expect(approve(exclusion)).rejects.toThrow("cliente");
+    db.delete(path(original.id));
+    await expect(approve(exclusion)).rejects.toThrow("evento original");
+  });
+  it("não transmite se vínculo, certificado, aprovação ou XML mudarem", async () => {
+    const draft = await prepare();
+    const old = db.get(path(draft.id))!;
+    const initial = old.identityFingerprint;
+    old.identityFingerprint = "old";
+    await expect(approve(draft)).rejects.toThrow("vínculo");
+    old.identityFingerprint = initial;
+    const event = await approve(draft),
+      saved = db.get(path(draft.id))!,
+      send = () => operation(event, "transmit");
+    const cert = db.get(base + "/certificates/cert1")!;
+    cert.active = false;
+    await expect(send()).rejects.toThrow("certificado");
+    cert.active = true;
+    saved.approval.hash = "other";
+    await expect(send()).rejects.toThrow("aprovação");
+    const hash = saved.payloadHash;
+    saved.payloadHash = saved.approval.hash = "other";
+    await expect(send()).rejects.toThrow("XML divergente");
+    saved.payloadHash = saved.approval.hash = hash;
+    saved.eventId = "other";
+    await expect(send()).rejects.toThrow("XML assinado");
+    expect(m.send).not.toHaveBeenCalled();
+  });
+  it("mantém protocolo e reprograma quando o operador perde acesso", async () => {
+    vi.stubEnv("ESOCIAL_SYNC_ENABLED", "false");
+    await expect(syncEsocialMessages()).rejects.toMatchObject({ status: 503 });
+    vi.stubEnv("ESOCIAL_SYNC_ENABLED", "true");
+    const event = await submit();
+    const saved = db.get(path(event.id))!;
+    saved.nextPollAt = "2026-10-31T00:00:00Z";
+    db.get("users/operator")!.accessEnabled = false;
+    expect(await syncEsocialMessages()).toMatchObject({ unavailable: 1 });
+    expect(db.get(path(event.id))).toMatchObject({
+      protocol: SYNTHETIC_PROTOCOL,
+      issues: [{ code: "MONITOR_WAITING" }],
+    });
+    expect(m.query).not.toHaveBeenCalled();
+  });
+  it("recusa consultas sobrepostas, A1 trocado e ausência de transmissor", async () => {
+    const event = await submit(),
+      saved = db.get(path(event.id))!,
+      run = () => operation(event, "query");
+    saved.queryLease = { until: "2099-01-01T00:00:00Z" };
+    await expect(run()).rejects.toThrow("andamento");
+    delete saved.queryLease;
+    db.get(base + "/certificates/cert1")!.active = false;
+    await expect(run()).rejects.toThrow("desativado");
+    delete saved.submission;
+    await expect(run()).rejects.toThrow("transmissor");
+    expect(m.query).not.toHaveBeenCalled();
+  });
+  it("liberação depende da confirmação do certificado validado", async () => {
+    const enable = () =>
+      mutateEsocialMessage(user, {
+        action: "enable_production",
+        companyId: "ONE",
+        confirmed: true,
+      });
+    await expect(enable()).rejects.toThrow("restrito");
+    await accepted();
+    db.get(base + "/settings/certificate")!.activeId = "other";
+    await expect(enable()).rejects.toThrow("mudou");
+  });
+});
+describe("conflitos e retomada de eventos", () => {
+  it("mantém o rascunho quando outra operação reserva o ID da edição", async () => {
+    const draft = await prepare();
+    const file = m.file.getMockImplementation()!;
+    m.file.mockImplementationOnce((p) => {
+      const storage = file(p);
+      return {
+        ...storage,
+        save: async (bytes: Buffer) => {
+          await storage.save(bytes);
+          const id = bytes.toString().match(/Id="([^"]+)"/)?.[1];
+          db.set(base + "/eventIds/" + esocialHash("restricted:" + id), { eventId: "other" });
+        },
+      };
+    });
+    await expect(
+      mutate({
+        action: "update",
+        id: draft.id,
+        version: draft.version,
+        payload: currentEventFixture("S2220"),
+        sourceReference: "Documento revisado",
+      })
+    ).rejects.toThrow("reservado");
+    expect(db.get(path(draft.id))?.version).toBe(draft.version);
+  });
+  it("não recupera o envio com um certificado diferente", async () => {
+    m.send.mockRejectedValueOnce(new Error("interrupção"));
+    const event = await submit();
+    db.get(path(event.id))!.certificateId = "cert0";
+    await expect(operation(event, "recover")).rejects.toThrow("certificado original");
+    expect(m.send).toHaveBeenCalledOnce();
+  });
+  it("reconfere aprovação antes de reservar o lote", async () => {
+    const event = await approve(await prepare());
+    m.sign.mockImplementationOnce(() => {
+      db.get(path(event.id))!.status = "draft";
+    });
+    await expect(operation(event, "transmit")).rejects.toThrow("mudou antes");
+    expect(m.send).not.toHaveBeenCalled();
+  });
+  it("conserva o protocolo mesmo quando não é possível arquivar a resposta", async () => {
+    m.send.mockImplementationOnce(async () => {
+      m.file.mockImplementationOnce(() => ({
+        save: vi.fn().mockRejectedValue(new Error("unavailable")),
+      }));
+      return {
+        status: "accepted",
+        protocol: SYNTHETIC_PROTOCOL,
+        code: "201",
+        issues: [],
+        rawResponse: "<synthetic/>",
+      };
+    });
+    expect(await submit()).toMatchObject({
+      protocol: SYNTHETIC_PROTOCOL,
+      issues: [{ code: "201" }, { code: "RESPONSE_ARCHIVE_PENDING" }],
+    });
+  });
+  it("não aplica resposta a um evento já finalizado", async () => {
+    const approved = await approve(await prepare());
+    m.send.mockImplementationOnce(async () => {
+      db.get(path(approved.id))!.status = "rejected";
+      return { status: "accepted", protocol: SYNTHETIC_PROTOCOL, code: "201", issues: [] };
+    });
+    expect(await operation(approved, "transmit")).toMatchObject({ status: "rejected" });
+    expect(db.get(path(approved.id))?.protocol).toBeUndefined();
+  });
+  it("recupera rejeição armazenada sem consultar o protocolo", async () => {
+    const event = await submit(),
+      saved = db.get(path(event.id))!;
+    saved.status = "submitting";
+    delete saved.protocol;
+    db.get(path(event.id) + "/attempts/" + saved.submission.id)!.response = {
+      status: "rejected",
+      code: "401",
+      issues: [],
+    };
+    expect((await operation(event, "query")).status).toBe("rejected");
+    expect(m.query).not.toHaveBeenCalled();
+  });
+  it("reconfere protocolo entre a leitura e a reserva de consulta", async () => {
+    const event = await submit();
+    m.certificate.mockImplementationOnce(async () => {
+      db.get(path(event.id))!.protocol = "outro";
+      return { id: "cert1", material };
+    });
+    await expect(operation(event, "query")).rejects.toThrow("resultado mudou");
+    expect(m.query).not.toHaveBeenCalled();
+  });
+  it("mantém pendente o evento sem resumo preservado", async () => {
+    const event = await submit();
+    delete db.get(path(event.id))!.signedDigest;
+    expect(await operation(event, "query")).toMatchObject({
+      status: "processing",
+      issues: [{ code: "QUERY_UNAVAILABLE" }],
+    });
+    expect(m.query).not.toHaveBeenCalled();
+  });
+  it("preserva o recibo original se o vínculo mudar durante uma consulta de retificação", async () => {
+    const original = await accepted();
+    const change = await operation(original, "rectify");
+    const sent = await operation(await approve(change), "transmit");
+    db.get(path(original.id))!.correctionId = "other";
+    await expect(operation(sent, "query")).rejects.toThrow("evento original divergente");
+    expect(db.get(path(original.id))!.receipt).toBe(receipt);
+  });
+  it("rejeita a retificação quando o card é realocado", async () => {
+    const original = await accepted();
+    db.get(path(original.id))!.asoCardId = "card1";
+    db.set("clinic_portal_private/aso-flow/cases/card1", {
+      id: "card1",
+      companyId: "ONE",
+      employeeId: "other",
+    });
+    await expect(operation(original, "rectify")).rejects.toThrow("mesmo cliente e trabalhador");
+  });
+});

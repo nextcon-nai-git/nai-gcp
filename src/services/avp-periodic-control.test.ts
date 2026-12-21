@@ -301,3 +301,10 @@ it("lê admissionais por cabeçalho e conta somente marcos com evidência válid
   });
   await expect(readAvpAdmissions(sources.campaignSpreadsheetId)).rejects.toThrow();
 });
+
+it("sinaliza inconsistência de credencial ou abas sem devolver uma lista vazia", async () => {
+  const { getAvpReaderEmail } = await import("./avp-periodic-control");
+  await expect(getAvpReaderEmail()).rejects.toThrow("getCredentials");
+  m.metadata.mockResolvedValueOnce({ data: { sheets: [] } });
+  await expect(readAvpPeriodicControl(sources)).rejects.toThrow("três abas");
+});

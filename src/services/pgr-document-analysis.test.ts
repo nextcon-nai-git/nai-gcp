@@ -850,3 +850,56 @@ it("classifica falha do especialista sem expor o documento na mensagem", async (
   expect(result.analiseAgente?.resumo).toContain("Código: FORMAT");
   expect(result.analiseAgente?.resumo).not.toContain("private document contents");
 });
+
+it("conserva somente prestadores com papel e dados textuais documentados", async () => {
+  const cite = "Prestadora: Empresa de Teste 12.345.678/0001-95";
+  const raw = "PGR\n" + text + "\n" + cite;
+  const output = parsePgrDocumentPages([{ numero: 1, texto: raw }]);
+  const provider = {
+    id: "demo",
+    nome: "Empresa de Teste",
+    cnpj: "12.345.678/0001-95",
+    registroProfissional: "",
+    especialidade: "",
+    papelNoDocumento: "Prestadora",
+    cidadeUf: "",
+    endereco: "",
+    email: "",
+    telefone: "",
+    evidencias: [{ pagina: 1, trecho: cite }],
+  };
+  output.prestadoresIdentificados = [
+    provider,
+    { ...provider, cnpj: "43.776.491/0001-70" },
+    { ...provider, evidencias: [{ pagina: 1, trecho: "Pessoa não mencionada" }] },
+    { ...provider, evidencias: [{ pagina: 1, trecho: "Empresa de Teste" }] },
+    { ...provider, telefone: "9999999" },
+  ];
+  mocks.generate.mockResolvedValue({ output });
+  const result = await analyzePgrDocument({ pdfDataUri: raw });
+  expect(result.prestadoresIdentificados).toContainEqual(
+    expect.objectContaining({ id: "demo", nome: "Empresa de Teste", telefone: "" })
+  );
+  expect(result.prestadoresIdentificados?.some((p) => p.telefone === "9999999")).toBe(false);
+});
+it("recusa texto vazio e registra falha de OCR quando o documento não tem leitura", async () => {
+  await expect(analyzePgrDocument({ pdfDataUri: " " })).rejects.toThrow("Texto");
+  mocks.generate.mockRejectedValue(Error("offline"));
+  const result = await analyzePgrDocument({
+    pdfDataUri: "data:image/png;base64,aGVsbG8=",
+    allowClinical: true,
+  });
+  expect(result.leitura.falhaOcr).toBe("unreadable");
+});
+it("aborta a análise sem parecer técnico quando esgota o tempo de resposta", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.generate.mockImplementation(() => new Promise(() => {}));
+    const run = analyzePgrDocument({ pdfDataUri: "PGR\n" + text });
+    await vi.runAllTimersAsync();
+    expect((await run).analiseAgente?.status).toBe("indisponivel");
+    expect(mocks.generate.mock.calls[0][0].abortSignal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

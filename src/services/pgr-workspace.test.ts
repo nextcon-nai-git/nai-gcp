@@ -493,3 +493,81 @@ describe("NAI importa: privacidade clínica", () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe("Proteção de rascunhos e acervo", () => {
+  const engineer: AuthContext = {
+    ...user,
+    role: "ENGINEER",
+    tenantId: params.companyId,
+    servedCompanies: [params.companyId, "missing"],
+  };
+  const draft = () => memory.records.get("nai_importa_drafts/" + draftId)!;
+  it("não expõe empresas ausentes nem mantém a análise bloqueada após falha", async () => {
+    const { getPgrCompanies } = await import("./pgr-workspace");
+    expect((await getPgrCompanies(engineer)).map((c) => c.id)).toEqual([params.companyId]);
+    const prepare = () => preparePgrDraft(user, bytes, "application/pdf", "teste.pdf");
+    await expect(preparePgrDraft(user, bytes, "text/plain", "a")).rejects.toThrow("PDF");
+    await expect(
+      preparePgrDraft(user, Buffer.alloc(0), "application/pdf", "a")
+    ).rejects.toMatchObject({ status: 413 });
+    memory.analyze.mockRejectedValueOnce(Error("provider"));
+    await expect(prepare()).rejects.toThrow("provider");
+    const pending = entries("nai_importa_drafts").find(([, data]) => data.busyUntil === 0)![1];
+    pending.busyUntil = Date.now() + 60000;
+    await expect(prepare()).rejects.toMatchObject({ status: 429 });
+    expect(memory.analyze).toHaveBeenCalledOnce();
+  });
+  it("valida prazo, confirmação, função do operador, tipo de arquivo e expiração", async () => {
+    await expect(savePgrDraft(user, { ...params, confirmed: false }, bytes)).rejects.toThrow(
+      "Confirme"
+    );
+    await expect(savePgrDraft(user, { ...params, dueDate: "2026-02-29" }, bytes)).rejects.toThrow(
+      "Prazo"
+    );
+    await expect(
+      savePgrDraft(engineer, { ...params, createCompany: true }, bytes)
+    ).rejects.toMatchObject({ status: 403 });
+    draft().mime = "application/zip";
+    await expect(savePgrDraft(user, params, bytes)).rejects.toThrow("Formato");
+    draft().expiresAtMs = 0;
+    await expect(savePgrDraft(user, params, bytes)).rejects.toMatchObject({ status: 410 });
+    expect(memory.upload).not.toHaveBeenCalled();
+  });
+  it("reaproveita arquivo idêntico, sem aceitar duplicação de cadastro concorrente", async () => {
+    seed(makeImportAnalysis("ASO"));
+    memory.records.delete(companyPath);
+    memory.upload.mockImplementationOnce(async () => {
+      memory.records.set(companyPath, { ...IMPORT_TEST_COMPANY });
+      memory.setStoredBytes(bytes);
+      throw Error("exists");
+    });
+    await expect(
+      savePgrDraft(user, { ...params, createCompany: true }, bytes)
+    ).rejects.toMatchObject({ status: 409 });
+    memory.upload.mockRejectedValueOnce(Error("exists"));
+    expect((await savePgrDraft(user, params, bytes)).alreadySaved).toBe(false);
+    memory.records.delete(companyPath + "/clinical_records/import_" + hash);
+    await expect(savePgrDraft(user, params, bytes)).rejects.toMatchObject({ status: 503 });
+  });
+  it("não grava cards se a empresa desaparecer ou a leitura do original for divergente", async () => {
+    seed(makeImportAnalysis("ASO"));
+    memory.upload.mockResolvedValueOnce(undefined);
+    await expect(savePgrDraft(user, params, bytes)).rejects.toMatchObject({ status: 503 });
+    memory.upload.mockImplementationOnce(async () => {
+      memory.setStoredBytes(bytes);
+      memory.records.delete(companyPath);
+    });
+    await expect(savePgrDraft(user, params, bytes)).rejects.toThrow("removido");
+    expect(entries(companyPath + "/pgr_cards")).toHaveLength(0);
+  });
+  it("não vincula identidade por suposição quando falta parte do cadastro", async () => {
+    for (let i = 0; i < 5001; i++) {
+      memory.records.set("providers/p" + i, { name: "Fornecedor " + i });
+      memory.records.set("companies/c" + i, { name: "Unidade " + i });
+    }
+    await expect(savePgrDraft(user, { ...params, createCompany: true }, bytes)).rejects.toThrow(
+      "Confira o cadastro"
+    );
+    await expect(savePgrDraft(user, params, bytes)).rejects.toThrow("todos os prestadores");
+  });
+});

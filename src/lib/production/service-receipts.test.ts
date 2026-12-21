@@ -438,3 +438,82 @@ describe("service-to-receipt projection", () => {
     expect(result.summary.billedCents).toBe(0);
   });
 });
+
+describe("integridade de vínculos por ocorrência", () => {
+  it("confere títulos, recebimentos e serviços antes de desfazer uma associação", async () => {
+    const { central, finance } = fixture();
+    const { validateServiceAllocationCommand: validate, serviceAllocationOriginIssues: issues } =
+      await import("./service-allocation-validation");
+    const common = {
+      requestId: "11111111-1111-4111-8111-111111111111",
+      expectedVersion: finance.version,
+      expectedCentralVersion: central.version,
+      reviewed: true as const,
+      reason: "Conferência manual",
+    };
+    for (const action of ["voidServiceReceiptAllocation", "voidServiceTitleAllocation"] as const) {
+      expect(() => validate(central, finance, { ...common, action, id: "missing" })).toThrow(
+        /não encontrada/
+      );
+    }
+    expect(() =>
+      validate(central, finance, {
+        ...common,
+        action: "voidServiceReceiptAllocation",
+        id: "receipt0",
+      })
+    ).not.toThrow();
+    expect(() =>
+      validate(central, finance, {
+        ...common,
+        action: "unlinkProductionService",
+        serviceId: "missing",
+      })
+    ).toThrow(/Vínculo/);
+    const { recordId, cycleId, taskId, sourceFingerprint } = finance.serviceBillingAllocations[0];
+    const link = {
+      recordId,
+      cycleId,
+      taskId,
+      sourceFingerprint,
+      serviceId: "missing",
+      evidence: "Associação revisada",
+    };
+    expect(() =>
+      validate(central, finance, { ...common, action: "linkProductionService", ...link })
+    ).toThrow(/serviço financeiro/);
+    central.records.push({ ...central.records[0], id: "duplicate" });
+    expect(issues(central, finance, link, { serviceId: "missing" }).join(" ")).toMatch(
+      /mais de um registro/
+    );
+  });
+  it("confere o histórico antes de revisar e não encerra uma distribuição inválida", async () => {
+    const { central, finance, record } = fixture();
+    const { guardServiceAssociations: guard } = await import("./service-mutation-guard");
+    const common = {
+      recordId: record.id,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      expectedVersion: central.version,
+    };
+    const revise = CommandSchema.parse({
+      ...common,
+      action: "revise",
+      terms: record.revisions[0].terms,
+      effectiveOn: "2026-11-01",
+      evidence: "Conferência documental",
+      reviewed: true,
+    });
+    expect(() => guard(central, structuredClone(central), finance, revise)).not.toThrow();
+    const changed = structuredClone(central);
+    changed.records[0].cycles[0].tasks[0].obligation.title = "Alterado";
+    expect(() => guard(central, changed, finance, revise)).toThrow();
+    finance.serviceSettlementAllocations[0].principalCents = 5000000;
+    const close = CommandSchema.parse({
+      ...common,
+      action: "active",
+      active: false,
+      reason: "Encerramento aprovado",
+    });
+    expect(() => guard(central, central, finance, close)).toThrow();
+  });
+});

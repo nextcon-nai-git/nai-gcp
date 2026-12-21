@@ -853,3 +853,49 @@ it("returns cancelled service billing to the unbilled queue while preserving its
   expect(b.titles).toHaveLength(2);
   expect(b.titles[0].status).toBe("cancelled");
 });
+
+describe("limites de lançamento e conciliação", () => {
+  it("evita valores fora do limite, parcelas vazias e edição de um título aprovado", () => {
+    const b = base();
+    expect(() => parseBrl("1000000000,01")).toThrow(/limite/);
+    expect(() => run(b, { action: "account", name: "Banco de teste" })).toThrow(/cadastrada/);
+    expect(() =>
+      run(b, { action: "editTitle", id: b.titles[0].id, data, reason: "Valor revisado" })
+    ).toThrow(/rascunhos/);
+    expect(() =>
+      run(emptyFinanceBook(), {
+        action: "installments",
+        count: 3,
+        data: { ...data, amountCents: 2 },
+      })
+    ).toThrow(/insuficiente/);
+    expect(() => settle(b, 40)).toThrow(/retenções/);
+  });
+  it("atualiza o orçamento do mesmo centro sem duplicar lançamentos", () => {
+    const budget = (amountCents: number) => ({
+      action: "budget",
+      data: { month: "2026-11", center: "SST", amountCents },
+    });
+    const next = run(run(emptyFinanceBook(), budget(1000)), budget(2000));
+    expect(next.budgets).toMatchObject([{ center: "SST", amountCents: 2000 }]);
+  });
+  it("desfaz os dois lados da transferência e impede reconciliação repetida", () => {
+    let b = run(base(), { action: "account", name: "Banco B" });
+    for (const [i, amountCents] of [-1500, 1500].entries())
+      b = run(b, {
+        action: "bank",
+        accountId: b.accounts[i].id,
+        rows: [{ bankId: "mov-" + i, date: "2026-10-10", amountCents, memo: "Transferência" }],
+      });
+    const transfer = {
+      action: "transfer",
+      id: b.bank[0].id,
+      peerId: b.bank[1].id,
+      reason: "Transferência interna",
+    };
+    b = run(b, transfer);
+    expect(() => run(b, transfer)).toThrow(/movimentos livres/);
+    const next = run(b, { action: "unmatch", id: transfer.id, reason: "Revisar movimentos" });
+    expect(next.bank.map((row) => row.transferPeer)).toEqual([null, null]);
+  });
+});

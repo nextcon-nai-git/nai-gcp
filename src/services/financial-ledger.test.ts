@@ -106,3 +106,9 @@ describe("private ledger persistence", () => {
     expect((await readLedger(admin, first.book.id)).rows[0].amountCents).toBe(100);
   });
 });
+
+it("recusa dados estruturados inválidos antes de persistir o arquivo", async () => {
+  await expect(saveLedger(admin, { ...data, rows: [] }, pdf)).rejects.toThrow(
+    /estruturado inválido/
+  );
+});

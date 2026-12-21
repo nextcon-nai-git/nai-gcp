@@ -742,3 +742,47 @@ describe("vínculo clínico de ASO à fila", () => {
     expect(state.records.get(clinicalPath)?.clinicalReview).toBeUndefined();
   });
 });
+
+describe("Revalidação do original na consulta", () => {
+  it("recusa vínculos inválidos ou unidade indisponível", async () => {
+    await expect(
+      readClinicalAsoOriginal(user, { ...reviewInput, companyId: "/" })
+    ).rejects.toMatchObject({ status: 400 });
+    state.records.delete(companyPath);
+    await expect(readClinicalAsoOriginal(user, reviewInput)).rejects.toMatchObject({ status: 404 });
+  });
+  it("não assume a preservação de um ASO sem cópia ou com geração inválida", async () => {
+    const data = state.records.get(clinicalPath)!;
+    data.storageGeneration = "changed";
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toThrow("geração");
+    data.storagePath = "outro.pdf";
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toThrow("preservado");
+    state.records.delete(clinicalPath);
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toMatchObject({ status: 409 });
+    await expect(completeClinicalAppointmentWithAso(user, completeInput)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+  it("reconfere o vínculo, status, identidade e unicidade do atendimento", async () => {
+    for (const [path, change] of [
+      [employeePath, { companyId: "other" }],
+      [appointmentPath, { status: "Cancelado" }],
+      [appointmentPath, { colaborador_nome: "Outro" }],
+      [clinicalPath, { linkedAppointmentId: "other" }],
+    ] as const) {
+      const old = state.records.get(path)!;
+      state.records.set(path, { ...old, ...change });
+      await expect(reviewClinicalAso(user, reviewInput)).rejects.toMatchObject({ status: 409 });
+      state.records.set(path, old);
+    }
+    await reviewClinicalAso(user, reviewInput);
+    const prior = state.records.get(clinicalPath)!.clinicalReview as Record<string, unknown>;
+    prior.reviewerUid = "other";
+    await expect(reviewClinicalAso(user, reviewInput)).rejects.toThrow("revisão clínica vinculada");
+    state.records.delete(appointmentPath);
+    await expect(completeClinicalAppointmentWithAso(user, completeInput)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(state.records.has(auditPath)).toBe(false);
+  });
+});

@@ -290,3 +290,25 @@ describe("origem S-2220 exclusivamente ASO conferido", () => {
     expect(() => createS2220DraftFromReviewedAso(card, identity)).toThrow();
   });
 });
+it("exige ID no serializador e recusa documento de outro tipo ou com atributos externos", async () => {
+  expect(() => buildEsocialEventXml(currentEventFixture("S2220"))).toThrow("identificador");
+  const { xml } = await generate("S2220");
+  for (const [input, message] of [
+    ["<outro/>", "único eSocial"],
+    [xml.replace("<ideEvento>", '<ideEvento xmlns="urn:externo">'), "Namespace externo"],
+    [
+      xml.replace("<ideEvento>", '<ideEvento xmlns:x="urn:externo" x:ref="anexo">'),
+      "Atributo de namespace",
+    ],
+    [xml.replace("<ideEvento>", '<ideEvento href="anexo">'), "Referência externa"],
+    [xml.replace(/ Id="[^"]+"/, ""), "Identificador"],
+    ["<eSocial>", "Não foi possível validar"],
+  ])
+    await expect(validateEsocialXml(input, { allowUnsigned: true })).rejects.toThrow(message);
+});
+it("recusa exclusão se o CPF informado não for válido", async () => {
+  const { xml } = await generate("S3000");
+  await expect(
+    validateEsocialXml(xml.replace(/<cpfTrab>\d+/, "<cpfTrab>12345678900"), { allowUnsigned: true })
+  ).rejects.toThrow("Exclusão");
+});

@@ -844,3 +844,31 @@ describe("verified native finance references", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+it("isola a sessão do conector sem expor as credenciais", async () => {
+  const { omieConnectorSession } = await import("./omie-financial");
+  await expect(connectOmie(admin, {})).rejects.toThrow("App Key");
+  await expect(omieConnectorSession(admin)).rejects.toMatchObject({ status: 409 });
+  storage.data = JSON.stringify(saved);
+  const session = await omieConnectorSession(admin);
+  expect(JSON.stringify(session)).not.toContain(credentials.appSecret);
+  expect(session.scope).toMatch(/^[a-f0-9]{64}$/);
+  fetchMock.mockResolvedValueOnce(response({ nCodCC: 1 }));
+  expect(await session.call("accountDetail", { nCodCC: 1 })).toMatchObject({ nCodCC: 1 });
+  storage.data = "{";
+  await expect(omieStatus(admin)).rejects.toThrow();
+});
+it("avisa sobre despesas positivas e classificação insuficiente", async () => {
+  storage.data = JSON.stringify(saved);
+  fetchMock.mockResolvedValueOnce(
+    response({
+      listaDRE: [
+        { ...dreRow, valor: 100 },
+        { ...dreRow, dreConta: "Outros", categoria: "Outros" },
+      ],
+    })
+  );
+  const report = await listOmieDre(admin, dreQuery);
+  expect(report.warnings.join(" ")).toMatch(/positivos em contas/);
+  expect(report.warnings.join(" ")).toMatch(/não foram atribuídos/);
+});
