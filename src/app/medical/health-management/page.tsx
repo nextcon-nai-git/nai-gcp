@@ -14,50 +14,74 @@ import { PsychosocialTab } from "@/components/medical/tabs/PsychosocialTab";
 import { NewAttendanceModal } from "@/components/medical/modals/NewAttendanceModal";
 import { nursingAttendanceDate } from "@/lib/medical/nursing-attendance";
 import { useSgi } from "@/contexts/sgi-context";
+import {
+  canViewClinicalCompany,
+  hasClinicalRole,
+  isGlobalAdministrator,
+} from "@/lib/auth/view-access";
 
 export default function HealthManagementUnified() {
-  const db = useFirestore();
-  const { role, isUserLoading } = useUser();
+  const profile = useUser();
+  const { user, role, isUserLoading, userError, companyId, tenantId, servedCompanies } = profile;
   const { activeClientId, isGlobalStaff } = useSgi();
-  const canRead = [
-    "SUPER_ADMIN",
-    "ADMIN",
-    "DOCTOR",
-    "NURSE",
-    "HEALTH_PROFESSIONAL",
-    "PROVIDER",
-  ].includes(role || "");
+  if (isUserLoading) return <p role="status">Carregando acesso clínico...</p>;
+  if (!user?.uid || userError || !hasClinicalRole(role))
+    return <p role="alert">Seu perfil não pode consultar dados clínicos.</p>;
+  const globalAccess = isGlobalStaff && isGlobalAdministrator(profile);
+  if (activeClientId === "all" ? !globalAccess : !canViewClinicalCompany(profile, activeClientId))
+    return <p role="status">Selecione uma empresa autorizada para consultar os atendimentos.</p>;
+
+  // Remount subscriptions, tabs and any unfinished clinical form together.
+  return (
+    <ClinicalSession
+      key={JSON.stringify([
+        user.uid,
+        role,
+        companyId,
+        tenantId,
+        servedCompanies,
+        activeClientId,
+        globalAccess,
+      ])}
+      activeClientId={activeClientId}
+    />
+  );
+}
+
+function ClinicalSession({ activeClientId }: { activeClientId: string }) {
+  const db = useFirestore();
   const [period, setPeriod] = React.useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   });
   const attendancesQuery = useMemoFirebase(() => {
-    if (!db || !canRead || isUserLoading || !activeClientId || activeClientId === "unauthorized")
-      return null;
-    if (activeClientId === "all" && !isGlobalStaff) return null;
     return query(
       collection(db, "nursing_attendances"),
       ...(activeClientId === "all" ? [] : [where("companyId", "==", activeClientId)]),
       orderBy("timestamp", "desc"),
       limit(200)
     );
-  }, [db, canRead, isUserLoading, activeClientId, isGlobalStaff]);
-  const { data, isLoading, error } = useCollection(attendancesQuery);
+  }, [db, activeClientId]);
+  const { data, isLoading, error } = useCollection(attendancesQuery, { permissionErrors: "local" });
   const attendances = React.useMemo(
     () =>
       (data || []).filter((item) => {
+        if (activeClientId !== "all" && item.companyId !== activeClientId) return false;
         const date = nursingAttendanceDate(item);
         return (
           date && `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}` === period
         );
       }),
-    [data, period]
+    [data, period, activeClientId]
   );
 
-  if (isUserLoading) return <p role="status">Carregando acesso clínico...</p>;
-  if (!canRead) return <p role="alert">Seu perfil não pode consultar dados clínicos.</p>;
-  if (!attendancesQuery)
-    return <p role="status">Selecione uma empresa autorizada para consultar os atendimentos.</p>;
+  if (error && "code" in error && error.code === "permission-denied")
+    return (
+      <p role="alert">
+        A consulta foi negada pelas regras de acesso. Confira o perfil autorizado e a empresa
+        selecionada. Essa falha não significa ausência de registros.
+      </p>
+    );
 
   return (
     <div className="space-y-8 pb-12">
@@ -116,9 +140,7 @@ export default function HealthManagementUnified() {
             <p role="alert" className="p-6">
               {"code" in error && error.code === "failed-precondition"
                 ? "A consulta depende de um índice do banco de dados. A equipe técnica deve conferir os índices publicados para empresa e data."
-                : "code" in error && error.code === "permission-denied"
-                  ? "A consulta foi negada pelas regras de acesso. Confira o perfil autorizado e a empresa selecionada."
-                  : "Não foi possível consultar os atendimentos. Verifique seu acesso e tente novamente."}{" "}
+                : "Não foi possível consultar os atendimentos. Verifique seu acesso e tente novamente."}{" "}
               Essa falha não significa ausência de registros.
             </p>
           ) : (

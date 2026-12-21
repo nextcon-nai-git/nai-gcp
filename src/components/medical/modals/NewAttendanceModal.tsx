@@ -36,13 +36,17 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
-import { Checkbox } from "@/components/ui/checkbox";
 import { useCompanyDirectory } from "@/hooks/use-company-directory";
 import { useToast } from "@/hooks/use-toast";
 import { useUser, useFirestore, useMemoFirebase, useCollection } from "@/firebase";
 import { collection, addDoc, serverTimestamp, query, orderBy } from "firebase/firestore";
 import { useSgi } from "@/contexts/sgi-context";
-import { useForm } from "react-hook-form";
+import {
+  canViewClinicalCompany,
+  hasClinicalRole,
+  isGlobalAdministrator,
+} from "@/lib/auth/view-access";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Input } from "@/components/ui/input";
 import {
@@ -85,10 +89,30 @@ const CARE_LINE_GROUPS = [
 ] as const;
 
 export function NewAttendanceModal() {
+  const profile = useUser();
+  const { user, role, isUserLoading, userError, tenantId, companyId, servedCompanies } = profile;
+  if (!user?.uid || isUserLoading || userError || !hasClinicalRole(role)) return null;
+  return (
+    <AttendanceForm
+      profile={profile}
+      key={JSON.stringify([user.uid, role, tenantId, companyId, servedCompanies])}
+    />
+  );
+}
+
+function AttendanceForm({ profile }: { profile: ReturnType<typeof useUser> }) {
+  const { user } = profile;
   const { toast } = useToast();
-  const { user, role } = useUser();
   const db = useFirestore();
   const { isGlobalStaff, authorizedCompanies } = useSgi();
+  const mounted = React.useRef(true);
+  const saving = React.useRef(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const [isOpen, setIsOpen] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -105,43 +129,80 @@ export function NewAttendanceModal() {
     },
   });
 
-  const canRead = [
-    "SUPER_ADMIN",
-    "ADMIN",
-    "DOCTOR",
-    "NURSE",
-    "HEALTH_PROFESSIONAL",
-    "PROVIDER",
-  ].includes(role || "");
+  const directoryIds = React.useMemo(
+    () => authorizedCompanies.filter((id) => canViewClinicalCompany(profile, id)),
+    [authorizedCompanies, profile]
+  );
   const {
     data: companies,
     isLoading: loadingCompanies,
     error: companiesError,
-  } = useCompanyDirectory(db, user?.uid, isGlobalStaff, authorizedCompanies, canRead);
+  } = useCompanyDirectory(
+    db,
+    user?.uid,
+    isGlobalStaff && isGlobalAdministrator(profile),
+    directoryIds
+  );
 
-  const companyId = form.watch("companyId");
+  const [companyId, conduct, careLines] = useWatch({
+    control: form.control,
+    name: ["companyId", "conduct", "care_lines"],
+  });
+  const authorized = canViewClinicalCompany(profile, companyId);
   const employeesQuery = useMemoFirebase(
     () =>
-      !db || !companyId || !canRead || !companies.some((company) => company.id === companyId)
+      !db ||
+      !authorized ||
+      !companies.some((company) => company.id === companyId && !company.isDeleted)
         ? null
         : query(collection(db, "companies", companyId, "employees"), orderBy("name", "asc")),
-    [db, companyId, companies, canRead]
+    [db, companyId, companies, authorized]
   );
-  const { data: employees, isLoading: loadingEmployees } = useCollection(employeesQuery);
+  const {
+    data: employees,
+    isLoading: loadingEmployees,
+    error: employeesError,
+  } = useCollection(employeesQuery, { permissionErrors: "local" });
+  const patients = React.useMemo(
+    () =>
+      !employeesQuery || employeesError || loadingEmployees
+        ? []
+        : (employees || []).filter(
+            (e) => !e.isDeleted && (!e.companyId || e.companyId === companyId)
+          ),
+    [employees, employeesQuery, employeesError, loadingEmployees, companyId]
+  );
+
+  function resetPatientDetails() {
+    form.setValue("complaint", "");
+    form.setValue("conduct", "observation");
+    form.setValue("care_lines", []);
+  }
 
   async function onFormSubmit(values: NursingAttendanceValues) {
-    if (!db || isSubmitting) return;
+    if (!db || !mounted.current || saving.current) return;
+    saving.current = true;
     setIsSubmitting(true);
     try {
-      if (loadingEmployees || !companies?.some((c) => c.id === values.companyId && !c.isDeleted))
+      if (
+        !authorized ||
+        values.companyId !== companyId ||
+        values.companyId !== form.getValues("companyId") ||
+        values.employeeId !== form.getValues("employeeId") ||
+        loadingEmployees ||
+        employeesError ||
+        companiesError ||
+        !companies?.some((c) => c.id === values.companyId && !c.isDeleted)
+      )
         throw new Error("Aguarde o carregamento e selecione uma unidade disponível.");
-      const emp = employees?.find((e) => e.id === values.employeeId);
+      const emp = patients.find((e) => e.id === values.employeeId);
       const record = buildNursingAttendance(values, emp, user);
       await addDoc(collection(db, "nursing_attendances"), {
         ...record,
         createdAt: serverTimestamp(),
         timestamp: serverTimestamp(),
       });
+      if (!mounted.current) return;
       toast({
         title: "Atendimento salvo",
         description: "Registro armazenado. Nenhuma transmissão ao eSocial foi realizada.",
@@ -149,25 +210,25 @@ export function NewAttendanceModal() {
       setIsOpen(false);
       form.reset();
     } catch (error) {
+      if (!mounted.current) return;
       toast({
         variant: "destructive",
         title: "Atendimento não salvo",
         description: error instanceof Error ? error.message : "Tente novamente.",
       });
     } finally {
-      setIsSubmitting(false);
+      saving.current = false;
+      if (mounted.current) setIsSubmitting(false);
     }
   }
 
-  if (
-    !["SUPER_ADMIN", "ADMIN", "DOCTOR", "NURSE", "HEALTH_PROFESSIONAL", "PROVIDER"].includes(
-      role || ""
-    )
-  )
-    return null;
-
   return (
-    <Dialog open={isOpen} onOpenChange={setIsOpen}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!saving.current) setIsOpen(open);
+      }}
+    >
       <DialogTrigger asChild>
         <Button className="gradient-nextcon text-white h-11 px-8 rounded-xl font-black uppercase text-[10px] shadow-lg gap-2">
           <Plus className="size-4" /> Novo Atendimento
@@ -195,12 +256,18 @@ export function NewAttendanceModal() {
 
         <Form {...form}>
           <form
-            onSubmit={form.handleSubmit(onFormSubmit)}
+            onSubmit={(event) => void form.handleSubmit(onFormSubmit)(event)}
             className="p-8 grid grid-cols-1 lg:grid-cols-12 gap-10"
           >
             {companiesError && (
               <p role="alert" className="lg:col-span-12 text-red-700">
                 Não foi possível consultar as unidades autorizadas. Tente novamente.
+              </p>
+            )}
+            {employeesError && (
+              <p role="alert" className="lg:col-span-12 text-red-700">
+                Não foi possível consultar os pacientes da unidade. Confira o acesso antes de
+                prosseguir.
               </p>
             )}
             <div className="lg:col-span-7 space-y-8">
@@ -215,10 +282,12 @@ export function NewAttendanceModal() {
                       </FormLabel>
                       <Select
                         onValueChange={(value) => {
+                          if (field.value && field.value !== value) resetPatientDetails();
                           field.onChange(value);
                           form.setValue("employeeId", "");
                         }}
                         value={field.value}
+                        disabled={isSubmitting}
                       >
                         <FormControl>
                           <SelectTrigger className="h-12 rounded-xl bg-slate-50 border-none font-bold shadow-inner">
@@ -248,9 +317,14 @@ export function NewAttendanceModal() {
                         Paciente
                       </FormLabel>
                       <Select
-                        onValueChange={field.onChange}
+                        onValueChange={(value) => {
+                          if (field.value && field.value !== value) resetPatientDetails();
+                          field.onChange(value);
+                        }}
                         value={field.value}
-                        disabled={!companyId || loadingEmployees}
+                        disabled={
+                          !authorized || loadingEmployees || !!employeesError || isSubmitting
+                        }
                       >
                         <FormControl>
                           <SelectTrigger className="h-12 rounded-xl bg-slate-50 border-none font-bold shadow-inner">
@@ -258,7 +332,7 @@ export function NewAttendanceModal() {
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          {employees?.map((e) => (
+                          {patients.map((e) => (
                             <SelectItem key={e.id} value={e.id}>
                               {e.name}
                             </SelectItem>
@@ -313,11 +387,11 @@ export function NewAttendanceModal() {
                     <Button
                       key={c}
                       type="button"
-                      variant={form.watch("conduct") === c ? "default" : "outline"}
+                      variant={conduct === c ? "default" : "outline"}
                       onClick={() => form.setValue("conduct", c)}
                       className={cn(
                         "flex-1 h-11 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
-                        form.watch("conduct") === c ? "bg-primary" : "border-slate-100 bg-slate-50"
+                        conduct === c ? "bg-primary" : "border-slate-100 bg-slate-50"
                       )}
                     >
                       {c === "observation" ? "Observação" : c === "work" ? "Retorno" : "Emergência"}
@@ -350,7 +424,7 @@ export function NewAttendanceModal() {
                             >
                               <input
                                 type="checkbox"
-                                checked={(form.watch("care_lines") || []).includes(item.id)}
+                                checked={(careLines || []).includes(item.id)}
                                 onChange={(event) => {
                                   const current = form.getValues("care_lines") || [];
                                   form.setValue(
@@ -376,7 +450,13 @@ export function NewAttendanceModal() {
             <div className="lg:col-span-12 pt-8 border-t flex flex-col items-center gap-4">
               <Button
                 type="submit"
-                disabled={isSubmitting || loadingEmployees || loadingCompanies || !!companiesError}
+                disabled={
+                  isSubmitting ||
+                  loadingEmployees ||
+                  loadingCompanies ||
+                  !!companiesError ||
+                  !!employeesError
+                }
                 className="w-full h-16 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3"
               >
                 {isSubmitting ? (

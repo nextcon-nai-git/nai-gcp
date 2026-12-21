@@ -41,8 +41,10 @@ import { useCompanyDirectory } from "@/hooks/use-company-directory";
 import { useSidebar } from "@/components/ui/sidebar";
 import { GlobalCommandPalette } from "@/components/layout/global-command-palette";
 import { isBritaniaSite, BRITANIA_ANCHOR, BRITANIA_GROUP_NAME } from "@/lib/britania-group";
+import { useCompanyInput } from "./top-nav-company-input";
 
 type HeaderMenu = "new" | "account" | "company";
+const GLOBAL_OPTION = "Rede Global (Filtro Zero)";
 
 /**
  * TOPNAV v3.1 - GESTÃO MESTRE MULTI-TENANT & CLIENT SELECTION
@@ -94,18 +96,25 @@ export function TopNav() {
   } = useSgi();
   const { toggleSidebar } = useSidebar();
   const [commandOpen, setCommandOpen] = React.useState(false);
-  const [openMenu, setOpenMenu] = React.useState<HeaderMenu | null>(null);
+  const [opened, setOpenMenu] = React.useState<{
+    menu: HeaderMenu;
+    directory?: string | null;
+  } | null>(null);
+  const openMenu = opened?.menu;
   const activeMenu = React.useRef<HeaderMenu | null>(null);
   const pendingCommand = React.useRef<HeaderMenu | null>(null);
   const newTrigger = React.useRef<HTMLButtonElement>(null);
   const accountTrigger = React.useRef<HTMLButtonElement>(null);
   const companyTrigger = React.useRef<HTMLButtonElement>(null);
+  const companyInput = useCompanyInput();
   const commandReturnFocus = React.useRef<HTMLElement | null>(null);
   const [isOnline, setIsOnline] = React.useState(true);
 
-  const handleMenuOpenChange = (menu: HeaderMenu, open: boolean) => {
+  const handleMenuOpenChange = (menu: HeaderMenu, open: boolean, directory?: string | null) => {
     if (open) activeMenu.current = menu;
-    setOpenMenu((current) => (open ? menu : current === menu ? null : current));
+    setOpenMenu((current) =>
+      open ? { menu, directory } : current?.menu === menu ? null : current
+    );
   };
   const openCommand = React.useCallback((trigger?: HTMLElement) => {
     if (pendingCommand.current) return;
@@ -138,6 +147,7 @@ export function TopNav() {
     }
   }, []);
   const handleMenuCloseAutoFocus = (menu: HeaderMenu, event: Event) => {
+    if (menu === "company") companyInput.reset();
     if (activeMenu.current === menu) activeMenu.current = null;
     if (pendingCommand.current !== menu) return;
     pendingCommand.current = null;
@@ -206,9 +216,46 @@ export function TopNav() {
     error: directoryError,
   } = useCompanyDirectory(db, user?.uid, canBrowseAllCompanies, authorizedCompanies, !isSgiLoading);
   const filteredCompanies = React.useMemo(
-    () => companies.filter((company) => company.active !== false),
-    [companies]
+    () =>
+      companies.filter(
+        (company) =>
+          company.active !== false &&
+          !company.isDeleted &&
+          !!company.id.trim() &&
+          company.id !== "all" &&
+          company.id !== "unauthorized" &&
+          (canBrowseAllCompanies || authorizedCompanies.includes(company.id))
+      ),
+    [companies, canBrowseAllCompanies, authorizedCompanies]
   );
+  const companyOptions = React.useMemo(
+    () =>
+      filteredCompanies
+        .filter((c) => !isGlobalStaff || !isBritaniaSite(c) || c.id === BRITANIA_ANCHOR)
+        .map((c) => ({
+          id: c.id,
+          label:
+            isGlobalStaff && c.id === BRITANIA_ANCHOR
+              ? BRITANIA_GROUP_NAME
+              : c.displayName || c.name || c.razaoSocial || c.id,
+          location: c.city ? `(${c.city}/${c.state || "BR"})` : "",
+        })),
+    [filteredCompanies, isGlobalStaff]
+  );
+
+  // Close on a new account, scope or visible row order. Identical Firestore
+  // snapshots must leave an in-flight click and the keyboard focus untouched.
+  const directoryVersion =
+    !user?.uid || isSigningOut || isSgiLoading || directoryLoading || directoryError
+      ? null
+      : JSON.stringify([
+          user.uid,
+          activeClientId,
+          canBrowseAllCompanies,
+          isGlobalStaff,
+          companyOptions,
+        ]);
+  if (openMenu === "company" && opened?.directory !== directoryVersion) setOpenMenu(null);
 
   const activeCompanyName = React.useMemo(() => {
     if (directoryError) return "Não foi possível carregar unidades";
@@ -229,14 +276,10 @@ export function TopNav() {
   ]);
 
   const handleClientChange = (newClientId: string) => {
-    if (isSgiLoading || directoryLoading || directoryError) return;
+    if (!directoryVersion) return;
     if (newClientId === "all") {
       if (!canBrowseAllCompanies) return;
-    } else if (
-      !filteredCompanies.some((company) => company.id === newClientId) ||
-      (!canBrowseAllCompanies && !authorizedCompanies.includes(newClientId))
-    )
-      return;
+    } else if (!companyOptions.some((company) => company.id === newClientId)) return;
     setActiveClientId(newClientId);
 
     // Most modules react to SGI context and must keep their current route.
@@ -297,13 +340,16 @@ export function TopNav() {
 
       {/* Seletor de Unidades & Barra de Pesquisa Responsiva */}
       <div className="flex-1 max-w-xl mx-1 md:mx-4 flex items-center gap-2 md:gap-4 min-w-0">
-        <div className="flex-1 sm:w-72 md:w-80 min-w-0 animate-in fade-in zoom-in-95">
+        <div className="flex-1 sm:w-72 md:w-80 min-w-0">
           <Select
             value={activeClientId}
             open={openMenu === "company"}
-            onOpenChange={(open) => handleMenuOpenChange("company", open)}
+            onOpenChange={(open) => {
+              companyInput.reset();
+              handleMenuOpenChange("company", open, directoryVersion);
+            }}
             onValueChange={handleClientChange}
-            disabled={isSgiLoading || directoryLoading || !!directoryError}
+            disabled={!directoryVersion}
           >
             <SelectTrigger
               ref={companyTrigger}
@@ -316,43 +362,39 @@ export function TopNav() {
               </div>
             </SelectTrigger>
             <SelectContent
+              {...companyInput.pointerEvents}
+              onKeyDownCapture={companyInput.onKeyDownCapture}
               onCloseAutoFocus={(event) => handleMenuCloseAutoFocus("company", event)}
-              className="rounded-xl border border-slate-200 shadow-2xl max-h-96 overflow-y-auto w-80"
+              className={`animate-none! rounded-xl border border-slate-200 shadow-2xl max-h-[min(24rem,var(--radix-select-content-available-height))] w-80 max-w-[calc(100vw-1rem)] ${canBrowseAllCompanies ? "[&_[data-radix-select-viewport]]:scroll-pt-12" : ""}`}
             >
               {canBrowseAllCompanies && (
                 <SelectItem
                   value="all"
-                  className="text-[10px] font-black uppercase text-primary border-b border-slate-100 py-2.5 cursor-pointer"
+                  textValue={GLOBAL_OPTION}
+                  data-company-label={GLOBAL_OPTION}
+                  className="sticky top-0 z-10 min-h-11 bg-popover text-[10px] font-black uppercase text-primary border-b border-slate-100 py-2.5 cursor-pointer"
                 >
-                  🌐 Rede Global (Filtro Zero)
+                  🌐 {GLOBAL_OPTION}
                 </SelectItem>
               )}
-              {filteredCompanies
-                .filter(
-                  (c) => c && (!isGlobalStaff || !isBritaniaSite(c) || c.id === BRITANIA_ANCHOR)
-                )
-                .map((c) => {
-                  const label =
-                    isGlobalStaff && c.id === BRITANIA_ANCHOR
-                      ? BRITANIA_GROUP_NAME
-                      : c?.displayName || c?.name || c?.razaoSocial || c?.id || "Empresa";
-                  return (
-                    <SelectItem
-                      key={c.id}
-                      value={c.id}
-                      className="text-[9px] font-bold uppercase py-2 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between w-full gap-2">
-                        <span className="truncate">{label}</span>
-                        {c.city && (
-                          <span className="text-[8px] font-medium text-slate-400 lowercase shrink-0">
-                            ({c.city}/{c.state || "BR"})
-                          </span>
-                        )}
-                      </div>
-                    </SelectItem>
-                  );
-                })}
+              {companyOptions.map(({ id, label, location }) => (
+                <SelectItem
+                  key={id}
+                  value={id}
+                  textValue={label}
+                  data-company-label={label}
+                  className="text-[9px] font-bold uppercase py-2 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between w-full gap-2">
+                    <span className="truncate">{label}</span>
+                    {location && (
+                      <span className="text-[8px] font-medium text-slate-400 lowercase shrink-0">
+                        {location}
+                      </span>
+                    )}
+                  </div>
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

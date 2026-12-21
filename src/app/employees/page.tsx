@@ -12,36 +12,29 @@ import {
 
 import * as React from "react";
 import {
-  Users,
   UserPlus,
   Search,
   Loader2,
-  MoreVertical,
   Trash2,
-  Pencil,
   CheckCircle2,
-  AlertCircle,
   Sparkles,
-  Zap,
-  Globe,
   Stethoscope,
-  Calendar,
   AlertTriangle,
   HeartPulse,
   ChevronRight,
   ClipboardList,
-  ShieldCheck,
-  Activity,
   FileText,
   Clock,
-  Building2,
   TrendingUp,
   BarChart3,
   Plus,
   Save,
   Paperclip,
 } from "lucide-react";
-import { DocumentUploadField } from "@/components/documents/document-upload-field";
+import {
+  DocumentUploadField,
+  type EmployeeDocument,
+} from "@/components/documents/document-upload-field";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -68,8 +61,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import {
   Sheet,
@@ -80,42 +71,21 @@ import {
   SheetTrigger,
   SheetFooter,
 } from "@/components/ui/sheet";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from "@/components/ui/form";
-import { useCollection, useUser, useMemoFirebase, useFirestore, useDoc } from "@/firebase";
+import { useCollection, useUser, useMemoFirebase, useFirestore } from "@/firebase";
 import {
   collection,
   query,
   orderBy,
-  collectionGroup,
   doc,
-  where,
   addDoc,
   updateDoc,
   arrayUnion,
   arrayRemove,
   serverTimestamp,
 } from "firebase/firestore";
-import { addDocumentNonBlocking, deleteDocumentNonBlocking } from "@/firebase/non-blocking-updates";
 import { useToast } from "@/hooks/use-toast";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod/v3";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { extractEmployeesFromText } from "@/ai/flows/employee-extraction-flow";
 import { extractDocumentAutofillData } from "@/ai/flows/document-ocr-autofill-flow";
 import { useSearchParams } from "next/navigation";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -124,22 +94,53 @@ import { ExamHistoryChart } from "@/components/medical/exam-history-chart";
 import { EXAM_REFERENCES } from "@/lib/exams-reference";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-const employeeFormSchema = z.object({
-  name: z.string().min(3, "Nome deve ter pelo menos 3 caracteres"),
-  cpf: z.string().regex(/^\d{3}\.\d{3}\.\d{3}-\d{2}$/, "CPF deve estar no formato 000.000.000-00"),
-  companyId: z.string().min(1, "Selecione uma unidade"),
-  jobTitle: z.string().min(2, "Informe o cargo"),
-  jobCbo: z.string().optional(),
-  status: z.enum(["active", "leave", "fired"]),
-});
-
-type EmployeeFormValues = z.infer<typeof employeeFormSchema>;
-
+type Employee = EmployeeEditTarget & {
+  isArchived?: boolean;
+  nextAsoDate?: unknown;
+  fitnessStatus?: string;
+  jobRole?: string;
+  cargo?: string;
+  role?: string;
+  documents?: EmployeeDocument[];
+};
+function normalized(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("pt-BR")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+function employeeTitle(emp: Employee) {
+  return (
+    [emp.job_role?.title, emp.jobTitle, emp.jobRole, emp.cargo, emp.role]
+      .find((v) => typeof v === "string" && v.trim())
+      ?.trim() || "Não definido"
+  );
+}
+function employeeKey(emp: Employee) {
+  return JSON.stringify([emp.companyId, emp.id]);
+}
+const statusDisplay = {
+  overdue: { label: "Vencido", color: "text-red-700 bg-red-100", icon: AlertTriangle },
+  soon: { label: "A vencer", color: "text-amber-800 bg-amber-100", icon: Clock },
+  regular: { label: "Regular", color: "text-emerald-700 bg-emerald-100", icon: CheckCircle2 },
+  pending: { label: "Pendente", color: "text-slate-600 bg-slate-100", icon: null },
+};
+function asoStatus(nextAsoDate: unknown, today: string): keyof typeof statusDisplay {
+  const due = dateOnly(nextAsoDate);
+  if (!due) return "pending";
+  const diffDays = (Date.parse(due + "T12:00:00Z") - Date.parse(today + "T12:00:00Z")) / 86400000;
+  return diffDays < 0 ? "overdue" : diffDays <= 30 ? "soon" : "regular";
+}
+function blankExam() {
+  return { code: "GLI", value: "", date: saoPauloDay() };
+}
 function EmployeesList() {
   const { user, role, tenantId, companyId: userCompanyId, servedCompanies } = useUser();
   const db = useFirestore();
   const { toast } = useToast();
-  const { activeClientId, isGlobalStaff, isAuthorizedProvider, canBrowseAllCompanies } = useSgi();
+  const { activeClientId, isGlobalStaff, canBrowseAllCompanies } = useSgi();
   const searchParams = useSearchParams();
   const queryFromUrl = searchParams.get("q") || "";
   const active = React.useRef(true);
@@ -147,13 +148,15 @@ function EmployeesList() {
   const extractionPending = React.useRef(false);
   const examMutationPending = React.useRef(false);
   React.useLayoutEffect(() => {
+    const generation = extractionGeneration;
     active.current = true;
     return () => {
       active.current = false;
-      extractionGeneration.current++;
+      generation.current++;
     };
   }, []);
 
+  const [statusFilter, setStatusFilter] = React.useState("all");
   const [searchTerm, setSearchTerm] = React.useState(queryFromUrl);
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
   const [employeeDraft, setEmployeeDraft] = React.useState<EmployeeDraftValues | null>(null);
@@ -162,51 +165,42 @@ function EmployeesList() {
   const [aiRawText, setAiRawText] = React.useState("");
   const [openEmployeeKey, setOpenEmployeeKey] = React.useState<string | null>(null);
   const [isAttachmentBusy, setIsAttachmentBusy] = React.useState(false);
-  const [selectedEmployee, setSelectedEmployee] = React.useState<any | null>(null);
+  const [selectedEmployee, setSelectedEmployee] = React.useState<Employee | null>(null);
   const [editingEmployee, setEditingEmployee] = React.useState<EmployeeEditTarget | null>(null);
   const [optimisticDeletedIds, setOptimisticDeletedIds] = React.useState<string[]>([]);
 
   const [isAddExamOpen, setIsAddExamOpen] = React.useState(false);
   const [isSavingExam, setIsSavingExam] = React.useState(false);
-  const [newExam, setNewExam] = React.useState({
-    code: "GLI",
-    value: "",
-    date: saoPauloDay(),
-  });
 
-  const companiesQuery = useMemoFirebase(() => {
-    if (!db || !role) return null;
-    if (isGlobalStaff) return query(collection(db, "companies"), orderBy("name", "asc"));
-    if (isAuthorizedProvider && servedCompanies.length > 0)
-      return query(collection(db, "companies"), where("__name__", "in", servedCompanies));
-    if (userCompanyId)
-      return query(collection(db, "companies"), where("__name__", "==", userCompanyId));
-    return null;
-  }, [db, userCompanyId, role, isGlobalStaff, isAuthorizedProvider, servedCompanies]);
-  const { data: companies } = useCollection(companiesQuery);
-
-  const employeesQuery = useMemoFirebase(() => {
-    if (!db || !role || activeClientId === "unauthorized") return null;
-    if (activeClientId === "all") {
-      if (!isGlobalStaff) return null;
-      return null;
-    }
-    return query(collection(db, "companies", activeClientId, "employees"), orderBy("name", "asc"));
-  }, [db, activeClientId, role, isGlobalStaff]);
-
-  const { data: scopedEmployees, isLoading: loadingScopedEmployees } =
-    useCollection(employeesQuery);
-  const [globalEmployees, setGlobalEmployees] = React.useState<any[]>([]);
-  const [loadingGlobalEmployees, setLoadingGlobalEmployees] = React.useState(false);
-  const [employeesError, setEmployeesError] = React.useState("");
-  const [employeesTruncated, setEmployeesTruncated] = React.useState(false);
+  const [newExam, setNewExam] = React.useState(blankExam);
   const [employeeReload, setEmployeeReload] = React.useState(0);
+  const archivePending = React.useRef(false);
+  const [isArchiving, setIsArchiving] = React.useState(false);
+  // Only internal staff can create an employee. Other profiles do not need the unit directory.
+  const companiesQuery = useMemoFirebase(() => {
+    if (!db || !role || !isGlobalStaff) return null;
+    return query(collection(db, "companies"), orderBy("name", "asc"));
+  }, [db, role, isGlobalStaff]);
+  const { data: companies } = useCollection<{ name?: string }>(companiesQuery);
+  const employeesQuery = useMemoFirebase(() => {
+    if (!db || !role || !activeClientId || ["all", "unauthorized"].includes(activeClientId))
+      return null;
+    return query(collection(db, "companies", activeClientId, "employees"), orderBy("name", "asc"));
+  }, [db, activeClientId, role, employeeReload]);
+  const {
+    data: scopedEmployees,
+    isLoading: loadingScopedEmployees,
+    error: scopedError,
+  } = useCollection<Employee>(employeesQuery, { permissionErrors: "local" });
+  const [globalResult, setGlobalResult] = React.useState<{
+    rows: Employee[];
+    truncated: boolean;
+    error: boolean;
+    generation: number;
+  } | null>(null);
   React.useEffect(() => {
     if (!user || activeClientId !== "all" || !isGlobalStaff) return;
     const controller = new AbortController();
-    setGlobalEmployees([]);
-    setEmployeesError("");
-    setLoadingGlobalEmployees(true);
     void (async () => {
       try {
         const token = await user.getIdToken();
@@ -218,23 +212,41 @@ function EmployeesList() {
         });
         if (!response.ok) throw new Error("unavailable");
         const data = await response.json();
+
+        if (
+          !Array.isArray(data?.employees) ||
+          data.employees.some(
+            (row: Employee | null) =>
+              !row ||
+              typeof row.id !== "string" ||
+              !row.id ||
+              typeof row.companyId !== "string" ||
+              !row.companyId ||
+              ["all", "unauthorized"].includes(row.companyId)
+          )
+        )
+          throw new Error("invalid");
         if (!controller.signal.aborted) {
-          setGlobalEmployees(data.employees);
-          setEmployeesTruncated(data.truncated);
+          setGlobalResult({
+            rows: data.employees,
+            truncated: data.truncated === true,
+            error: false,
+            generation: employeeReload,
+          });
         }
       } catch {
         if (!controller.signal.aborted)
-          setEmployeesError("Não foi possível consultar os colaboradores. Tente novamente.");
-      } finally {
-        if (!controller.signal.aborted) setLoadingGlobalEmployees(false);
+          setGlobalResult({ rows: [], truncated: false, error: true, generation: employeeReload });
       }
     })();
     return () => controller.abort();
   }, [user, activeClientId, isGlobalStaff, employeeReload]);
-  const employees = activeClientId === "all" ? globalEmployees : scopedEmployees;
-  const loadingEmployees =
-    activeClientId === "all" ? loadingGlobalEmployees : loadingScopedEmployees;
-
+  const globalView = activeClientId === "all";
+  const current = globalResult?.generation === employeeReload ? globalResult : null;
+  const noSelection = globalView ? !isGlobalStaff : !employeesQuery;
+  const failed = globalView ? current?.error : !!scopedError;
+  const employees = globalView ? current?.rows : scopedEmployees;
+  const loadingEmployees = globalView ? !current && isGlobalStaff : loadingScopedEmployees;
   const examCompany = selectedEmployee?.companyId;
   const profileCompany = tenantId?.trim() ? tenantId : userCompanyId;
   const canEditEmployee = (companyId: string) =>
@@ -267,13 +279,20 @@ function EmployeesList() {
       orderBy("date", "desc")
     );
   }, [db, selectedEmployee, canAccessExams]);
-  const { data: employeeExams, isLoading: loadingExams } = useCollection(examsQuery);
+  const {
+    data: employeeExams,
+    isLoading: loadingExams,
+    error: examsError,
+  } = useCollection(examsQuery, { permissionErrors: "local" });
 
   const handleAddExam = async () => {
     if (
       !db ||
       !user ||
       !canAccessExams ||
+      archivePending.current ||
+      loadingExams ||
+      !!examsError ||
       !selectedEmployee ||
       !newExam.value.trim() ||
       examMutationPending.current
@@ -313,7 +332,7 @@ function EmployeesList() {
       if (!active.current) return;
       toast({ title: "Exame Registrado", description: `${ref.name} salvo no histórico.` });
       setIsAddExamOpen(false);
-      setNewExam((prev) => ({ ...prev, value: "" }));
+      setNewExam(blankExam());
     } catch (e) {
       if (active.current)
         toast({
@@ -382,107 +401,103 @@ function EmployeesList() {
     }
   };
 
-  const getHealthStatus = (nextAsoDate?: string) => {
-    const due = dateOnly(nextAsoDate);
-    if (!due) return { label: "Pendente", color: "text-slate-400 bg-slate-100" };
-    const diffDays =
-      (Date.parse(due + "T12:00:00Z") - Date.parse(saoPauloDay() + "T12:00:00Z")) / 86400000;
-    if (diffDays < 0)
-      return { label: "Vencido", color: "text-red-700 bg-red-100", icon: AlertTriangle };
-    if (diffDays <= 30)
-      return { label: "A Vencer", color: "text-amber-700 bg-amber-100", icon: Clock };
-    return { label: "Regular", color: "text-emerald-700 bg-emerald-100", icon: CheckCircle2 };
-  };
-
-  const handleDeleteEmployee = async (emp: any, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (!db) return;
-
-    const confirmDelete = window.confirm(
-      `Arquivar o colaborador ${emp.name}? O histórico será preservado e o registro sairá do quadro ativo.`
-    );
-    if (!confirmDelete) return;
-
+  const handleDeleteEmployee = async (emp: Employee, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const companyId = emp.companyId;
+    if (
+      !db ||
+      !canEditEmployee(companyId) ||
+      !emp.id ||
+      archivePending.current ||
+      isAttachmentBusy ||
+      examMutationPending.current ||
+      (!globalView && activeClientId !== companyId)
+    )
+      return;
+    if (
+      !window.confirm(
+        `Arquivar o colaborador ${emp.name || "sem nome"}? O histórico será preservado e o registro sairá do quadro ativo.`
+      )
+    )
+      return;
+    archivePending.current = true;
+    setIsArchiving(true);
     try {
-      const companyId = emp.companyId || activeClientId;
-      if (!companyId || companyId === "all" || companyId === "unauthorized") {
+      const empRef = doc(db, "companies", companyId, "employees", emp.id);
+      await updateDoc(empRef, { isArchived: true, archivedAt: serverTimestamp() });
+      if (!active.current) return;
+      setOptimisticDeletedIds((prev) => [...prev, employeeKey(emp)]);
+      if (selectedEmployee && employeeKey(selectedEmployee) === employeeKey(emp)) {
+        setSelectedEmployee(null);
+        setOpenEmployeeKey(null);
+      }
+      toast({
+        title: "Colaborador arquivado",
+        description: "O histórico do colaborador foi preservado.",
+      });
+    } catch {
+      if (active.current)
         toast({
           variant: "destructive",
           title: "Erro ao arquivar",
-          description: "Empresa do colaborador não identificada.",
+          description: "Não foi possível arquivar o colaborador.",
         });
-        return;
-      }
-
-      const empRef = doc(db, "companies", companyId, "employees", emp.id);
-      await updateDoc(empRef, { isArchived: true, archivedAt: serverTimestamp() });
-      setOptimisticDeletedIds((prev) => [...prev, `${companyId}:${emp.id}`]);
-
-      toast({
-        title: "Colaborador arquivado",
-        description: `${emp.name} foi arquivado; o histórico foi preservado.`,
-      });
-      if (selectedEmployee?.id === emp.id) {
-        setSelectedEmployee(null);
-      }
-    } catch (error) {
-      toast({
-        variant: "destructive",
-        title: "Erro ao arquivar",
-        description: "Não foi possível arquivar o colaborador.",
-      });
+    } finally {
+      archivePending.current = false;
+      if (active.current) setIsArchiving(false);
     }
   };
-
-  const undefinedRoleEmployees = React.useMemo(() => {
-    if (!employees) return [];
-    return employees.filter((emp) => {
-      if (optimisticDeletedIds.includes(`${emp.companyId || activeClientId}:${emp.id}`))
-        return false;
-      const rawRole = (emp.job_role?.title || emp.jobRole || emp.role || emp.cargo || "")
-        .toLowerCase()
-        .trim();
-      return (
-        !rawRole ||
-        rawRole === "não definido" ||
-        rawRole === "nao definido" ||
-        rawRole === "não informado" ||
-        rawRole === "cargo não definido" ||
-        rawRole === "sem cargo"
-      );
-    });
-  }, [employees, optimisticDeletedIds, activeClientId]);
-
-  const filteredEmployees = React.useMemo(() => {
-    if (!employees) return [];
-    const term = searchTerm.toLowerCase();
+  const today = saoPauloDay();
+  const activeRows = React.useMemo(() => {
+    if (failed || noSelection || !employees) return [];
+    const removed = new Set(optimisticDeletedIds);
     return employees
-      .filter((emp) => {
-        if (optimisticDeletedIds.includes(`${emp.companyId || activeClientId}:${emp.id}`))
-          return false;
-
-        if (activeClientId && activeClientId !== "all" && activeClientId !== "unauthorized") {
-          if (emp.companyId && emp.companyId !== activeClientId) return false;
-        }
-
-        if (emp.isArchived === true) return false;
-
-        return (emp.name || "").toLowerCase().includes(term) || (emp.cpf || "").includes(term);
+      .flatMap((row) => {
+        // Older unit records may omit the company field. The scoped path determines the unit.
+        if (
+          row.isArchived ||
+          !row.id ||
+          (!globalView && row.companyId && row.companyId !== activeClientId)
+        )
+          return [];
+        const emp = globalView ? row : { ...row, companyId: activeClientId };
+        if (removed.has(employeeKey(emp))) return [];
+        const name = typeof emp.name === "string" ? emp.name : "";
+        const cpf = typeof emp.cpf === "string" ? emp.cpf : "";
+        return [
+          {
+            emp: { ...emp, name, cpf },
+            status: asoStatus(emp.nextAsoDate, today),
+            search: normalized(name),
+            digits: cpf.replace(/\D/g, ""),
+          },
+        ];
       })
-      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  }, [employees, searchTerm, activeClientId, optimisticDeletedIds]);
-
+      .sort((a, b) => a.search.localeCompare(b.search, "pt-BR"));
+  }, [failed, noSelection, employees, optimisticDeletedIds, activeClientId, globalView, today]);
+  const filteredEmployees = React.useMemo(() => {
+    const term = normalized(searchTerm);
+    const cpf = /^[\d.\s-]+$/.test(term) ? term.replace(/\D/g, "") : "";
+    return activeRows.filter(
+      (row) =>
+        (statusFilter === "all" || row.status === statusFilter) &&
+        (row.search.includes(term) || (!!cpf && row.digits.includes(cpf)))
+    );
+  }, [activeRows, searchTerm, statusFilter]);
   return (
     <div className="space-y-8 text-left">
-      {activeClientId === "all" && employeesError && (
+      {noSelection && (
+        <p role="status">Selecione uma unidade autorizada para consultar os colaboradores.</p>
+      )}
+      {failed && (
         <div role="alert">
-          {employeesError}
+          Não foi possível consultar os colaboradores. Confira seu acesso e tente novamente.
           <Button variant="outline" onClick={() => setEmployeeReload((value) => value + 1)}>
             Tentar novamente
           </Button>
         </div>
       )}
-      {activeClientId === "all" && employeesTruncated && (
+      {globalView && current?.truncated && (
         <p role="status">
           Exibindo até 1.000 colaboradores. Selecione uma unidade para consultar os demais.
         </p>
@@ -548,16 +563,47 @@ function EmployeesList() {
         </div>
       </div>
 
-      <div className="relative group">
-        <Search className="absolute left-4 top-3.5 size-4 text-slate-300 group-focus-within:text-primary transition-colors" />
-        <Input
-          placeholder="Pesquisar por nome ou CPF..."
-          className="pl-12 h-12 bg-white border-none shadow-xs rounded-xl font-medium"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
-      </div>
+      <div className="grid gap-3 md:grid-cols-[minmax(12rem,1fr)_auto_auto] items-center">
+        <div className="relative group">
+          <Search className="absolute left-4 top-3.5 size-4 text-slate-300 group-focus-within:text-primary transition-colors" />
+          <Input
+            aria-label="Pesquisar por nome ou CPF"
+            placeholder="Pesquisar por nome ou CPF..."
+            className="pl-12 h-12 bg-white border-none shadow-xs rounded-xl font-medium"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+        </div>
 
+        <select
+          aria-label="Vencimento do ASO"
+          className="h-12 rounded-xl border border-slate-200 px-3 bg-white text-sm text-slate-800"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="all">Todos os vencimentos</option>
+          <option value="overdue">ASO vencido</option>
+          <option value="soon">Vence hoje ou em até 30 dias</option>
+          <option value="regular">Vence em mais de 30 dias</option>
+          <option value="pending">Sem data válida</option>
+        </select>
+        <Button
+          variant="outline"
+          disabled={!searchTerm && statusFilter === "all"}
+          onClick={() => {
+            setSearchTerm("");
+            setStatusFilter("all");
+          }}
+        >
+          Limpar filtros
+        </Button>
+        {!loadingEmployees && !failed && !noSelection && (
+          <p role="status" className="text-sm text-muted-foreground md:col-span-full">
+            {filteredEmployees.length} de {activeRows.length} colaboradores não arquivados na
+            consulta
+          </p>
+        )}
+      </div>
       <Card className="card-shadow border-none bg-white rounded-4xl overflow-hidden">
         <CardContent className="p-0">
           <Table>
@@ -588,25 +634,25 @@ function EmployeesList() {
                   </TableRow>
                 ))
               ) : filteredEmployees.length > 0 ? (
-                filteredEmployees.map((emp) => {
-                  const healthStatus = getHealthStatus(emp.nextAsoDate);
+                filteredEmployees.map(({ emp, status }) => {
+                  const healthStatus = statusDisplay[status];
                   const StatusIcon = healthStatus.icon;
-                  const employeeCompany = activeClientId === "all" ? emp.companyId : activeClientId;
+                  const employeeCompany = emp.companyId;
 
                   return (
                     <Sheet
-                      key={`${emp.companyId}_${emp.id}`}
-                      open={openEmployeeKey === `${emp.companyId}_${emp.id}`}
+                      key={employeeKey(emp)}
+                      open={openEmployeeKey === employeeKey(emp)}
                       onOpenChange={(open) => {
-                        if (!isAttachmentBusy)
-                          setOpenEmployeeKey(open ? `${emp.companyId}_${emp.id}` : null);
+                        if (isAttachmentBusy || isArchiving || examMutationPending.current) return;
+                        setOpenEmployeeKey(open ? employeeKey(emp) : null);
+                        setSelectedEmployee(open ? emp : null);
+                        setNewExam(blankExam());
+                        setIsAddExamOpen(false);
                       }}
                     >
                       <SheetTrigger asChild>
-                        <TableRow
-                          className="hover:bg-slate-50/50 transition-colors group cursor-pointer border-b last:border-none"
-                          onClick={() => setSelectedEmployee(emp)}
-                        >
+                        <TableRow className="hover:bg-slate-50/50 transition-colors group cursor-pointer border-b last:border-none">
                           <TableCell className="pl-8 py-5">
                             <div className="flex items-center gap-4">
                               <div className="size-11 rounded-2xl bg-primary/5 flex items-center justify-center text-primary font-black text-sm shadow-inner shrink-0 group-hover:bg-primary group-hover:text-white transition-all">
@@ -617,7 +663,7 @@ function EmployeesList() {
                                   {emp.name}
                                 </p>
                                 <p className="text-[9px] text-slate-400 font-bold uppercase mt-1">
-                                  Cargo: {emp.job_role?.title || "Não definido"}
+                                  Cargo: {employeeTitle(emp)}
                                 </p>
                               </div>
                             </div>
@@ -652,7 +698,8 @@ function EmployeesList() {
                                     : "bg-slate-100 text-slate-400"
                               )}
                             >
-                              {emp.fitnessStatus || "PENDENTE"}
+                              {(typeof emp.fitnessStatus === "string" && emp.fitnessStatus) ||
+                                "PENDENTE"}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right pr-8">
@@ -660,9 +707,16 @@ function EmployeesList() {
                               <Button
                                 variant="ghost"
                                 size="icon"
+                                disabled={
+                                  isArchiving ||
+                                  isSavingExam ||
+                                  isAttachmentBusy ||
+                                  !canEditEmployee(employeeCompany)
+                                }
                                 onClick={(e) => handleDeleteEmployee(emp, e)}
+                                aria-label={`Arquivar Colaborador ${emp.name}`}
                                 title="Arquivar Colaborador"
-                                className="size-8 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                                className="size-8 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
                               >
                                 <Trash2 className="size-4" />
                               </Button>
@@ -687,6 +741,12 @@ function EmployeesList() {
                                   <Button
                                     variant="destructive"
                                     size="sm"
+                                    disabled={
+                                      isArchiving ||
+                                      isSavingExam ||
+                                      isAttachmentBusy ||
+                                      !canEditEmployee(employeeCompany)
+                                    }
                                     onClick={(e) => handleDeleteEmployee(emp, e)}
                                     className="h-7 text-[9px] font-black uppercase tracking-widest gap-1 bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-md"
                                   >
@@ -702,7 +762,7 @@ function EmployeesList() {
                                       {emp.name}
                                     </SheetTitle>
                                     <SheetDescription className="text-white/60 font-bold uppercase text-[10px] mt-1 tracking-widest">
-                                      {emp.job_role?.title || "Não definido"} | CPF: {emp.cpf}
+                                      {employeeTitle(emp)} | CPF: {emp.cpf}
                                     </SheetDescription>
                                   </div>
                                 </div>
@@ -764,6 +824,7 @@ function EmployeesList() {
                                       </h4>
                                       <Button
                                         size="sm"
+                                        disabled={isArchiving || !!examsError || loadingExams}
                                         onClick={() => setIsAddExamOpen(true)}
                                         className="h-8 rounded-lg bg-primary text-white font-black uppercase text-[8px] gap-1.5"
                                       >
@@ -771,7 +832,12 @@ function EmployeesList() {
                                       </Button>
                                     </div>
 
-                                    {loadingExams ? (
+                                    {examsError ? (
+                                      <p role="alert">
+                                        Não foi possível consultar o histórico. Feche o cadastro e
+                                        abra novamente para tentar outra vez.
+                                      </p>
+                                    ) : loadingExams ? (
                                       <div className="py-10 text-center opacity-20">
                                         <Loader2 className="animate-spin mx-auto" />
                                       </div>
@@ -804,7 +870,9 @@ function EmployeesList() {
                                     <DocumentUploadField
                                       employeeId={emp.id}
                                       onBusyChange={setIsAttachmentBusy}
-                                      documents={emp.documents || []}
+                                      documents={
+                                        Array.isArray(emp.documents) ? emp.documents : undefined
+                                      }
                                       companyId={
                                         activeClientId === "all" ? emp.companyId : activeClientId
                                       }
@@ -841,7 +909,11 @@ function EmployeesList() {
                               <div className="flex gap-3 w-full">
                                 <Button
                                   variant="outline"
-                                  disabled={isAttachmentBusy || !canEditEmployee(employeeCompany)}
+                                  disabled={
+                                    isArchiving ||
+                                    isAttachmentBusy ||
+                                    !canEditEmployee(employeeCompany)
+                                  }
                                   onClick={() => {
                                     setOpenEmployeeKey(null);
                                     setEditingEmployee({ ...emp, companyId: employeeCompany });
@@ -883,7 +955,11 @@ function EmployeesList() {
                     colSpan={5}
                     className="py-24 text-center opacity-30 font-black uppercase text-[10px] tracking-widest"
                   >
-                    Nenhum registro localizado
+                    {failed
+                      ? "Consulta indisponível"
+                      : noSelection
+                        ? "Aguardando seleção de unidade"
+                        : "Nenhum registro localizado"}
                   </TableCell>
                 </TableRow>
               )}
@@ -896,7 +972,10 @@ function EmployeesList() {
       <Dialog
         open={isAddExamOpen}
         onOpenChange={(open) => {
-          if (!examMutationPending.current) setIsAddExamOpen(open);
+          if (!examMutationPending.current) {
+            setIsAddExamOpen(open);
+            if (!open) setNewExam(blankExam());
+          }
         }}
       >
         <DialogContent className="sm:max-w-[450px] rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white">
@@ -1038,9 +1117,10 @@ function EmployeesList() {
 }
 
 export default function EmployeesPage() {
-  const { user, role, tenantId, companyId, servedCompanies } = useUser();
+  const { user, role, tenantId, companyId, servedCompanies, isUserLoading, userError } = useUser();
   const { activeClientId } = useSgi();
-  if (!user) return null;
+  if (userError) return <p role="alert">Não foi possível validar o acesso ao quadro de vidas.</p>;
+  if (!user || isUserLoading) return null;
   return (
     <React.Suspense
       fallback={

@@ -3,19 +3,24 @@ import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { SgiProvider, useSgi } from "./sgi-context";
 const state = vi.hoisted(() => ({
-  user: { uid: "test-one" },
+  user: { uid: "test-one" } as { uid: string } | null,
   role: "GUEST" as string | null,
   companyId: null as string | null,
   tenantId: null as string | null,
   servedCompanies: [] as string[],
   isUserLoading: false,
+  userError: null as Error | null,
 }));
 vi.mock("@/firebase", () => ({ useUser: () => state }));
 let root: Root;
 let container: HTMLDivElement;
+let selectCompany: ReturnType<typeof useSgi>["setActiveClientId"];
 const seen: { activeClientId: string; isGlobalStaff: boolean; isGlobalView: boolean }[] = [];
 function Consumer() {
   const value = useSgi();
+  React.useLayoutEffect(() => {
+    selectCompany = value.setActiveClientId;
+  }, [value.setActiveClientId]);
   seen.push({
     activeClientId: value.activeClientId,
     isGlobalStaff: value.isGlobalStaff,
@@ -47,6 +52,7 @@ beforeEach(() => {
     tenantId: null,
     servedCompanies: [],
     isUserLoading: false,
+    userError: null,
   });
   localStorage.clear();
   seen.length = 0;
@@ -60,6 +66,67 @@ afterEach(async () => {
   localStorage.clear();
 });
 describe("seleção SGI reflete autorização atual", () => {
+  it("preserva uma troca pendente na reemissão do mesmo perfil e ignora após desmontar", async () => {
+    state.role = "PROVIDER";
+    state.servedCompanies = ["company-a", "company-b"];
+    await render();
+    const pending = selectCompany;
+    state.servedCompanies = [...state.servedCompanies];
+    await render();
+    await act(async () => pending("company-b"));
+    expect(last().activeClientId).toBe("company-b");
+    await act(async () => root.render(null));
+    await act(async () => pending("company-a"));
+    expect(localStorage.getItem("nai_active_client_id:test-one")).toBe("company-b");
+  });
+  it.each(["ADMIN", "DOCTOR", "PROVIDER"])(
+    "não trata marcadores reservados como empresas em %s externo",
+    async (role) => {
+      state.role = role;
+      state.companyId = "company-a";
+      state.servedCompanies = ["all", "unauthorized", " ", "company-b"];
+      await render();
+      expect(last().activeClientId).toBe("company-b");
+      await act(async () => selectCompany("all"));
+      expect(last().activeClientId).toBe("company-b");
+      expect(localStorage.length).toBe(0);
+    }
+  );
+  it("ignora chamadas atrasadas da sessão anterior sem desfazer a escolha atual", async () => {
+    state.role = "ADMIN";
+    await render();
+    const staleSelect = selectCompany;
+    state.user = { uid: "test-two" };
+    await render();
+    await act(async () => selectCompany("company-b"));
+    await act(async () => staleSelect("company-a"));
+    expect(last().activeClientId).toBe("company-b");
+    expect(localStorage.getItem("nai_active_client_id:test-one")).toBeNull();
+    expect(localStorage.getItem("nai_active_client_id:test-two")).toBe("company-b");
+  });
+  it("ignora chamadas do escopo anterior mesmo sem trocar de conta", async () => {
+    state.role = "ADMIN";
+    await render();
+    const staleSelect = selectCompany;
+    state.companyId = "company-a";
+    await render();
+    await act(async () => staleSelect("company-b"));
+    expect(last().activeClientId).toBe("company-a");
+    expect(localStorage.getItem("nai_active_client_id:test-one")).toBeNull();
+  });
+  it.each(["ausente", "com erro"])("bloqueia escopo e gravações na sessão %s", async (mode) => {
+    state.role = "ADMIN";
+    if (mode === "ausente") state.user = null;
+    else state.userError = new Error("Perfil indisponível");
+    await render();
+    await act(async () => selectCompany("company-b"));
+    expect(last()).toEqual({
+      activeClientId: "unauthorized",
+      isGlobalStaff: false,
+      isGlobalView: false,
+    });
+    expect(localStorage.length).toBe(0);
+  });
   it.each([null, "GUEST", "DOCTOR", "PROVIDER"])(
     "não concede escopo global a %s sem empresa",
     async (role) => {

@@ -11,7 +11,7 @@ import { SocDashboard } from "./soc-dashboard";
 import { SocOperations } from "./soc-operations";
 import type { SocWebAccess } from "@/lib/integrations/soc-access";
 import { SocSessionBoundary } from "./soc-session";
-import { SocHttpError, useSocRequests } from "./use-soc-requests";
+import { SocHttpError, useSocRequests, type SocRequest } from "./use-soc-requests";
 
 type Resource = "companies" | "employees" | "asos" | "runs";
 type Row = Record<string, string | number | null>;
@@ -71,6 +71,57 @@ const today = () =>
     day: "2-digit",
   }).format(new Date());
 
+const socCode = /^\d{1,20}$/;
+function validDay(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value
+  );
+}
+
+// The server authorizes every request. Mirror its limits before sending any employee codes.
+function consultation(
+  config: Configuration | null,
+  resource: Resource,
+  companyId: string,
+  employeeIds: string,
+  start: string,
+  end: string
+) {
+  if (!config) return { issue: "Verifique a configuração da conexão antes de consultar." };
+  const params = new URLSearchParams({ resource });
+  if (resource === "runs") return { params };
+  if (!config.companyIds.length)
+    return {
+      issue:
+        "A conexão não tem empresas autorizadas. Peça ao administrador para conferir o escopo no servidor.",
+    };
+  if (config.resources[resource]?.configured !== true)
+    return {
+      issue:
+        "Configuração pendente. Peça ao administrador para conferir o código e a chave deste relatório no Exporta Dados.",
+    };
+  if (resource === "companies") return { params };
+  if (!companyId || !config.companyIds.includes(companyId))
+    return { issue: "Selecione uma empresa SOC autorizada." };
+  params.set("companyId", companyId);
+  if (resource === "employees") return { params };
+  if (!validDay(start) || !validDay(end)) return { issue: "Preencha as duas datas de emissão." };
+  if (end < start) return { issue: "A emissão final deve ser igual ou posterior à inicial." };
+  if (Date.parse(end) - Date.parse(start) > 30 * 86400000)
+    return { issue: "Escolha um intervalo de até 31 dias, contando as duas datas." };
+  const codes = employeeIds.split(",").map((id) => id.trim());
+  if (codes.some((code) => !socCode.test(code)))
+    return { issue: "Informe códigos SOC de 1 a 20 dígitos, separados por vírgula." };
+  const unique = [...new Set(codes)];
+  if (unique.length > 50) return { issue: "Selecione no máximo 50 colaboradores por consulta." };
+  params.set("start", start);
+  params.set("end", end);
+  params.set("employeeIds", unique.join(","));
+  return { params, duplicates: codes.length - unique.length };
+}
+
 export default function SocPage() {
   return (
     <SocSessionBoundary>
@@ -81,10 +132,15 @@ export default function SocPage() {
 function Session() {
   const { user } = useUser();
   const startRequest = useSocRequests();
-  const querying = useRef(false);
-  const [config, setConfig] = useState<Configuration | null>(null);
-  const [configLoading, setConfigLoading] = useState(false);
+  const querying = useRef<SocRequest | null>(null);
   const [configReload, setConfigReload] = useState(0);
+  const [connection, setConnection] = useState<{
+    user: typeof user;
+    revision: number;
+    config: Configuration | null;
+  } | null>(null);
+  const configLoading = connection?.user !== user || connection?.revision !== configReload;
+  const config = configLoading ? null : (connection?.config ?? null);
   const [resource, setResource] = useState<Resource>("employees");
   const [companyId, setCompanyId] = useState("");
   const [employeeIds, setEmployeeIds] = useState("");
@@ -99,33 +155,44 @@ function Session() {
   const [verified, setVerified] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    setConfig(null);
-    setRows(null);
-    setError("");
-    setNotice("");
-    setCompanyId("");
-    setVerified({});
-    setUnitFilter("");
     if (!user) return;
     const request = startRequest();
     if (!request) return;
-    setConfigLoading(true);
     (async () => {
+      let fresh: Configuration | null = null;
+      let failure = "";
       try {
         const data = await request.json<Configuration>("/api/integrations/soc", user);
-        if (request.isCurrent()) {
-          setConfig(data);
-          setCompanyId(data.companyIds[0] || "");
-        }
+        if (
+          !Array.isArray(data.companyIds) ||
+          data.companyIds.some((id) => typeof id !== "string" || !socCode.test(id)) ||
+          !data.resources ||
+          typeof data.resources !== "object" ||
+          Array.isArray(data.resources) ||
+          Object.values(data.resources).some((value) => typeof value?.configured !== "boolean")
+        )
+          throw new Error("Configuração SOC inválida. Verifique a conexão novamente.");
+        fresh = data;
       } catch (e) {
-        if (request.isCurrent())
-          setError(e instanceof Error ? e.message : "Falha de configuração.");
+        failure = e instanceof Error ? e.message : "Falha de configuração.";
       } finally {
-        if (request.isCurrent()) setConfigLoading(false);
+        if (request.isCurrent()) {
+          clear();
+          setBusy(false);
+          setEmployeeIds("");
+          setVerified({});
+          setError(failure);
+          setCompanyId(fresh?.companyIds[0] || "");
+          setConnection({ user, revision: configReload, config: fresh });
+        }
         request.finish();
       }
     })();
-    return request.cancel;
+    return () => {
+      request.cancel();
+      querying.current?.cancel();
+      querying.current = null;
+    };
   }, [user, configReload, startRequest]);
 
   function clear() {
@@ -135,20 +202,67 @@ function Session() {
     setError("");
     setPage(0);
   }
+  const { params, issue, duplicates } = consultation(
+    config,
+    resource,
+    companyId,
+    employeeIds,
+    start,
+    end
+  );
   async function query() {
-    if (!user || querying.current || configLoading) return;
+    if (!user || querying.current || !config || !params) return;
     const request = startRequest();
     if (!request) return;
-    querying.current = true;
+    querying.current = request;
     clear();
     setBusy(true);
+    setVerified((previous) => ({ ...previous, [resource]: "" }));
     try {
-      const params = new URLSearchParams({ resource, companyId, start, end, employeeIds });
       const data = await request.json<{ data: Row[]; checkedAt: string; recorded: boolean }>(
         `/api/integrations/soc?${params}`,
         user
       );
       if (!request.isCurrent()) return;
+      if (
+        !Array.isArray(data.data) ||
+        data.data.some(
+          (row) =>
+            !row ||
+            typeof row !== "object" ||
+            Array.isArray(row) ||
+            columns[resource].some(
+              ([key]) => row[key] != null && !["string", "number"].includes(typeof row[key])
+            )
+        ) ||
+        (resource !== "runs" &&
+          (typeof data.checkedAt !== "string" ||
+            !Number.isFinite(Date.parse(data.checkedAt)) ||
+            typeof data.recorded !== "boolean"))
+      )
+        throw new Error("Resposta do SOC inválida. Confira a conexão e tente novamente.");
+      if (
+        ((resource === "employees" || resource === "asos") &&
+          data.data.some((row) => row.companyId !== companyId)) ||
+        (resource === "companies" &&
+          data.data.some(
+            (row) => typeof row.id !== "string" || !config.companyIds.includes(row.id)
+          ))
+      )
+        throw new Error(
+          "O SOC retornou outra empresa. Confira o escopo antes de consultar novamente."
+        );
+      if (resource === "asos") {
+        const requested = new Set(params.get("employeeIds")?.split(","));
+        if (
+          data.data.some(
+            (row) => typeof row.employeeId !== "string" || !requested.has(row.employeeId)
+          )
+        )
+          throw new Error(
+            "O SOC retornou um colaborador fora do filtro. Confira os códigos antes de consultar novamente."
+          );
+      }
       setRows(data.data);
       if (resource !== "runs")
         setVerified((previous) => ({ ...previous, [resource]: data.checkedAt }));
@@ -160,20 +274,21 @@ function Session() {
     } catch (e) {
       if (request.isCurrent()) {
         if (e instanceof SocHttpError && (e.status === 401 || e.status === 403)) {
-          setConfig(null);
+          setConnection({ user, revision: configReload, config: null });
+          setCompanyId("");
+          setEmployeeIds("");
           setVerified({});
         }
         setError(e instanceof Error ? e.message : "Consulta não concluída.");
       }
     } finally {
       if (request.isCurrent()) {
-        querying.current = false;
+        querying.current = null;
         setBusy(false);
       }
       request.finish();
     }
   }
-  const ready = resource === "runs" || !!config?.resources[resource]?.configured;
   const units =
     resource === "employees"
       ? [
@@ -184,7 +299,7 @@ function Session() {
       : [];
   const visibleRows =
     resource === "employees" && unitFilter
-      ? (rows || []).filter((r) => r.unitId === unitFilter)
+      ? (rows || []).filter((r) => String(r.unitId) === unitFilter)
       : rows || [];
   return (
     <main className="space-y-6 pb-16">
@@ -235,7 +350,12 @@ function Session() {
             <Button
               variant="outline"
               disabled={configLoading || busy}
-              onClick={() => setConfigReload((value) => value + 1)}
+              onClick={() => {
+                if (querying.current) return;
+                setEmployeeIds("");
+                clear();
+                setConfigReload((value) => value + 1);
+              }}
             >
               Verificar configuração
             </Button>
@@ -248,6 +368,7 @@ function Session() {
               key={key}
               variant={resource === key ? "default" : "outline"}
               onClick={() => {
+                if (querying.current) return;
                 setResource(key as Resource);
                 clear();
               }}
@@ -258,7 +379,7 @@ function Session() {
         </nav>
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <fieldset disabled={busy || configLoading} className="flex flex-wrap items-end gap-4">
+            <fieldset disabled={busy || !config} className="flex flex-wrap items-end gap-4">
               {["employees", "asos"].includes(resource) && (
                 <label className="space-y-2 text-sm">
                   Empresa SOC
@@ -266,7 +387,10 @@ function Session() {
                     className="block h-10 rounded-md border bg-background px-3"
                     value={companyId}
                     onChange={(e) => {
+                      if (querying.current) return;
                       setCompanyId(e.target.value);
+                      setEmployeeIds("");
+                      setVerified((previous) => ({ ...previous, employees: "", asos: "" }));
                       clear();
                     }}
                   >
@@ -284,9 +408,11 @@ function Session() {
                   <label className="space-y-2 text-sm">
                     Códigos SOC dos colaboradores
                     <Input
-                      value={employeeIds}
+                      value={config ? employeeIds : ""}
                       onChange={(e) => {
+                        if (querying.current) return;
                         setEmployeeIds(e.target.value);
+                        setVerified((previous) => ({ ...previous, asos: "" }));
                         clear();
                       }}
                       placeholder="Códigos separados por vírgula"
@@ -298,7 +424,9 @@ function Session() {
                       type="date"
                       value={start}
                       onChange={(e) => {
+                        if (querying.current) return;
                         setStart(e.target.value);
+                        setVerified((previous) => ({ ...previous, asos: "" }));
                         clear();
                       }}
                     />
@@ -309,14 +437,16 @@ function Session() {
                       type="date"
                       value={end}
                       onChange={(e) => {
+                        if (querying.current) return;
                         setEnd(e.target.value);
+                        setVerified((previous) => ({ ...previous, asos: "" }));
                         clear();
                       }}
                     />
                   </label>
                 </>
               )}
-              <Button disabled={!user || !ready || busy || configLoading} onClick={query}>
+              <Button disabled={!user || !params || busy || configLoading} onClick={query}>
                 {busy
                   ? "Consultando…"
                   : resource === "runs"
@@ -324,10 +454,14 @@ function Session() {
                     : "Consultar SOC"}
               </Button>
             </fieldset>
-            {!ready && (
-              <p className="text-sm">
-                Configure a chave deste relatório e as empresas autorizadas no servidor para liberar
-                a consulta.
+            {!configLoading && issue && (
+              <p role="status" className="text-sm text-amber-900">
+                {issue}
+              </p>
+            )}
+            {!!duplicates && (
+              <p role="status" className="text-sm text-muted-foreground">
+                Códigos repetidos serão consultados uma única vez.
               </p>
             )}
             {resource === "employees" && (
@@ -353,17 +487,17 @@ function Session() {
             )}
           </CardContent>
         </Card>
-        {error && (
+        {!configLoading && error && (
           <p role="alert" className="rounded-lg border border-destructive p-4 text-destructive">
             {error}
           </p>
         )}
-        {notice && (
+        {!configLoading && notice && (
           <p role="status" className="text-sm">
             {notice}
           </p>
         )}
-        {rows !== null && (
+        {config && rows !== null && (
           <section className="space-y-3">
             <p className="text-sm">
               {visibleRows.length} registros exibidos de {rows.length} consultados.

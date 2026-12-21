@@ -7,11 +7,12 @@ const m = vi.hoisted(() => ({
     getIdToken: ReturnType<typeof vi.fn>;
   } | null,
   role: "SUPER_ADMIN",
+  userError: null as null | Error,
   fetch: vi.fn(),
   group: "test-group",
 }));
 vi.mock("@/firebase", () => ({
-  useUser: () => ({ user: m.user, role: m.role, isUserLoading: false }),
+  useUser: () => ({ user: m.user, role: m.role, isUserLoading: false, userError: m.userError }),
 }));
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams({ group: m.group }),
@@ -37,6 +38,7 @@ beforeEach(() => {
   v = ui();
   m.user = { uid: "a", getIdToken: vi.fn().mockResolvedValue("token-a") };
   m.role = "SUPER_ADMIN";
+  m.userError = null;
   m.group = "test-group";
   m.fetch.mockReset().mockResolvedValue(res(data()));
   vi.stubGlobal("fetch", m.fetch);
@@ -51,6 +53,60 @@ async function review() {
   await v.click("Revisar lote");
 }
 describe("monthly group billing", () => {
+  it("encerra o lote e oculta os registros se a sessão falhar", async () => {
+    m.fetch.mockResolvedValueOnce(res(data([record])));
+    await v.render(<Page />);
+    await review();
+    m.userError = new Error("profile error");
+    await v.render(<Page />);
+    expect(v.container.textContent).not.toContain(record.name);
+    expect(v.container.querySelector("#billing-paste")).toBeNull();
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+  });
+  it.each(["select", "url"])(
+    "não reaproveita planilha e revisão de outro grupo via %s",
+    async (mode) => {
+      const first = data([record]);
+      first.groups.push({ id: "second", name: "Outro grupo" });
+      m.fetch.mockResolvedValueOnce(res(first));
+      await v.render(<Page />);
+      await review();
+      const second = { id: "second", name: "Outro grupo" };
+      m.fetch.mockResolvedValueOnce(res({ ...data(), group: second, groups: first.groups }));
+      if (mode === "select") await v.input("#billing-group", "second");
+      else {
+        m.group = "second";
+        await v.render(<Page />);
+      }
+      expect(m.fetch.mock.calls.at(-1)?.[0]).toContain("group=second");
+      expect(v.container.querySelector<HTMLTextAreaElement>("#billing-paste")?.value).toBe("");
+      expect(v.container.querySelector<HTMLInputElement>("#billing-source")?.value).toBe("");
+      expect(v.container.textContent).not.toContain(record.name);
+      expect(v.container.textContent).not.toContain("Confirmar cadastro e mensalidades");
+    }
+  );
+  it("não exibe dados de outro grupo retornados por engano", async () => {
+    m.fetch.mockResolvedValueOnce(
+      res({ ...data([record]), group: { id: "other", name: "Outro" } })
+    );
+    await v.render(<Page />);
+    expect(v.container.textContent).not.toContain(record.name);
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toContain("não corresponde");
+  });
+  it.each(["Atualizar dados", "Confirmar cadastro e mensalidades"])(
+    "descarta o lote quando o servidor nega %s",
+    async (action) => {
+      m.fetch.mockResolvedValueOnce(res(data([record])));
+      await v.render(<Page />);
+      await review();
+      m.fetch.mockResolvedValueOnce({ ...res({ error: "Acesso negado" }, false), status: 403 });
+      await v.click(action);
+      expect(v.container.textContent).not.toContain(record.name);
+      expect(v.container.querySelector("#billing-paste")).toBeNull();
+      await v.click("Atualizar dados");
+      expect(v.container.querySelector<HTMLTextAreaElement>("#billing-paste")?.value).toBe("");
+    }
+  );
   it.each(["ADMIN", "CLIENT_ADMIN", ""])("does not read for unauthorized role %s", async (role) => {
     m.role = role;
     await v.render(<Page />);
@@ -99,6 +155,7 @@ describe("monthly group billing", () => {
     await v.click("Confirmar cadastro e mensalidades");
     expect(v.container.textContent).toContain("conferência não foi concluída");
     expect(v.container.textContent).not.toContain("CNPJs conferidos no banco");
+    expect(v.container.textContent).not.toContain("Confirmar cadastro e mensalidades");
     expect(document.querySelector<HTMLTextAreaElement>("#billing-paste")?.value).toContain(
       "Empresa sintética"
     );

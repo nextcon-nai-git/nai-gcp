@@ -32,6 +32,7 @@ import {
   type EsocialMessagingCapabilities,
   type EsocialMessagingWorkspace as WorkspaceData,
 } from "@/lib/esocial-messaging";
+import { esocialCertificateReady, esocialEventBlockers } from "@/lib/esocial-readiness";
 import { EventForm, valueAt } from "./event-form";
 import { EventStatus } from "./event-status";
 import { CertificateSettings, GrantSettings } from "./messaging-settings";
@@ -55,10 +56,21 @@ export default function EsocialMessagingWorkspace({
   initialCompany?: string;
   initialAso?: string;
 }) {
-  const { user } = useUser();
+  const { user, role, companyId, tenantId, servedCompanies, isUserLoading, userError } = useUser();
+  if (isUserLoading) return <p role="status">Verificando acesso à mensageria…</p>;
+  if (userError)
+    return <p role="alert">Não foi possível verificar o acesso à mensageria. Atualize a página.</p>;
   return (
     <MessagingSession
-      key={`${user?.uid || "signed-out"}:${initialCompany}:${initialAso}`}
+      key={JSON.stringify([
+        user?.uid,
+        role,
+        companyId,
+        tenantId,
+        [...(servedCompanies || [])].sort(),
+        initialCompany,
+        initialAso,
+      ])}
       initialCompany={initialCompany}
       initialAso={initialAso}
     />
@@ -74,12 +86,15 @@ function MessagingSession({
 }) {
   const { user } = useUser();
   const active = useRef(true);
+  const revoked = useRef(false);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState(initialCompany);
   const [certificate, setCertificate] = useState<EsocialCertificateStatus | null>(null);
   const [canManageCertificate, setCanManageCertificate] = useState(false);
   const [certificateEpoch, setCertificateEpoch] = useState(0);
   const [loading, setLoading] = useState(!!user);
+  const [directoryFailed, setDirectoryFailed] = useState(false);
+  const [accessAttempt, setAccessAttempt] = useState(0);
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
   useEffect(() => {
@@ -91,8 +106,9 @@ function MessagingSession({
   const api = useMemo<MessagingApi>(() => {
     async function response(path: string, init?: RequestInit) {
       if (!user) throw new Error("Entre no NAI para acessar a mensageria.");
+      if (!active.current || revoked.current) throw new Error("Sessão encerrada.");
       const token = await user.getIdToken();
-      if (!active.current) throw new Error("Sessão encerrada.");
+      if (!active.current || revoked.current) throw new Error("Sessão encerrada.");
       const result = await fetch(`/api/esocial${path}`, {
         ...init,
         headers: { ...init?.headers, Authorization: `Bearer ${token}` },
@@ -100,13 +116,17 @@ function MessagingSession({
         signal: AbortSignal.timeout(60000),
       });
       if (!result.ok) {
-        const body = await result.json().catch(() => ({}));
-        if ([401, 403].includes(result.status) && active.current) {
-          setDenied(true);
-          setCompanies([]);
-          setCertificate(null);
+        if ([401, 403].includes(result.status)) {
+          revoked.current = true;
+          if (active.current) {
+            setDenied(true);
+            setCompanies([]);
+            setCertificate(null);
+          }
+          throw new Error("Acesso à mensageria não autorizado para esta sessão.");
         }
-        throw new Error(body.error || "Não foi possível concluir a ação.");
+        const body = await result.json().catch(() => ({}));
+        throw new Error(body?.error || "Não foi possível concluir a ação.");
       }
       return result;
     }
@@ -116,7 +136,7 @@ function MessagingSession({
       download: async (path: string, fileName: string) => {
         const result = await response(path);
         const blob = await result.blob();
-        if (!active.current) return;
+        if (!active.current || revoked.current) return;
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement("a");
         anchor.href = url;
@@ -138,30 +158,61 @@ function MessagingSession({
   }, [api]);
   useEffect(() => {
     if (!user) return;
+    let current = true;
     void (async () => {
       const results = await Promise.allSettled([
         api.request<{ companies: Company[] }>("/messaging/companies"),
         api.request<{ certificate: EsocialCertificateStatus; canManage: boolean }>("/certificates"),
       ]);
-      if (!active.current) return;
+      if (!current || !active.current || revoked.current) return;
       const [directory, certificateResult] = results;
-      if (directory.status === "fulfilled") {
-        setCompanies(directory.value.companies);
-        if (!initialCompany && directory.value.companies.length === 1)
-          setCompanyId(directory.value.companies[0].id);
-        if (
-          initialCompany &&
-          !directory.value.companies.some((company) => company.id === initialCompany)
-        )
-          setError("Este cliente não está disponível na sua carteira autorizada.");
-      } else setError(errorMessage(directory.reason));
-      if (certificateResult.status === "fulfilled") {
-        setCertificate(certificateResult.value.certificate);
-        setCanManageCertificate(certificateResult.value.canManage);
-      } else setError(errorMessage(certificateResult.reason));
       setLoading(false);
+      if (
+        directory.status === "rejected" ||
+        !Array.isArray(directory.value?.companies) ||
+        directory.value.companies.some(
+          (company) =>
+            !company ||
+            typeof company.id !== "string" ||
+            !company.id ||
+            typeof company.name !== "string" ||
+            typeof company.active !== "boolean"
+        )
+      ) {
+        setDirectoryFailed(true);
+        setCompanies([]);
+        setError(
+          directory.status === "rejected"
+            ? errorMessage(directory.reason)
+            : "A carteira de clientes chegou incompleta. Tente novamente."
+        );
+        return;
+      }
+      setDirectoryFailed(false);
+      setCompanies(directory.value.companies);
+      if (!initialCompany && directory.value.companies.length === 1)
+        setCompanyId(directory.value.companies[0].id);
+      if (
+        initialCompany &&
+        !directory.value.companies.some((company) => company.id === initialCompany)
+      )
+        setError("Este cliente não está disponível na sua carteira autorizada.");
+      if (certificateResult.status === "fulfilled" && certificateResult.value?.certificate) {
+        setCertificate(certificateResult.value.certificate);
+        setCanManageCertificate(certificateResult.value.canManage === true);
+      } else {
+        setCertificate(null);
+        setError(
+          certificateResult.status === "rejected"
+            ? errorMessage(certificateResult.reason)
+            : "Não foi possível verificar o certificado A1."
+        );
+      }
     })();
-  }, [api, user, initialCompany]);
+    return () => {
+      current = false;
+    };
+  }, [api, user, initialCompany, accessAttempt]);
   const selectedCompany = companies.find((company) => company.id === companyId);
   return (
     <section className="space-y-5 pb-10">
@@ -200,6 +251,17 @@ function MessagingSession({
               <Loader2 className="size-4 animate-spin" />
               Carregando acesso e configuração…
             </p>
+          ) : directoryFailed ? (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setError("");
+                setLoading(true);
+                setAccessAttempt((attempt) => attempt + 1);
+              }}
+            >
+              Tentar carregar clientes novamente
+            </Button>
           ) : (
             <>
               {certificate && (
@@ -477,15 +539,33 @@ function CompanyWorkspace({
   }
   if (!workspace)
     return (
-      <p role={error ? "alert" : "status"} className="rounded-lg border p-4 text-sm">
-        {error || "Carregando eventos do cliente…"}
-      </p>
+      <div className="space-y-2 rounded-lg border p-4 text-sm">
+        <p role={error ? "alert" : "status"}>{error || "Carregando eventos do cliente…"}</p>
+        {error && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() =>
+              void perform(async () => {
+                await load();
+                if (active.current && initialAso && !suggested.current) await loadSuggestion();
+              })
+            }
+          >
+            Tentar carregar eventos novamente
+          </Button>
+        )}
+      </div>
     );
   const capabilities = workspace.capabilities;
-  const readyA1 =
-    capabilities.certificate.configured &&
-    capabilities.certificate.localValid &&
-    capabilities.certificate.vaultConfigured;
+  const readyA1 = esocialCertificateReady(capabilities.certificate);
+  const canEnableProduction =
+    capabilities.canManageCertificates &&
+    capabilities.transmissionEnabled === true &&
+    capabilities.productionEligibleTypes.length > 0 &&
+    !capabilities.productionEnabled &&
+    readyA1;
   const productionStatus = !capabilities.transmissionEnabled
     ? "Envios desativados na instalação"
     : !readyA1
@@ -522,8 +602,8 @@ function CompanyWorkspace({
           <h2 className="font-semibold">{company.name}</h2>
           <p className="text-xs text-slate-500">
             {capabilities.monitorConfigured
-              ? "Consulta periódica configurada"
-              : "Consulta manual disponível"}{" "}
+              ? "Monitor automático executado nos últimos 15 minutos"
+              : "Execução recente do monitor não confirmada"}{" "}
             · {productionStatus}
           </p>
         </div>
@@ -568,12 +648,7 @@ function CompanyWorkspace({
             <Button
               size="sm"
               variant="outline"
-              disabled={
-                busy ||
-                !capabilities.transmissionEnabled ||
-                !capabilities.productionEligibleTypes.length ||
-                !readyA1
-              }
+              disabled={busy || !canEnableProduction}
               onClick={() => setProductionOpen(true)}
             >
               Habilitar produção
@@ -809,7 +884,7 @@ function CompanyWorkspace({
             </DialogDescription>
           </DialogHeader>
           <Button
-            disabled={busy}
+            disabled={busy || !canEnableProduction}
             onClick={() =>
               void perform(async () => {
                 await api.request(
@@ -924,15 +999,14 @@ function EventDetails({
     setConfirmed(false);
   };
   const form = ESOCIAL_EVENT_FORMS[event.eventType];
-  const transmissionReady =
-    !unconfirmed &&
-    capabilities.transmissionEnabled === true &&
-    capabilities.certificate.configured &&
-    capabilities.certificate.localValid &&
-    capabilities.certificate.vaultConfigured &&
-    (event.environment !== "production" ||
-      (capabilities.productionEnabled &&
-        capabilities.productionEligibleTypes.includes(event.eventType)));
+  const canQuery =
+    ["processing", "submitting", "uncertain"].includes(event.status) && !!event.protocol;
+  const canRecover = event.status === "uncertain" && !event.protocol;
+  const blockers =
+    canQuery || canRecover || event.status === "approved"
+      ? esocialEventBlockers(event, capabilities)
+      : [];
+  const transmissionReady = !unconfirmed && blockers.length === 0;
   const confirmationText: Partial<Record<Action, string>> = {
     authorize: "Aprovar este conteúdo para envio",
     transmit: `Transmitir este evento em ${event.environment === "production" ? "produção" : "produção restrita"}`,
@@ -1053,8 +1127,12 @@ function EventDetails({
             Transmitir evento
           </Button>
         )}
-        {["processing", "submitting", "uncertain"].includes(event.status) && !!event.protocol && (
-          <Button size="sm" disabled={busy} onClick={() => void onAction(event, "query")}>
+        {canQuery && (
+          <Button
+            size="sm"
+            disabled={busy || blockers.length > 0}
+            onClick={() => void onAction(event, "query")}
+          >
             <RefreshCw className="mr-2 size-4" />
             Consultar retorno
           </Button>
@@ -1070,7 +1148,7 @@ function EventDetails({
             Consultar situação salva
           </Button>
         )}
-        {event.status === "uncertain" && !event.protocol && (
+        {canRecover && (
           <Button
             size="sm"
             disabled={busy || !transmissionReady}
@@ -1112,10 +1190,25 @@ function EventDetails({
           </Button>
         )}
       </div>
-      {event.status === "approved" && !transmissionReady && (
-        <p className="text-sm text-amber-900">
-          Transmissão bloqueada: confira o A1 e a habilitação do ambiente para este tipo de evento.
-        </p>
+      {blockers.length > 0 && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          <p className="font-medium">
+            {canQuery
+              ? "Consulta bloqueada"
+              : canRecover
+                ? "Recuperação bloqueada"
+                : "Transmissão bloqueada"}
+          </p>
+          <ul className="list-disc pl-5">
+            {blockers.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          <p className="mt-1">Depois de corrigir, feche o evento e clique em Atualizar.</p>
+        </div>
       )}
       {action && action !== "query" && (
         <div className="space-y-3 rounded-lg border p-4">
@@ -1160,7 +1253,13 @@ function EventDetails({
                 (action === "authorize" ? !identity || !documentChecked : !confirmed) ||
                 (["transmit", "recover"].includes(action) && !transmissionReady)
               }
-              onClick={() => void onAction(event, action)}
+              onClick={() => {
+                // A transport error can leave the same event version open. Never reuse consent.
+                setConfirmed(false);
+                setIdentity(false);
+                setDocumentChecked(false);
+                void onAction(event, action);
+              }}
             >
               {busy ? "Processando…" : "Confirmar operação"}
             </Button>

@@ -45,15 +45,18 @@ import { DreHistoryComparison } from "./dre-history-comparison";
 import { useSgi } from "@/contexts/sgi-context";
 import { normalizeNavigationSearch } from "@/lib/navigation";
 import { useFinancialContracts } from "@/hooks/use-financial-contracts";
+import { canViewContracts, isGlobalAdministrator } from "@/lib/auth/view-access";
 
 export default function FinancialModule() {
-  const { user, role, companyId, tenantId, isUserLoading, userError } = useUser();
-  const { activeClientId, isGlobalStaff } = useSgi();
+  const profile = useUser();
+  const { user, role, companyId, tenantId, isUserLoading, userError } = profile;
+  const { activeClientId, isGlobalStaff: globalScope } = useSgi();
+  const isGlobalStaff = globalScope && isGlobalAdministrator(profile);
   if (isUserLoading) return <p role="status">Verificando acesso ao faturamento…</p>;
   if (
-    !user ||
+    !user?.uid ||
     userError ||
-    activeClientId === "unauthorized" ||
+    !canViewContracts(profile, activeClientId) ||
     (activeClientId === "all" && !isGlobalStaff)
   )
     return <p role="alert">Selecione uma empresa autorizada para consultar o faturamento.</p>;
@@ -64,6 +67,7 @@ export default function FinancialModule() {
       key={JSON.stringify([user.uid, role, companyId, tenantId, activeClientId, isGlobalStaff])}
       activeClientId={activeClientId}
       isGlobalStaff={isGlobalStaff}
+      canManageMonthlyBilling={role === "SUPER_ADMIN"}
     />
   );
 }
@@ -71,9 +75,11 @@ export default function FinancialModule() {
 function BillingSession({
   activeClientId,
   isGlobalStaff,
+  canManageMonthlyBilling,
 }: {
   activeClientId: string;
   isGlobalStaff: boolean;
+  canManageMonthlyBilling: boolean;
 }) {
   const db = useFirestore();
   const isCorporate = isGlobalStaff && activeClientId === "all";
@@ -130,9 +136,11 @@ function BillingSession({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline" className="rounded-2xl h-12">
-            <Link href="/financial/monthly-billing">Faturamento mensal por grupo</Link>
-          </Button>
+          {canManageMonthlyBilling && (
+            <Button asChild variant="outline" className="rounded-2xl h-12">
+              <Link href="/financial/monthly-billing">Faturamento mensal por grupo</Link>
+            </Button>
+          )}
           {showCetesb && (
             <Button
               variant="outline"

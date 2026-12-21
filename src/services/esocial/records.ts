@@ -20,6 +20,7 @@ import {
   isValidEsocialRegistration,
   normalizeEsocialRegistration,
 } from "@/lib/esocial-events";
+import { esocialGrantIssue } from "@/lib/esocial-readiness";
 import type { EsocialEventType, EsocialGrant } from "@/lib/esocial-messaging";
 import {
   currentEsocialUser,
@@ -318,34 +319,7 @@ export function validateEsocialGrant(
   originalType?: EsocialEventType,
   companyId?: string
 ) {
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Sao_Paulo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-  const type = eventType === "S3000" ? originalType : eventType;
-  const knownType = type && ["S2210", "S2220", "S2240", "S2221", "S2230"].includes(type);
-  const profile = type === "S2221" ? "toxicology" : "sst";
-  if (
-    !knownType ||
-    !grant ||
-    grant.active !== true ||
-    (companyId !== undefined && grant.companyId !== companyId) ||
-    !grant.companyId ||
-    grant.verification !== "operator_confirmed" ||
-    !stringValue(grant.confirmedBy) ||
-    !stringValue(grant.confirmedAt) ||
-    stringValue(grant.reference).length < 3 ||
-    grant.granteeRegistration !== registration ||
-    !Array.isArray(grant.profiles) ||
-    !grant.profiles.includes(profile) ||
-    !EsocialDaySchema.safeParse(grant.validFrom).success ||
-    !EsocialDaySchema.safeParse(grant.validUntil).success ||
-    grant.validUntil < grant.validFrom ||
-    grant.validFrom > today ||
-    grant.validUntil < today
-  )
+  if (esocialGrantIssue(grant, registration, eventType, originalType, companyId))
     throw new AuthError(
       "Confirme procuração vigente deste cliente para o titular do A1 e o perfil do evento.",
       409
