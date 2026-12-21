@@ -1147,11 +1147,15 @@ function NaiImportaWorkspace({ user }: { user: ReturnType<typeof useUser>["user"
         <div className="mt-3 space-y-4">
           <div className="max-w-xl space-y-2">
             <Label htmlFor="nai-history-company">Consultar histórico do cliente</Label>
-            <Select
+            <select
+              id="nai-history-company"
+              className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
               disabled={busy || saving}
               value={historyCompany}
-              onValueChange={(value) => {
+              onChange={(event) => {
+                const value = event.currentTarget.value;
                 if (value === historyCompany) return;
+                if (value && !companies.some((item) => item.id === value)) return;
                 setRecords([]);
                 setHistoryCompany(value);
                 if (historyRecord) {
@@ -1160,17 +1164,18 @@ function NaiImportaWorkspace({ user }: { user: ReturnType<typeof useUser>["user"
                 }
               }}
             >
-              <SelectTrigger id="nai-history-company">
-                <SelectValue placeholder="Selecione um cliente autorizado" />
-              </SelectTrigger>
-              <SelectContent>
-                {companies.map((company) => (
-                  <SelectItem key={company.id} value={company.id}>
-                    {company.name} · {company.cnpj || "CNPJ a conferir"}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <option value="">Selecione um cliente autorizado</option>
+              {historyCompany && !companies.some((company) => company.id === historyCompany) && (
+                <option value={historyCompany} disabled>
+                  Cliente selecionado fora da lista atual
+                </option>
+              )}
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name} · {company.cnpj || "CNPJ a conferir"}
+                </option>
+              ))}
+            </select>
           </div>
           {historyBusy && (
             <p role="status" className="text-xs text-slate-500">
