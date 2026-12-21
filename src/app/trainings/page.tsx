@@ -42,6 +42,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { REAL_TRAININGS, REAL_COMPANIES } from "@/lib/real-data";
 import { cn } from "@/lib/utils";
+import { DeadlineReview } from "./deadline-review";
 
 export default function TrainingDashboard() {
   const [showQr, setShowQr] = React.useState(false);
@@ -73,23 +74,25 @@ export default function TrainingDashboard() {
             Gestão de capacitação técnica e base de conhecimento 2026.
           </p>
         </div>
-        <div className="flex gap-2">
-          <div className="w-48">
-            <Select value={selectedCompanyId} onValueChange={setSelectedCompanyId}>
-              <SelectTrigger className="bg-white border-muted h-11 text-[10px] font-black uppercase tracking-widest">
-                <Building2 className="size-4 mr-2" />
-                <SelectValue placeholder="Filtrar Unidade" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Rede Global</SelectItem>
-                {REAL_COMPANIES.map((c) => (
-                  <SelectItem key={c.id} value={c.id} className="text-[10px] font-bold uppercase">
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+        <div className="flex flex-wrap gap-2">
+          {REAL_COMPANIES.length > 0 && (
+            <div className="w-48">
+              <Select value={selectedCompanyId} onValueChange={setSelectedCompanyId}>
+                <SelectTrigger className="bg-white border-muted h-11 text-[10px] font-black uppercase tracking-widest">
+                  <Building2 className="size-4 mr-2" />
+                  <SelectValue placeholder="Filtrar Unidade" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Rede Global</SelectItem>
+                  {REAL_COMPANIES.map((c) => (
+                    <SelectItem key={c.id} value={c.id} className="text-[10px] font-bold uppercase">
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <Dialog open={showQr} onOpenChange={setShowQr}>
             <DialogTrigger asChild>
               <Button
@@ -110,7 +113,7 @@ export default function TrainingDashboard() {
               </DialogHeader>
               <p className="py-8 text-sm text-slate-600">
                 Não há sessão de treinamento conectada. QR Code, geolocalização e biometria não
-                estão implementados nesta tela; nenhuma presença é registrada aqui.
+                estão implementados nesta tela. Nenhuma presença é registrada aqui.
               </p>
               <Button
                 onClick={() => setShowQr(false)}
@@ -131,11 +134,10 @@ export default function TrainingDashboard() {
       </header>
 
       <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
-        Base de treinamentos ainda não conectada. Os registros abaixo são locais; cadastro,
-        presença, trilhas e emissão de certificados estão indisponíveis. Indicadores sem fonte
-        aparecem como “Não apurado”.
+        Base de treinamentos ainda não conectada. A conferência de prazos funciona no navegador.
+        Cadastro, presença, trilhas e emissão de certificados estão indisponíveis.
       </p>
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <KpiCard
           label="Alunos nos registros locais"
           value={trainings.length ? totalStudents : "Não apurado"}
@@ -167,28 +169,29 @@ export default function TrainingDashboard() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="grid w-full md:w-[650px] grid-cols-3 bg-muted/50 p-1.5 rounded-2xl h-16 mb-8">
+        <TabsList className="grid w-full max-w-3xl grid-cols-3 bg-muted/50 p-1.5 rounded-2xl h-auto mb-5">
           <TabsTrigger
             value="matrix"
-            className="rounded-xl gap-2 text-[10px] font-black uppercase tracking-widest px-8"
+            className="h-full whitespace-normal rounded-xl px-1 py-2 text-[10px] font-black uppercase sm:tracking-widest"
           >
             Matriz ISO 45001
           </TabsTrigger>
           <TabsTrigger
             value="learning"
-            className="rounded-xl gap-2 text-[10px] font-black uppercase tracking-widest px-8 text-accent"
+            className="h-full whitespace-normal rounded-xl px-1 py-2 text-[10px] font-black uppercase sm:tracking-widest"
           >
-            <BookOpen className="size-4" /> Onboarding & Conhecimento
+            <BookOpen className="hidden size-4 sm:block" /> Onboarding &amp; Conhecimento
           </TabsTrigger>
           <TabsTrigger
             value="certificates"
-            className="rounded-xl gap-2 text-[10px] font-black uppercase tracking-widest px-8"
+            className="h-full whitespace-normal rounded-xl px-1 py-2 text-[10px] font-black uppercase sm:tracking-widest"
           >
             Certificados
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="matrix" className="space-y-6">
+          <DeadlineReview unit={selectedCompanyId} />
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <Card className="lg:col-span-2 border-none shadow-xl bg-white rounded-[2.5rem] overflow-hidden">
               <CardHeader className="bg-slate-50 border-b pb-8 px-8 flex flex-row items-center justify-between">

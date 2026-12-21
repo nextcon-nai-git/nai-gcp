@@ -41,6 +41,43 @@ import {
 import { offlineStorage } from "@/lib/offline-storage";
 import { useToast } from "@/hooks/use-toast";
 
+function readPhoto(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Foto ilegível"));
+    };
+    reader.onerror = reader.onabort = () => reject(new Error("Falha na leitura da foto"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function preparePhoto(dataUrl: string, fromDraft = false) {
+  if (typeof dataUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl))
+    throw new Error("Formato inválido");
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error("Imagem ilegível"));
+    image.src = dataUrl;
+  });
+  const { width, height } = image;
+  if (!(width > 0 && height > 0)) throw new Error("Foto sem dimensões válidas");
+  // Avoid repeatedly recompressing saved previews whenever the user switches clients.
+  if (fromDraft) return dataUrl;
+  const scale = Math.min(1, 1600 / Math.max(width, height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Conversão indisponível");
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const preview = canvas.toDataURL("image/jpeg", 0.85);
+  if (!/^data:image\/jpeg;base64,.+/.test(preview)) throw new Error("Conversão inválida");
+  return preview;
+}
+
 export default function FieldInspectionPage() {
   const { user } = useUser();
   const { activeClientId } = useSgi();
@@ -61,7 +98,7 @@ function FieldInspectionSession() {
   const imageVersion = React.useRef(0);
   const analysisVersion = React.useRef(0);
   const gpsRequest = React.useRef(0);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
@@ -74,6 +111,7 @@ function FieldInspectionSession() {
   const galleryInputRef = React.useRef<HTMLInputElement>(null);
 
   const [invalidImage, setInvalidImage] = React.useState(false);
+  const [readingImage, setReadingImage] = React.useState(false);
   const [selectedImage, setSelectedImage] = React.useState<string | null>(null);
   const [locationName, setLocationName] = React.useState("");
   const [notes, setNotes] = React.useState("");
@@ -99,13 +137,22 @@ function FieldInspectionSession() {
     let current = true;
     offlineStorage
       .readDraft(scope)
-      .then((draft) => {
+      .then(async (draft) => {
         if (!current) return;
         if (draft) {
           setLocationName(draft.location);
           setNotes(draft.notes);
-          setSelectedImage(draft.image);
           setGpsCoords(draft.gps);
+          if (draft.image) {
+            try {
+              const photo = await preparePhoto(draft.image, true);
+              if (!current) return;
+              setSelectedImage(photo);
+            } catch {
+              if (!current) return;
+              setInvalidImage(true);
+            }
+          }
         }
         setDraftRestored(true);
       })
@@ -137,7 +184,7 @@ function FieldInspectionSession() {
   const [reportGps, setReportGps] = React.useState<typeof gpsCoords>(null);
   const [savedLocally, setSavedLocally] = React.useState(false);
   React.useEffect(() => {
-    if (!draftRestored) return;
+    if (!draftRestored || readingImage || invalidImage) return;
     let current = true;
     offlineStorage
       .saveDraft(scope, { location: locationName, notes, image: selectedImage, gps: gpsCoords })
@@ -155,7 +202,16 @@ function FieldInspectionSession() {
     return () => {
       current = false;
     };
-  }, [draftRestored, scope, locationName, notes, selectedImage, gpsCoords]);
+  }, [
+    draftRestored,
+    scope,
+    locationName,
+    notes,
+    selectedImage,
+    gpsCoords,
+    readingImage,
+    invalidImage,
+  ]);
   const [isCapturingGps, setIsCapturingGps] = React.useState(false);
 
   React.useEffect(() => {
@@ -223,87 +279,51 @@ function FieldInspectionSession() {
     );
   };
 
-  // Compressão inteligente de imagem no Canvas para fotos de celular (alta resolução)
-  const compressImage = (dataUrl: string, maxWidth = 1600, quality = 0.85): Promise<string> => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > maxWidth || height > maxWidth) {
-          if (width > height) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          } else {
-            width = Math.round((width * maxWidth) / height);
-            height = maxWidth;
-          }
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL("image/jpeg", quality));
-        } else {
-          resolve(dataUrl);
-        }
-      };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
-    });
+  const clearPhoto = () => {
+    imageVersion.current++;
+    gpsRequest.current++;
+    setIsCapturingGps(false);
+    setGpsCoords(null);
+    setReadingImage(false);
+    setInvalidImage(false);
+    setSelectedImage(null);
+    invalidateReport();
   };
 
-  // Capturar foto da câmera ou arquivo
-  const handleImageCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
     const version = ++imageVersion.current;
     gpsRequest.current++;
     setIsCapturingGps(false);
+    if (selectedImage || invalidImage) setGpsCoords(null);
     setSelectedImage(null);
+    setInvalidImage(false);
+    setReadingImage(true);
     invalidateReport();
-    if (
-      !file.size ||
-      file.size > 10 * 1024 * 1024 ||
-      !["image/png", "image/jpeg", "image/webp"].includes(file.type)
-    ) {
+    try {
+      if (
+        !file.size ||
+        file.size > 10 * 1024 * 1024 ||
+        !["image/png", "image/jpeg", "image/webp"].includes(file.type)
+      )
+        throw new Error("Formato ou tamanho inválido");
+      const raw = await readPhoto(file);
+      if (!active.current || version !== imageVersion.current) return;
+      const photo = await preparePhoto(raw);
+      if (!active.current || version !== imageVersion.current) return;
+      setSelectedImage(photo);
+    } catch {
+      if (!active.current || version !== imageVersion.current) return;
       setInvalidImage(true);
       toast({
         variant: "destructive",
         title: "Foto inválida",
-        description: "Envie uma imagem PNG, JPEG ou WebP não vazia de até 10 MB.",
+        description: "Confira o arquivo e escolha uma imagem PNG, JPEG ou WebP de até 10 MB.",
       });
-      return;
-    }
-    setInvalidImage(false);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const rawData = reader.result as string;
-      const optimized = await compressImage(rawData);
-      if (!active.current || version !== imageVersion.current) return;
-      setSelectedImage(optimized);
-      setReport(null);
-    };
-    reader.readAsDataURL(file);
-
-    // Tentar obter GPS automaticamente se ainda não tiver
-    if (!gpsCoords && typeof window !== "undefined" && navigator.geolocation) {
-      const request = ++gpsRequest.current;
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          if (!active.current || gpsRequest.current !== request || imageVersion.current !== version)
-            return;
-          invalidateReport();
-          setGpsCoords({
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            accuracy: Math.round(pos.coords.accuracy),
-          });
-        },
-        () => {},
-        { enableHighAccuracy: true, timeout: 5000 }
-      );
+    } finally {
+      if (active.current && version === imageVersion.current) setReadingImage(false);
     }
   };
 
@@ -311,6 +331,7 @@ function FieldInspectionSession() {
   const handleRunAnalysis = async () => {
     if (
       pending.current ||
+      readingImage ||
       !user ||
       !currentCompany ||
       !locationName.trim() ||
@@ -451,8 +472,8 @@ function FieldInspectionSession() {
           Inspeção de Campo (Android & iPhone)
         </h1>
         <p className="text-slate-400 text-xs md:text-sm mt-1">
-          Aponte a câmera do seu smartphone (Android ou iPhone) para o canteiro. O Gemini 3.8 audita
-          EPIs, andaimes, instalações e riscos com plano 5W2H imediato.
+          Fotografe o local ou escolha uma imagem da galeria. Confira os dados da vistoria antes de
+          solicitar a análise.
         </p>
       </div>
 
@@ -531,21 +552,48 @@ function FieldInspectionSession() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    onClick={() => {
-                      imageVersion.current++;
-                      setSelectedImage(null);
-                      invalidateReport();
-                    }}
+                    onClick={clearPhoto}
                     className="text-xs font-bold rounded-xl shadow-lg"
                   >
                     Remover
                   </Button>
                 </div>
               </div>
+              <section
+                aria-label="Prévia da vistoria"
+                className="space-y-1 text-sm text-slate-200 break-words"
+              >
+                <h2 className="font-semibold text-white">Prévia da vistoria</h2>
+                <p>{currentCompany?.name || "Selecione uma empresa para analisar."}</p>
+                <p>
+                  <strong>Local</strong> · {locationName.trim() || "A preencher"}
+                </p>
+                <p>
+                  <strong>Observações</strong> · {notes.trim() || "Sem observações"}
+                </p>
+                <p>{gpsCoords ? "GPS vinculado" : "Sem coordenadas de GPS"}</p>
+              </section>
             </div>
           )}
 
-          {draftStatus && <p role="status">{draftStatus}</p>}
+          <p className="text-xs text-slate-300">
+            O GPS é opcional e só é solicitado ao tocar em Obter GPS. A análise só começa ao tocar
+            em Auditar Imagem.
+          </p>
+          {readingImage && <p role="status">Preparando a prévia da foto…</p>}
+          {invalidImage && (
+            <p role="alert" className="text-sm text-amber-300">
+              Não foi possível preparar a foto. Selecione outra imagem ou descarte a seleção para
+              continuar.
+              {draftRestored && " Até lá, o rascunho salvo não será atualizado."}
+            </p>
+          )}
+          {(readingImage || invalidImage) && (
+            <Button variant="outline" onClick={clearPhoto} className="bg-slate-800 text-white">
+              Descartar foto
+            </Button>
+          )}
+          {!readingImage && !invalidImage && draftStatus && <p role="status">{draftStatus}</p>}
           {/* Dados do Local, Observação e GPS */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -608,6 +656,7 @@ function FieldInspectionSession() {
             onClick={handleRunAnalysis}
             disabled={
               isAnalyzing ||
+              readingImage ||
               !user ||
               !currentCompany ||
               !locationName.trim() ||

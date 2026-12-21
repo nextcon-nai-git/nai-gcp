@@ -9,6 +9,9 @@ const m = vi.hoisted(() => ({
   save: vi.fn(),
   toast: vi.fn(),
   geo: vi.fn(),
+  draft: vi.fn(),
+  saveDraft: vi.fn(),
+  decode: "ready",
   images: [] as any[],
 }));
 vi.mock("@/firebase", () => ({ useUser: () => ({ user: m.user }), useFirestore: () => ({}) }));
@@ -30,7 +33,7 @@ vi.mock("@/hooks/use-company-directory", () => ({
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: m.toast }) }));
 vi.mock("@/lib/auth/action-token", () => ({ getActionIdToken: m.token }));
 vi.mock("@/lib/offline-storage", () => ({
-  offlineStorage: { addItem: m.save, readDraft: async () => null, saveDraft: async () => {} },
+  offlineStorage: { addItem: m.save, readDraft: m.draft, saveDraft: m.saveDraft },
 }));
 vi.mock("@/ai/flows/field-inspection-flow", () => ({ analyzeFieldInspectionPhoto: m.analyze }));
 import Page from "./page";
@@ -70,6 +73,9 @@ beforeEach(() => {
   m.save.mockReset();
   m.toast.mockReset();
   m.geo.mockReset();
+  m.draft.mockReset().mockResolvedValue(null);
+  m.saveDraft.mockReset().mockResolvedValue(undefined);
+  m.decode = "ready";
   m.images = [];
   Object.defineProperty(navigator, "geolocation", {
     configurable: true,
@@ -96,6 +102,11 @@ beforeEach(() => {
         m.images.push(this);
       }
       set src(_v: string) {
+        if (m.decode === "pending") return;
+        if (m.decode === "failed") {
+          this.onerror?.();
+          return;
+        }
         this.onload?.();
       }
     }
@@ -288,4 +299,139 @@ it("descarta a análise se o GPS mudar enquanto o relatório está sendo prepara
   await act(async () => response.resolve(report));
   expect(m.save).not.toHaveBeenCalled();
   expect(v.container.textContent).not.toContain("Risco sintético");
+});
+
+describe("prévia local da inspeção", () => {
+  it("mostra os dados da vistoria e só envia a prévia após a ação explícita", async () => {
+    await prepare();
+    await picture();
+    const preview = v.container.querySelector('[aria-label="Prévia da vistoria"]')!;
+    expect(preview.textContent).toContain("Empresa sintética A");
+    expect(preview.textContent).toContain("Área de teste");
+    expect(preview.textContent).toContain("Observação sintética");
+    expect(preview.textContent).toContain("Sem coordenadas de GPS");
+    expect(m.geo).not.toHaveBeenCalled();
+    expect(m.token).not.toHaveBeenCalled();
+    expect(m.analyze).not.toHaveBeenCalled();
+    await v.click("Auditar Imagem");
+    expect(m.analyze.mock.calls[0][0].imageBase64).toBe("data:image/jpeg;base64,c21hbGw=");
+    expect(m.analyze.mock.calls[0][0].gpsCoordinates).toBeUndefined();
+  });
+
+  it("permite a prévia global sem salvar rascunho ou habilitar análise", async () => {
+    m.scope = "all";
+    await prepare();
+    await picture();
+    expect(v.container.textContent).toContain("Selecione uma empresa para analisar.");
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    expect(m.saveDraft).not.toHaveBeenCalled();
+    expect(m.geo).not.toHaveBeenCalled();
+    expect(m.analyze).not.toHaveBeenCalled();
+  });
+
+  it("recusa uma foto ilegível e permite descartar a seleção sem perder as notas", async () => {
+    await prepare();
+    m.decode = "failed";
+    await picture(new File(["corrompida"], "imagem.jpg", { type: "image/jpeg" }));
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(v.container.querySelector('[role="alert"]')?.textContent).toContain("preparar a foto");
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    expect(m.geo).not.toHaveBeenCalled();
+    await v.click("Descartar foto");
+    expect(v.button("Auditar Imagem").disabled).toBe(false);
+    expect(m.saveDraft).toHaveBeenLastCalledWith(
+      { userId: "user-a", companyId: "a" },
+      expect.objectContaining({ image: null, notes: "Observação sintética" })
+    );
+  });
+
+  it("não usa o original se a conversão em JPEG não estiver disponível", async () => {
+    await prepare();
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValueOnce(null);
+    await picture();
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockReturnValueOnce("data:,");
+    await picture();
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(m.analyze).not.toHaveBeenCalled();
+  });
+
+  it("permite nova seleção depois de erro na leitura", async () => {
+    await prepare();
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (
+      this: FileReader
+    ) {
+      this.onerror?.(new ProgressEvent("error") as ProgressEvent<FileReader>);
+    });
+    await picture();
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    await picture();
+    expect(v.container.querySelector("img")?.src).toContain("c21hbGw=");
+  });
+
+  it("bloqueia o envio durante a leitura e descarta uma resposta tardia", async () => {
+    await prepare();
+    m.decode = "pending";
+    await picture();
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    await v.click("Auditar Imagem");
+    expect(m.analyze).not.toHaveBeenCalled();
+    await v.click("Descartar foto");
+    await act(async () => m.images[0].onload());
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(v.button("Auditar Imagem").disabled).toBe(false);
+  });
+
+  it("descarta a foto e a resposta do GPS ao remover a imagem", async () => {
+    await prepare();
+    await picture();
+    await v.click("Obter GPS");
+    await v.click("Remover");
+    await act(async () =>
+      m.geo.mock.calls[0][0]({ coords: { latitude: -20, longitude: -40, accuracy: 8 } })
+    );
+    await v.click("Auditar Imagem");
+    expect(m.analyze.mock.calls[0][0].gpsCoordinates).toBeUndefined();
+    expect(m.analyze.mock.calls[0][0].imageBase64).toBeUndefined();
+  });
+
+  it("remove a prévia ao trocar de empresa ou conta e ignora um arquivo atrasado", async () => {
+    await prepare();
+    await picture();
+    m.scope = "b";
+    await v.render(<Page />);
+    expect(v.container.querySelector("img")).toBeNull();
+    await picture();
+    expect(v.container.textContent).toContain("Empresa sintética B");
+    m.decode = "pending";
+    await picture();
+    m.user = { uid: "user-b" };
+    await v.render(<Page />);
+    await act(async () => m.images[2].onload());
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(m.saveDraft).toHaveBeenLastCalledWith(
+      { userId: "user-b", companyId: "b" },
+      expect.objectContaining({ image: null })
+    );
+  });
+
+  it("bloqueia foto inválida no rascunho sem carregar recurso externo ou apagar as notas", async () => {
+    m.draft.mockResolvedValueOnce({
+      location: "Local",
+      notes: "Nota",
+      gps: null,
+      image: "https://example.invalid/foto.jpg",
+    });
+    await v.render(<Page />);
+    expect(m.images).toHaveLength(0);
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(v.button("Auditar Imagem").disabled).toBe(true);
+    expect(m.saveDraft).not.toHaveBeenCalled();
+    await v.click("Descartar foto");
+    expect(m.saveDraft).toHaveBeenLastCalledWith(
+      { userId: "user-a", companyId: "a" },
+      expect.objectContaining({ location: "Local", notes: "Nota", image: null })
+    );
+  });
 });
