@@ -45,22 +45,27 @@ export function socCompanyIds() {
 }
 export function socConfiguration() {
   const companyIds = socCompanyIds();
-  const principal = process.env.SOC_PRINCIPAL_COMPANY_ID || "";
+  const principalConfigured = idPattern.test(process.env.SOC_PRINCIPAL_COMPANY_ID || "");
   return {
     companyIds,
+    principalConfigured,
+    // Server-side presence only. This cannot verify the scheduler's copy or its activation.
+    monitorSecretConfigured: (process.env.SOC_MONITOR_SECRET || "").length >= 32,
     resources: Object.fromEntries(
-      Object.entries(definitions).map(([resource, d]) => [
-        resource,
-        {
-          configured: !!(
-            idPattern.test(principal) &&
-            companyIds.length &&
-            idPattern.test(process.env[`SOC_${d.prefix}_CODE`] || "") &&
-            process.env[`SOC_${d.prefix}_KEY`]
-          ),
-          format: d.format,
-        },
-      ])
+      Object.entries(definitions).map(([resource, d]) => {
+        const codeConfigured = idPattern.test(process.env[`SOC_${d.prefix}_CODE`] || "");
+        const keyConfigured = !!process.env[`SOC_${d.prefix}_KEY`]?.trim();
+        return [
+          resource,
+          {
+            configured:
+              principalConfigured && companyIds.length > 0 && codeConfigured && keyConfigured,
+            codeConfigured,
+            keyConfigured,
+            format: d.format,
+          },
+        ];
+      })
     ),
     connected: null,
     writesEnabled: false,

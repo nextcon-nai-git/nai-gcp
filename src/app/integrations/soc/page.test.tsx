@@ -458,3 +458,104 @@ describe("SOC direct consultation", () => {
     expect(m.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("Diagnóstico da Central SOC", () => {
+  it("explica as pendências e consulta apenas o histórico, mesmo sem as chaves", async () => {
+    m.fetch.mockResolvedValueOnce(
+      res({
+        companyIds: ["1"],
+        principalConfigured: false,
+        monitorSecretConfigured: false,
+        resources: {
+          companies: { configured: false, codeConfigured: false, keyConfigured: true },
+          employees: { configured: false, codeConfigured: true, keyConfigured: false },
+          asos: { configured: false, codeConfigured: false, keyConfigured: false },
+        },
+      })
+    );
+    await v.render(<Page />);
+    const words = () => v.container.textContent;
+    expect(words()).toContain("1 empresa autorizada");
+    expect(words()).toContain("Confira a empresa principal");
+    expect(words()).toContain("Empresas · conferir o código");
+    expect(words()).toContain("Colaboradores · conferir a chave");
+    expect(words()).toContain("ASOs emitidos · conferir o código e a chave");
+    expect(words()).toContain("Falta configurar a credencial do monitor no servidor");
+    expect(v.button("Consultar SOC").disabled).toBe(true);
+    await v.click("Monitoramento");
+    expect(words()).not.toContain("Nenhuma consulta registrada");
+    await v.click("Atualizar monitoramento");
+    expect(words()).toContain("Nenhuma consulta registrada no NAI");
+    expect(words()).not.toContain("0 registros exibidos de 0");
+    expect(m.fetch.mock.calls.map((i) => i[0])).toEqual([
+      "/api/integrations/soc",
+      "/api/integrations/soc?resource=runs",
+    ]);
+    await v.click("Verificar configuração");
+    expect(words()).not.toContain("Nenhuma consulta registrada");
+    expect(words()).not.toContain("Falta configurar a credencial");
+    expect(words()).not.toContain("Confira a empresa principal");
+  });
+  it("separa consultas manuais dos registros agendados e sinaliza falhas parciais", async () => {
+    m.fetch.mockResolvedValueOnce(
+      res({ ...config, monitorSecretConfigured: true, principalConfigured: true })
+    );
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("2 empresas autorizadas");
+    expect(v.container.textContent).toContain("A ativação do agendamento precisa ser confirmada");
+    await v.click("Monitoramento");
+    m.fetch.mockResolvedValueOnce(
+      res({
+        data: [
+          { source: "manual", status: "success" },
+          { source: "dashboard", status: "success" },
+        ],
+      })
+    );
+    await v.click("Atualizar monitoramento");
+    expect(v.container.textContent).toContain(
+      "Nenhuma consulta agendada entre os registros exibidos"
+    );
+    m.fetch.mockResolvedValueOnce(
+      res({
+        data: [
+          { source: "manual", status: "error" },
+          { source: "schedule", status: "success" },
+          { source: "schedule", status: "partial" },
+          { source: "schedule", status: "error" },
+          { source: "schedule", status: "unknown" },
+        ],
+      })
+    );
+    await v.click("Atualizar monitoramento");
+    expect(v.container.textContent).toContain("4 registros do agendador");
+    expect(v.container.textContent).toContain("Sucesso 1");
+    expect(v.container.textContent).toContain("Parcial 1");
+    expect(v.container.textContent).toContain("Erro 1");
+    expect(v.container.textContent).toContain("Sem classificação 1");
+    await v.click("Colaboradores");
+    expect(v.container.textContent).not.toContain("4 registros do agendador");
+  });
+  it("mantém o alerta de escopo sem atribuir a falha à chave e descarta o resumo após erro", async () => {
+    m.fetch.mockResolvedValueOnce(
+      res({
+        ...config,
+        companyIds: [],
+        resources: { asos: { configured: false, codeConfigured: true, keyConfigured: true } },
+      })
+    );
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("Nenhuma empresa autorizada");
+    expect(v.container.textContent).not.toContain("ASOs emitidos · conferir");
+    await v.click("Monitoramento");
+    m.fetch.mockResolvedValueOnce(res({ data: [{ source: "schedule", status: "success" }] }));
+    await v.click("Atualizar monitoramento");
+    expect(v.container.textContent).toContain("1 registro do agendador");
+    expect(v.container.textContent).not.toContain("Sem classificação");
+    m.fetch.mockResolvedValueOnce(res({ error: "Histórico indisponível" }, false));
+    await v.click("Atualizar monitoramento");
+    expect(v.container.textContent).not.toContain("1 registro do agendador");
+    expect(v.container.textContent).not.toContain("Nenhuma consulta registrada");
+    expect(v.container.textContent).toContain("Histórico indisponível");
+  });
+});
