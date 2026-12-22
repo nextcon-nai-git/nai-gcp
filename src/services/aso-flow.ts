@@ -768,6 +768,8 @@ export async function updateAsoFlowCard(user: AuthContext, input: unknown): Prom
       };
       card.status = "delivered";
     } else if (data.action === "record_kit_delivery") {
+      if (card.kitDelivery)
+        throw conflict("O kit já possui comprovante de envio. Confira o registro no card.");
       if (
         !card.kit ||
         !card.appointment ||
@@ -805,6 +807,8 @@ export async function updateAsoFlowCard(user: AuthContext, input: unknown): Prom
         throw conflict(
           "Há ASO recebido. Confira o documento antes de cancelar ou registrar falta."
         );
+      if (data.outcome === "no_show" && (card.attendedDate || card.status === "waiting_aso"))
+        throw conflict("O comparecimento já foi confirmado. Não é possível registrar falta.");
       card.status = data.outcome;
       card.cancellation = { reason: data.reason, at, by: user.uid };
     }

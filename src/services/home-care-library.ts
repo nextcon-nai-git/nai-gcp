@@ -1,9 +1,14 @@
 import "server-only";
+import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import { AuthError, badRequest } from "@/lib/auth/errors";
 import { privateBucket } from "@/services/private-json-store";
 
 // Only the reviewed, blank edition is eligible. The documents live exclusively in Storage.
+export const homeCarePackage = {
+  size: 913466,
+  sha256: "51579c8d5f30fc7302f1f270d90e374c55525af947c0ddac5251cde90faf5460",
+} as const;
 export const homeCareEdition = [
   {
     key: "pdf",
@@ -40,7 +45,7 @@ function objectFor(file: Material) {
   return privateBucket().file(`private-home-care/rdc917/v1/${file.name}`);
 }
 
-function matches(file: Material, bytes: Buffer) {
+function matches(file: { size: number; sha256: string }, bytes: Buffer) {
   return (
     bytes.length === file.size && createHash("sha256").update(bytes).digest("hex") === file.sha256
   );
@@ -68,17 +73,35 @@ export async function readHomeCare(file: Material) {
 export async function initializeHomeCare(form: FormData, uid: string) {
   const uploads = form.getAll("files");
   if (
-    uploads.length !== homeCareEdition.length ||
-    Array.from(form.keys()).length !== uploads.length
+    Array.from(form.keys()).length !== uploads.length ||
+    (uploads.length !== homeCareEdition.length && uploads.length !== 1)
   )
-    throw badRequest("Envie os quatro arquivos da edição validada.");
+    throw badRequest("Envie o ZIP original ou os quatro arquivos da edição validada.");
+
+  let archive: JSZip | undefined;
+  if (uploads.length === 1) {
+    const entry = uploads[0];
+    if (typeof entry === "string" || entry.size !== homeCarePackage.size)
+      throw badRequest("Selecione o ZIP original da edição validada.");
+    const bytes = Buffer.from(await entry.arrayBuffer());
+    // Never decompress arbitrary uploads. Accept only the exact, reviewed archive.
+    if (!matches(homeCarePackage, bytes)) throw badRequest("O pacote difere da edição validada.");
+    archive = await JSZip.loadAsync(bytes);
+  }
   // Validate the whole set before writing. Reject duplicates, unknown names and changed content.
   const prepared = await Promise.all(
     homeCareEdition.map(async (file) => {
-      const entry = uploads.find((item) => typeof item !== "string" && item.name === file.name);
-      if (!entry || typeof entry === "string" || entry.size !== file.size)
-        throw badRequest("Confira os nomes e tamanhos dos quatro arquivos.");
-      const bytes = Buffer.from(await entry.arrayBuffer());
+      let bytes: Buffer;
+      if (archive) {
+        const member = archive.file(file.name);
+        if (!member) throw badRequest("Arquivo ausente no pacote.");
+        bytes = await member.async("nodebuffer");
+      } else {
+        const entry = uploads.find((item) => typeof item !== "string" && item.name === file.name);
+        if (!entry || typeof entry === "string" || entry.size !== file.size)
+          throw badRequest("Confira os nomes e tamanhos dos quatro arquivos.");
+        bytes = Buffer.from(await entry.arrayBuffer());
+      }
       if (!matches(file, bytes)) throw badRequest("O conteúdo difere da edição validada.");
       return { file, bytes };
     })

@@ -131,6 +131,8 @@ function mailBlockReason(
 ) {
   if (!capabilities.emailSend) return "A conexão de e-mail ainda não está configurada no NAI.";
   if (kind === "aso" && !capabilities.clientEmailSend) return "Envio ao cliente desativado.";
+  if (kind === "kit" && (card.kitDelivery || card.status !== "scheduled"))
+    return "O envio do kit só está disponível na etapa de agendamento, antes do primeiro envio.";
   if (!confirmed) return "Revise o documento e autorize o envio antes de continuar.";
   if (
     kind === "aso"
@@ -504,6 +506,8 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
       const result: { card: AsoFlowCard } = await response.json();
       if (active.current) {
         setCards((old) => old.map((card) => (card.id === result.card.id ? result.card : card)));
+        if (payload.action === "record_kit_delivery" && result.card.status === "kit_sent")
+          setOperation(nextAction(result.card).operation);
         setMessage(
           result.card.status === "delivered"
             ? "Entrega registrada. Card encerrado e mapa atualizado."
@@ -1065,6 +1069,15 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                   </span>
                 )}
               </div>
+              {selected.kitDelivery && (
+                <p className="mt-3 break-words text-sm">
+                  Kit enviado para {selected.kitDelivery.recipient} em{" "}
+                  {new Date(selected.kitDelivery.sentAt).toLocaleString("pt-BR", {
+                    timeZone: "America/Sao_Paulo",
+                  })}{" "}
+                  (Brasília) · Comprovante {selected.kitDelivery.reference}
+                </p>
+              )}
               {(error || message) && (
                 <p
                   role={error ? "alert" : "status"}
@@ -1149,7 +1162,11 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                         size="sm"
                         variant={operation === key ? "default" : "outline"}
                         className="justify-start"
-                        disabled={busy || !!selected.mailLock}
+                        disabled={
+                          busy ||
+                          !!selected.mailLock ||
+                          (key === "record_kit_delivery" && !!selected.kitDelivery)
+                        }
                         onClick={() => {
                           if (!busyRef.current) setOperation(key);
                         }}
@@ -1262,8 +1279,14 @@ function CardOperation({
     if (operation === "waiting_aso") Object.assign(payload, { attendedDate: get("attendedDate") });
     if (operation === "review_aso")
       Object.assign(payload, { identityConfirmed: checked, documentChecked });
-    if (operation === "cancel")
-      Object.assign(payload, { outcome: get("outcome"), reason: get("reason") });
+    if (operation === "cancel") {
+      const outcome = get("outcome");
+      if (!outcome) {
+        setClientError("Selecione a ocorrência antes de salvar.");
+        return;
+      }
+      Object.assign(payload, { outcome, reason: get("reason") });
+    }
     if (operation === "record_delivery" || operation === "record_kit_delivery") {
       const date = new Date(`${get("sentAt")}:00-03:00`);
       if (!Number.isFinite(date.getTime())) {
@@ -1322,7 +1345,12 @@ function CardOperation({
     disabled ||= !checked;
   if (operation === "review_aso") disabled ||= !checked || !documentChecked || !card.aso;
   if (operation === "record_delivery") disabled ||= card.status !== "reviewed";
-  if (operation === "record_kit_delivery") disabled ||= !card.kit || !card.appointment;
+  if (operation === "record_kit_delivery")
+    disabled ||=
+      !card.kit ||
+      !card.appointment ||
+      !!card.kitDelivery ||
+      !["scheduled", "kit_sent"].includes(card.status);
   if (operation === "schedule") disabled ||= !available.length;
   if (operation === "email") {
     disabled ||= !!mailBlockReason(card, capabilities, kind, checked);
@@ -1508,8 +1536,18 @@ function CardOperation({
         <>
           <h3 className="font-semibold">Registrar ocorrência</h3>
           <Field label="Ocorrência">
-            <select className="h-10 rounded-md border bg-background px-3 text-sm" name="outcome">
-              <option value="no_show">Não compareceu</option>
+            <select
+              className="h-10 rounded-md border bg-background px-3 text-sm"
+              name="outcome"
+              required
+              defaultValue=""
+            >
+              <option value="" disabled>
+                Selecione a ocorrência
+              </option>
+              {card.appointment && !card.attendedDate && card.status !== "waiting_aso" && (
+                <option value="no_show">Não compareceu</option>
+              )}
               <option value="cancelled">Cancelamento</option>
             </select>
           </Field>

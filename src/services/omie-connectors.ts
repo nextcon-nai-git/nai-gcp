@@ -20,6 +20,7 @@ import { brazilToday } from "@/lib/financial/treasury";
 import { toOmieDate } from "@/lib/financial/omie-dre";
 import { clinicBatchForTitle, verifyClinicPayment } from "./clinic-payment-review";
 import { omieConnectorSession } from "./omie-financial";
+import { assertOmieReferenceAvailable, isCancelledOmieTitle } from "./omie-title-reference";
 import { readPrivate, writePrivate } from "./private-json-store";
 const financePath = "financial-operations/v1/nextcon.json",
   supplierPath = "supplier-qualification/v1/book.json";
@@ -448,6 +449,16 @@ export async function reconcileConnectorExport(u: AuthContext, input: unknown) {
     conflict(
       "O registro Omie não corresponde integralmente à prévia. Reserva mantida para conferência manual."
     );
+  if (selection.kind !== "supplier") {
+    if (isCancelledOmieTitle(raw.status_titulo))
+      conflict("Título cancelado no Omie. Confira o lançamento antes de conciliar.");
+    assertOmieReferenceAvailable(
+      s.finance.value.titles,
+      selection.sourceId,
+      selection.kind,
+      String(remoteId)
+    );
+  }
   if (record.status === "confirmed") {
     if (record.remoteId !== remoteId) conflict("Código remoto divergente.");
     return { status: "confirmed", remoteId, message: "Registro confirmado no Omie." };

@@ -6,6 +6,7 @@ import { firebaseConfig } from "@/firebase/config";
 import type { AuthContext } from "@/lib/auth/auth-context";
 import { requireFinancialAccess } from "@/lib/auth/financial-access";
 import { requireCurrentFinancialAccess } from "./financial-access";
+import { isCancelledOmieTitle } from "./omie-title-reference";
 import { AuthError, badRequest } from "@/lib/auth/errors";
 import {
   OmieCredentialsSchema,
@@ -531,7 +532,7 @@ export async function verifyOmieTitleReference(
     r.codigo_lancamento_omie !== Number(reference) ||
     omieUnitsToCents(omieAmountUnits(r.valor_documento)) !== title.amountCents ||
     fromOmieDate(r.data_vencimento) !== title.dueDate ||
-    r.status_titulo === "CANCELADO"
+    isCancelledOmieTitle(r.status_titulo)
   )
     throw new AuthError(
       "Título Omie divergente: confira identificador, valor original, vencimento e situação.",

@@ -759,6 +759,38 @@ describe("Omie official DRE boundary", () => {
 });
 
 describe("verified native finance references", () => {
+  it("bloqueia o vínculo de título cancelado mesmo com espaços e variação de caixa", async () => {
+    const { verifyOmieTitleReference } = await import("./omie-financial");
+    storage.data = JSON.stringify(saved);
+    fetchMock
+      .mockResolvedValueOnce(
+        response({
+          codigo_lancamento_omie: 123,
+          valor_documento: 100,
+          data_vencimento: "10/10/2026",
+          codigo_cliente_fornecedor: 77,
+          status_titulo: " cancelado ",
+        })
+      )
+      .mockResolvedValueOnce(
+        response({
+          clientes_cadastro_resumido: [{ codigo_cliente: 77, razao_social: "CLIENTE TESTE LTDA" }],
+        })
+      );
+    await expect(
+      verifyOmieTitleReference(
+        admin,
+        {
+          kind: "receivable",
+          amountCents: 10000,
+          dueDate: "2026-10-10",
+          party: "Cliente Teste Ltda",
+        },
+        "123"
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it.each(["timeout", "malformed", "incomplete"])(
     "keeps a %s directory failure retryable instead of reporting a wrong party",
     async (mode) => {

@@ -231,6 +231,22 @@ describe("Área interna de atenção domiciliar", () => {
       expect(v.container.querySelector('input[type="file"]')).toBeNull();
     }
   );
+  it("envia o ZIP privado em uma etapa e só libera a consulta após reler o guia", async () => {
+    m.fetch.mockResolvedValueOnce(missing(true)).mockResolvedValueOnce({ ok: true });
+    await v.render(<Page />);
+    expect(v.container.textContent).toContain("NAI_Importacao_Privada_RDC917.zip");
+    await selectFiles(["guia.json"]);
+    await selectFiles(["NXC_Home_Care_Editaveis.zip"]);
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+    await selectFiles(["NAI_Importacao_Privada_RDC917 (1).ZIP"]);
+    const body = m.fetch.mock.calls[1][1].body as FormData;
+    expect(body.getAll("files").map((f) => (f as File).name)).toEqual([
+      "NAI_Importacao_Privada_RDC917 (1).ZIP",
+    ]);
+    expect(m.fetch.mock.calls[2][0]).toBe("/api/providers/home-care?file=guia");
+    expect(v.container.querySelector("article h2")?.textContent).toBe("CNES");
+  });
+
   it("permite nova tentativa sem expor erros internos ou duplicar o envio", async () => {
     const request = deferred<Response>();
     m.fetch

@@ -621,6 +621,24 @@ describe("ações com evidência e concorrência", () => {
     });
     await expect(nativeKit(sent, "999")).rejects.toMatchObject({ status: 409 });
   });
+  it("preserva o comprovante do kit se tentarem repetir o registro externo na versão atual", async () => {
+    const kit = await nativeKit(await schedule(await create()));
+    const record = {
+      action: "record_kit_delivery",
+      id: kit.id,
+      version: kit.version,
+      recipient: "clinica@example.test",
+      reference: "Comprovante original",
+      sentAt: "2026-10-20T12:00:00Z",
+      confirmed: true,
+    };
+    const sent = await updateAsoFlowCard(user, record);
+    const before = structuredClone(db);
+    await expect(
+      updateAsoFlowCard(user, { ...record, version: sent.version, reference: "Outro envio" })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db).toEqual(before);
+  });
   it("preserva a reserva histórica do pedido SOC substituído e impede reutilização em outro card", async () => {
     const original = await nativeKit(await schedule(await create()), "123456");
     const replaced = await nativeKit(original, "654321", pdf("replacement-kit"));
@@ -1134,6 +1152,38 @@ describe("Limites da carteira e integridade da agenda de ASOs", () => {
     for (let n = 0; n < 2000; n++) db.set(`providers/externo-${n}`, { servedCompanies: ["TWO"] });
     await expect(listAsoFlowClinics(user)).rejects.toThrow("reduzir a lista");
     expect(await listAsoFlowClinics(user, "ONE")).toHaveLength(1);
+  });
+  it("não encerra como falta um card com comparecimento confirmado", async () => {
+    const scheduled = await schedule(await create());
+    const waiting = await updateAsoFlowCard(user, {
+      action: "waiting_aso",
+      id: scheduled.id,
+      version: scheduled.version,
+      attendedDate: "2026-10-20",
+    });
+    await expect(
+      updateAsoFlowCard(user, {
+        action: "cancel",
+        id: waiting.id,
+        version: waiting.version,
+        outcome: "no_show",
+        reason: "Erro de seleção",
+      })
+    ).rejects.toThrow("comparecimento");
+    expect(await getAsoFlowCard(user, waiting.id)).toEqual(waiting);
+    expect((await receive(waiting)).status).toBe("received");
+  });
+  it("aceita falta após o horário agendado sem comparecimento nem ASO", async () => {
+    const scheduled = await schedule(await create());
+    const missing = await updateAsoFlowCard(user, {
+      action: "cancel",
+      id: scheduled.id,
+      version: scheduled.version,
+      outcome: "no_show",
+      reason: "Falta confirmada pela clínica",
+    });
+    expect(missing.status).toBe("no_show");
+    expect(missing.attendedDate).toBeUndefined();
   });
   it("recusa falta antes da consulta", async () => {
     const c = await create();

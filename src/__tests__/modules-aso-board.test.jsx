@@ -124,6 +124,62 @@ it("aplica filtro de cidade, mapa e expansão e exige recalibração após edita
   await change(probability, "0.6");
   expect(find("input[type=checkbox]").checked).toBe(false);
 });
+it("mostra o comprovante e impede novo envio ou registro manual do kit", async () => {
+  const kitDelivery = {
+    reference: "comprovante-235",
+    recipient: clinic.email,
+    sentAt: "2026-10-01T15:00:00Z",
+    method: "gmail",
+  };
+  const posts = await start({ cards: [{ ...card, status: "kit_sent", kitDelivery }] });
+  await click("Teste 1");
+  expect(text(dialog())).toContain(kitDelivery.reference);
+  expect(by("Envio externo: kit", "button", dialog()).disabled).toBe(true);
+  await action("Enviar e-mail");
+  await click(find("[type=checkbox]", form()));
+  expect(find("button[type=submit]", form()).disabled).toBe(true);
+  await submit(form());
+  expect(posts).toHaveLength(0);
+});
+it("após salvar o envio externo, exibe o comprovante e passa ao comparecimento", async () => {
+  const posts = await start({
+    intercept: (_path, body) =>
+      body?.action === "record_kit_delivery"
+        ? json({
+            card: {
+              ...card,
+              status: "kit_sent",
+              version: 2,
+              kitDelivery: { ...body, method: "manual" },
+            },
+          })
+        : null,
+  });
+  await click("Teste 1");
+  await action("Envio externo: kit");
+  await change("[name=sentAt]", "2026-10-01T12:00");
+  await change("[name=reference]", "protocolo-123");
+  await click(find("[type=checkbox]", form()));
+  await click(find("button[type=submit]", form()));
+  expect(posts).toHaveLength(1);
+  expect(text(dialog())).toContain("protocolo-123");
+  expect(text(form())).toContain("Confirmar comparecimento");
+  expect(by("Envio externo: kit", "button", dialog()).disabled).toBe(true);
+});
+it("após o comparecimento mantém cancelamento disponível sem oferecer falta", async () => {
+  const posts = await start({
+    cards: [{ ...card, status: "waiting_aso", attendedDate: "2026-10-02" }],
+  });
+  await click("Teste 1");
+  await action("Falta / cancelar");
+  expect(find("[name=outcome]", form()).value).toBe("");
+  expect(find('[value="cancelled"]', form())).not.toBeNull();
+  await change("[name=reason]", "Motivo informado");
+  await submit(form());
+  expect(posts).toHaveLength(0);
+  expect(text(form())).toContain("Selecione a ocorrência antes de salvar.");
+  expect(find('[value="no_show"]', form())).toBeNull();
+});
 it("bloqueia o submit direto do kit sem aceite e do ASO ainda não conferido", async () => {
   const posts = await start();
   await click("Enviar kit");
@@ -251,9 +307,10 @@ it("separa os dois downloads e registra uma entrega externa com fuso explícito"
     confirmed: true,
   });
   await action("Falta / cancelar");
+  await change("[name=outcome]", "cancelled");
   await change("[name=reason]", "Sem retorno");
   await submit(form());
-  expect(posts[1]).toMatchObject({ action: "cancel", reason: "Sem retorno" });
+  expect(posts[1]).toMatchObject({ action: "cancel", outcome: "cancelled", reason: "Sem retorno" });
 });
 it.each([
   ["Anexar kit SOC", "record_soc_kit", "socOrder", "123"],

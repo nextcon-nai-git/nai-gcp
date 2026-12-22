@@ -8,6 +8,7 @@ import type { AuthContext } from "@/lib/auth/auth-context";
 import { requireFinancialAccess } from "@/lib/auth/financial-access";
 import { clinicBatchForTitle, verifyClinicPayment } from "./clinic-payment-review";
 import { verifyOmieTitleReference } from "@/services/omie-financial";
+import { assertOmieReferenceAvailable } from "./omie-title-reference";
 import { AuthError, badRequest } from "@/lib/auth/errors";
 import { isServiceAllocationCommand } from "@/lib/financial/service-allocations";
 import { validateServiceAllocationCommand } from "@/lib/production/service-allocation-validation";
@@ -97,16 +98,7 @@ async function commitCommand(
           )
         : [];
   for (const title of touched) {
-    if (
-      next.titles.some(
-        (t) =>
-          t.id !== title.id &&
-          t.kind === title.kind &&
-          t.externalReference === title.externalReference &&
-          t.status !== "cancelled"
-      )
-    )
-      throw new AuthError("Esta referência Omie já está vinculada a outro título.", 409);
+    assertOmieReferenceAvailable(next.titles, title.id, title.kind, title.externalReference);
     await verifyOmieTitleReference(user, title, title.externalReference);
   }
   const json = JSON.stringify(next);
