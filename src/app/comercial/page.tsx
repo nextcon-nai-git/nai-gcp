@@ -111,7 +111,6 @@ function ComercialSession() {
     if (url.href !== window.location.href) window.history.replaceState(null, "", url);
   }
   const [selectedServices, setSelectedServices] = React.useState<Record<string, number>>({});
-  const [quoteScope, setQuoteScope] = React.useState("");
 
   const [licitacoes, setLicitacoes] = React.useState<Oportunidade[]>([]);
   const [loadingRadar, setLoadingRadar] = React.useState(false);
@@ -153,13 +152,12 @@ function ComercialSession() {
       ? "Nenhuma carteira comercial vinculada ao seu perfil."
       : "");
 
-  const configureQuote = () => {
+  const quoteScope = React.useMemo(() => {
     const items = SST_CATALOG.flatMap((category) => category.services)
       .filter((service) => selectedServices[service.id] > 0)
       .map((service) => `${service.name} — ${selectedServices[service.id]} (${service.unit})`);
-    setQuoteScope(items.join("\n"));
-    setActiveTab("ai");
-  };
+    return items.join("\n");
+  }, [selectedServices]);
 
   const handleUpdateQty = (serviceId: string, delta: number) => {
     setSelectedServices((prev) => {
@@ -471,7 +469,7 @@ function ComercialSession() {
                   </div>
                   <Button
                     disabled={totalItemsCount === 0}
-                    onClick={configureQuote}
+                    onClick={() => setActiveTab("ai")}
                     className="w-full h-16 bg-accent text-primary font-black uppercase text-[10px] tracking-widest rounded-2xl shadow-2xl gap-3"
                   >
                     <FileText className="size-5" />

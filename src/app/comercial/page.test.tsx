@@ -87,14 +87,64 @@ async function tab(label: string) {
     item.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }))
   );
 }
-it("transfers catalog quantities to the quotation without losing data entered in the form", async () => {
-  await view.render(<Page />);
-  await view.input('input[placeholder="Ex: Construção Civil"]', "Indústria");
+async function openManagementPrograms() {
   await tab("Gerador de Escopo");
   const trigger = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
     el.textContent?.includes("Programas de Gestão")
   )!;
   if (trigger.getAttribute("aria-expanded") !== "true") await act(async () => trigger.click());
+}
+async function fillQuoteForm() {
+  await view.input('input[aria-label="Razão Social"]', "Empresa A");
+  await view.input('input[aria-label="Setor / Atividade"]', "Indústria");
+  await view.input('input[aria-label="Vidas"]', "50");
+  await view.input('textarea[aria-label="Necessidades / Dores"]', "Gestão de SST");
+}
+
+it("limpa o último serviço removido ao voltar pela aba e impede exportar a proposta anterior", async () => {
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await openManagementPrograms();
+  await view.click("Aumentar quantidade de PGR (NR-01)");
+  await view.click("Configurar Proposta Final");
+  await view.submit();
+  expect(state.quote.mock.calls[0][0].servicosDesejados).toBe("PGR (NR-01) — 1 (unidade)");
+  await view.click("Ajustar Escopo");
+  await view.click("Programas de Gestão");
+  await view.click("Diminuir quantidade de PGR (NR-01)");
+  expect(view.button("Configurar Proposta Final").disabled).toBe(true);
+  await tab("Consultoria NAI");
+  expect(view.container.textContent).not.toContain("Exportar Dossiê PDF");
+  expect(view.container.querySelector('[aria-label="Escopo selecionado no catálogo"]')).toBeNull();
+  await view.submit();
+  expect(state.quote.mock.calls[1][0].servicosDesejados).toBeUndefined();
+  expect(state.write.mock.calls[1][1].description).not.toContain("PGR");
+  expect(state.write.mock.calls[1][1].companyName).toBe("Empresa A");
+});
+
+it("descarta a geração em andamento ao mudar quantidades e usa o escopo atual no card", async () => {
+  const pending = deferred<unknown>();
+  state.quote.mockReturnValueOnce(pending.promise);
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await view.submit();
+  await openManagementPrograms();
+  await view.click("Aumentar quantidade de PCMSO (NR-07)");
+  await view.click("Aumentar quantidade de PCMSO (NR-07)");
+  await act(async () => pending.resolve(result));
+  expect(state.write).not.toHaveBeenCalled();
+  await tab("Consultoria NAI");
+  await view.submit();
+  const scope = "PCMSO (NR-07) — 2 (unidade)";
+  expect(state.quote.mock.calls[1][0].servicosDesejados).toBe(scope);
+  expect(state.write).toHaveBeenCalledOnce();
+  expect(state.write.mock.calls[0][1].description).toContain(scope);
+});
+
+it("transfers catalog quantities to the quotation without losing data entered in the form", async () => {
+  await view.render(<Page />);
+  await view.input('input[placeholder="Ex: Construção Civil"]', "Indústria");
+  await openManagementPrograms();
   const add = view.container.querySelector<HTMLButtonElement>(
     'button[aria-label="Aumentar quantidade de PGR (NR-01)"]'
   )!;

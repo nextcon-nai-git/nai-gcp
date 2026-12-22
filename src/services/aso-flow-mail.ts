@@ -330,6 +330,8 @@ export async function acceptAsoMailCandidate(
   const { candidate, bytes } = await readAsoMailCandidate(user, input.id, input.candidateId);
   const card = await getAsoFlowCard(user, input.id);
   const reference = `Gmail ${candidate.messageId} / anexo ${candidate.partId}`;
+  if (card.aso?.hash === candidate.hash && card.aso.examDate !== input.examDate)
+    throw new AuthError("A data informada diverge da data registrada para este ASO.", 409);
   // Recover a lost acknowledgement without replacing/reopening an already reviewed PDF.
   if (
     card.aso?.hash === candidate.hash &&

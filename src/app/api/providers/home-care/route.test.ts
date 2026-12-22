@@ -1,9 +1,10 @@
 // @vitest-environment node
+import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { unauthorized } from "@/lib/auth/errors";
-import { homeCareEdition } from "@/services/home-care-library";
+import { homeCareEdition, homeCarePackage } from "@/services/home-care-library";
 import { GET, POST } from "./route";
 
 const mock = vi.hoisted(() => ({ auth: vi.fn(), file: vi.fn(), read: vi.fn(), save: vi.fn() }));
@@ -161,6 +162,46 @@ describe("Materiais privados de Home Care", () => {
     big.append("files", new Blob([new Uint8Array(1200001)]));
     expect((await post(big)).status).toBe(413);
     expect(mock.file).not.toHaveBeenCalled();
+  });
+
+  it("aceita o ZIP original e valida o pacote e o conteúdo antes de gravar", async () => {
+    const zip = new JSZip();
+    homeCareEdition.forEach((file, i) => zip.file(file.name, contents[i]));
+    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const upload = (data: Uint8Array) => {
+      const form = new FormData();
+      form.append("files", new Blob([new Uint8Array(data)]), "pacote.zip");
+      return form;
+    };
+    const original = { ...homeCarePackage };
+    try {
+      Object.assign(homeCarePackage, {
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      expect((await post(upload(bytes))).status).toBe(403);
+      mock.auth.mockResolvedValue(admin);
+      const altered = bytes.slice();
+      altered[0] ^= 1;
+      expect((await post(upload(altered))).status).toBe(400);
+      const extra = upload(bytes);
+      extra.append("extra", "x");
+      expect((await post(extra)).status).toBe(400);
+      expect((await post(upload(bytes.slice(0, -1)))).status).toBe(400);
+      const archived = homeCareEdition[0].sha256;
+      try {
+        Object.assign(homeCareEdition[0], { sha256: "wrong" });
+        expect((await post(upload(bytes))).status).toBe(400);
+      } finally {
+        Object.assign(homeCareEdition[0], { sha256: archived });
+      }
+      expect(mock.file).not.toHaveBeenCalled();
+      expect((await post(upload(bytes))).status).toBe(200);
+      expect(mock.save.mock.calls.map(([data]) => data)).toEqual(contents);
+      expect(mock.read.mock.calls.at(-1)).toEqual([path + "guia.json"]);
+    } finally {
+      Object.assign(homeCarePackage, original);
+    }
   });
 
   it("importa com criação exclusiva, verifica cada objeto e deixa o guia por último", async () => {

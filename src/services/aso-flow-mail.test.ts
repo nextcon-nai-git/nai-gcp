@@ -441,6 +441,34 @@ describe("incoming PDFs remain candidates until reviewed", () => {
     });
     expect(m.upload).not.toHaveBeenCalled();
   });
+  it.each([false, true])(
+    "não confirma o mesmo anexo com outra data de exame (aceito = %s)",
+    async (accepted) => {
+      seedCandidate();
+      const path = `${root}/inbox/${candidateId}`;
+      if (accepted) apply(path, { acceptedAt: "2026-10-20T12:02:00Z" });
+      card.aso = {
+        ...card.kit!,
+        source: "email",
+        reference: "Gmail msg-in / anexo 1",
+        examDate: "2026-10-20",
+      };
+      const before = structuredClone(db.get(path));
+      await expect(
+        acceptAsoMailCandidate(user, {
+          action: "receive",
+          id,
+          version: card.version,
+          candidateId,
+          examDate: "2026-10-19",
+          identityConfirmed: true,
+          documentChecked: true,
+        })
+      ).rejects.toMatchObject({ status: 409 });
+      expect(db.get(path)).toEqual(before);
+      expect(m.upload).not.toHaveBeenCalled();
+    }
+  );
   it("recovers an intake acknowledgement without resetting a reviewed ASO", async () => {
     seedCandidate();
     card.status = "reviewed";

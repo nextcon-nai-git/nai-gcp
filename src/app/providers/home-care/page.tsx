@@ -105,11 +105,16 @@ function Workspace({ uid, isAdmin }: { uid: string; isAdmin: boolean }) {
     const selected = Array.from(input.files ?? []);
     input.value = "";
     if (!selected.length || transfer.current) return;
+    const isPackage =
+      selected.length === 1 &&
+      /\.zip$/i.test(selected[0].name) &&
+      !requiredFiles.includes(selected[0].name);
     if (
-      selected.length !== requiredFiles.length ||
-      !requiredFiles.every((name) => selected.some((file) => file.name === name))
+      !isPackage &&
+      (selected.length !== requiredFiles.length ||
+        !requiredFiles.every((name) => selected.some((file) => file.name === name)))
     ) {
-      setImportError("Selecione os quatro arquivos indicados, sem renomeá-los.");
+      setImportError("Selecione os quatro arquivos indicados ou apenas o ZIP original do pacote.");
       return;
     }
     const form = new FormData();
@@ -217,12 +222,20 @@ function Workspace({ uid, isAdmin }: { uid: string; isAdmin: boolean }) {
           </p>
           {failed === "initialize" && (
             <>
-              <p>Selecione juntos os quatro arquivos da versão aprovada para importação.</p>
-              <ul className="list-inside list-disc break-all text-slate-300">
-                {requiredFiles.map((name) => (
-                  <li key={name}>{name}</li>
-                ))}
-              </ul>
+              <p>
+                Selecione <strong className="break-all">NAI_Importacao_Privada_RDC917.zip</strong>{" "}
+                sem extrair o conteúdo.
+              </p>
+              <details>
+                <summary className="cursor-pointer text-cyan-200">
+                  Já extraiu o pacote? Selecione estes quatro arquivos juntos
+                </summary>
+                <ul className="mt-2 list-inside list-disc break-all text-slate-300">
+                  {requiredFiles.map((name) => (
+                    <li key={name}>{name}</li>
+                  ))}
+                </ul>
+              </details>
               <input
                 ref={picker}
                 type="file"

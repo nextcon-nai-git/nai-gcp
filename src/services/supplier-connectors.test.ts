@@ -361,6 +361,77 @@ describe("private supplier evidence", () => {
     );
   });
 });
+describe("Conciliação de títulos após uma inclusão sem resposta", () => {
+  async function reserve() {
+    const selection = seedTitle();
+    const preview = await previewConnectorExport(admin, selection);
+    const lookup = remote.call.getMockImplementation()!;
+    remote.call.mockImplementation(async (kind: string, param: Record<string, unknown>) => {
+      if (kind === "createPayable") throw new Error("timeout");
+      return lookup(kind, param);
+    });
+    await expect(
+      executeConnectorExport(admin, { selection, hash: preview.hash })
+    ).resolves.toMatchObject({
+      status: "reserved",
+    });
+    return {
+      selection: reference(selection),
+      returned: { ...preview.payload, codigo_lancamento_omie: 456 },
+    };
+  }
+
+  it("preserva a reserva se outro título ativo já usa o código Omie e permite nova consulta após a correção", async () => {
+    const { selection, returned } = await reserve();
+    const book = JSON.parse(storage.files.get(fp)!.bytes.toString());
+    const other = {
+      ...book.titles[0],
+      id: randomUUID(),
+      sourceKey: "outro",
+      externalReference: "456",
+    };
+    book.titles.push(other);
+    put(fp, book);
+    remote.call.mockResolvedValue(returned);
+    await expect(reconcileConnectorExport(admin, selection)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/outro título/),
+    });
+    expect(JSON.parse(storage.files.get(fp)!.bytes.toString())).toEqual(book);
+
+    other.status = "cancelled";
+    book.titles.push({
+      ...other,
+      id: randomUUID(),
+      sourceKey: "receber",
+      status: "approved",
+      kind: "receivable",
+    });
+    put(fp, book);
+    await expect(reconcileConnectorExport(admin, selection)).resolves.toMatchObject({
+      status: "confirmed",
+      remoteId: 456,
+    });
+    expect(remote.call.mock.calls.filter(([kind]) => kind === "createPayable")).toHaveLength(1);
+  });
+
+  it.each(["CANCELADO", " Cancelado "])(
+    "não confirma um título com situação %s no Omie",
+    async (status) => {
+      const { selection, returned } = await reserve();
+      const before = storage.files.get(fp)!;
+      remote.call.mockResolvedValue({ ...returned, status_titulo: status });
+      await expect(reconcileConnectorExport(admin, selection)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringMatching(/cancelado/i),
+      });
+      expect(storage.files.get(fp)).toBe(before);
+      expect(storage.writes).toHaveLength(1);
+      expect(remote.call.mock.calls.filter(([kind]) => kind === "createPayable")).toHaveLength(1);
+    }
+  );
+});
+
 describe("Omie controlled exports", () => {
   it("exports a generated installment through preview, reservation and reconciliation", async () => {
     const template = seedTitle();
