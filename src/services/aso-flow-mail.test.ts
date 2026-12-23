@@ -241,6 +241,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("ASO email evidence and delivery", () => {
+  it("exige a clínica antes de preparar o envio do kit", async () => {
+    card.clinic = undefined;
+    await expect(sendAsoFlowMail(user, sendInput())).rejects.toThrow("Confirme a clínica");
+    expect(m.verified).not.toHaveBeenCalled();
+    expect(m.reserve).not.toHaveBeenCalled();
+  });
+  it("não declara envio quando a reserva não é localizada após falha de transporte", async () => {
+    m.send.mockImplementationOnce(async () => {
+      const path = [...db.keys()].find((key) => key.includes("/outbox/"))!;
+      db.delete(path);
+      throw Error("sem resposta");
+    });
+    await expect(sendAsoFlowMail(user, sendInput())).rejects.toMatchObject({ status: 409 });
+    expect(m.recordSent).not.toHaveBeenCalled();
+    expect(m.send).toHaveBeenCalledTimes(1);
+  });
   it("blocks client email before touching Gmail when client delivery is disabled", async () => {
     vi.stubEnv("ASO_CLIENT_EMAIL_SEND_ENABLED", "false");
     await expect(
@@ -362,6 +378,47 @@ describe("ASO email evidence and delivery", () => {
     card.archive.hash = documentHash;
     expect(() => validateAsoMailStage(card, "aso")).not.toThrow();
   });
+  it.each([true, false])(
+    "confere a referência da entrega do ASO após falha de confirmação (%s)",
+    async (matches) => {
+      card.status = "reviewed";
+      card.aso = { ...card.kit!, examDate: "2026-10-20" };
+      card.review = {
+        hash: documentHash,
+        reviewedAt: "2026-10-20T12:00:00Z",
+        reviewedBy: user.uid,
+        identityConfirmed: true,
+        documentChecked: true,
+      };
+      card.archive = {
+        companyId: card.companyId,
+        employeeId: card.employeeId,
+        hash: documentHash,
+        fileName: "aso.pdf",
+        archivedAt: "2026-10-20T12:00:00Z",
+      };
+      m.recordSent.mockImplementationOnce(async (_actor, sent) => {
+        card.status = "delivered";
+        card.delivery = {
+          recipient: sent.recipient,
+          reference: matches ? sent.providerMessageId : "outra-entrega",
+          deliveredAt: sent.sentAt,
+          hash: documentHash,
+          method: "gmail",
+        };
+        apply(`${root}/outbox/${sent.outboxId}`, { state: "sent" });
+        throw Error("sem confirmação");
+      });
+      const result = sendAsoFlowMail(user, {
+        ...sendInput(),
+        kind: "aso",
+        recipient: "client@example.test",
+      });
+      if (matches) await expect(result).resolves.toMatchObject({ status: "delivered" });
+      else await expect(result).rejects.toMatchObject({ status: 409 });
+      expect(m.send).toHaveBeenCalledTimes(1);
+    }
+  );
   it("reconciles an ambiguous accepted send without invoking the send API again", async () => {
     const outboxId = "c".repeat(64);
     card.mailLock = {
@@ -478,7 +535,7 @@ describe("incoming PDFs remain candidates until reviewed", () => {
       reference: "Gmail msg-in / anexo 1",
       examDate: "2026-10-20",
     };
-    const accepted = await acceptAsoMailCandidate(user, {
+    const intake = {
       action: "receive",
       id,
       version: 2,
@@ -486,8 +543,12 @@ describe("incoming PDFs remain candidates until reviewed", () => {
       examDate: "2026-10-20",
       identityConfirmed: true,
       documentChecked: true,
-    });
+    } as const;
+    const accepted = await acceptAsoMailCandidate(user, intake);
     expect(accepted.status).toBe("reviewed");
+    const receipt = db.get(`${root}/inbox/${candidateId}`);
+    expect(await acceptAsoMailCandidate(user, intake)).toEqual(accepted);
+    expect(db.get(`${root}/inbox/${candidateId}`)).toBe(receipt);
     expect(m.upload).not.toHaveBeenCalled();
     expect(db.get(`${root}/inbox/${candidateId}`)?.acceptedAt).toBeTruthy();
   });
@@ -769,6 +830,58 @@ describe("Falhas na consulta de anexos do ASO", () => {
     const messages = client.users.messages;
     messages.list.mockResolvedValue({ data: { messages: [{ id: "resposta" }] } });
     messages.get.mockResolvedValue(reply);
+  });
+
+  it("não conta novamente o anexo registrado por outra consulta durante o envio ao Storage", async () => {
+    m.file.mockImplementationOnce((path: string) => ({
+      save: async (content: Buffer) => {
+        const key = path
+          .split("/")
+          .at(-1)!
+          .replace(/\.pdf$/, "");
+        files.set(path, Buffer.from(content));
+        db.set(`${root}/inbox/${key}`, { id: key, original: true });
+        throw Object.assign(Error("já existe"), { code: 412 });
+      },
+    }));
+    const result = await syncAsoFlowMail(user);
+    expect(result).toEqual({ examined: 1, saved: 0, skipped: 0, hasMore: false });
+    const sync = [...db.entries()].find(([path]) => path.includes("/mailSync/"))![1];
+    expect(sync.lastResult).toEqual(result);
+    const inbox = [...db.entries()].filter(([path]) => path.includes("/inbox/"));
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0][1].original).toBe(true);
+    expect(m.upload).not.toHaveBeenCalled();
+  });
+
+  it("preserva PDFs sem identificador da parte e não os duplica na página seguinte", async () => {
+    const another = Buffer.concat([bytes, Buffer.from("outro PDF")]);
+    const messages = client.users.messages;
+    messages.list.mockResolvedValueOnce({
+      data: { messages: [{}, { id: "resposta" }], nextPageToken: "pagina-2" },
+    });
+    messages.get.mockResolvedValue({
+      data: {
+        ...reply.data,
+        payload: {
+          ...reply.data.payload,
+          parts: [bytes, another].map((data) => ({
+            filename: "aso.pdf",
+            mimeType: "application/pdf",
+            body: { size: data.length, data: data.toString("base64url") },
+          })),
+        },
+      },
+    });
+    expect(await syncAsoFlowMail(user)).toMatchObject({ examined: 1, saved: 2, hasMore: true });
+    expect(await syncAsoFlowMail(user)).toMatchObject({ examined: 1, saved: 0, hasMore: false });
+    expect(messages.list.mock.calls[1][0].pageToken).toBe("pagina-2");
+    const inbox = [...db.entries()].filter(([path]) => path.includes("/inbox/"));
+    expect(inbox).toHaveLength(2);
+    expect(inbox[0][1].partId).toBe("inline");
+    expect(inbox[0][1].partId).not.toBe(inbox[1][1].partId);
+    expect([...files.values()]).toEqual([bytes, another]);
+    expect(m.upload).not.toHaveBeenCalled();
   });
 
   it("não trata uma falha temporária ao consultar o card como falta de acesso", async () => {

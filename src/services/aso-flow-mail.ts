@@ -466,8 +466,14 @@ export async function syncAsoFlowMail(user: AuthContext, id?: string) {
         }
         throw error;
       }
+      let inlineCount = 0;
       for (const part of parts) {
-        const partId = part.partId || part.body?.attachmentId || "inline";
+        let partId = part.partId || part.body?.attachmentId;
+        if (!partId) {
+          // Keep the existing identity for the first inline PDF when a message is read again.
+          inlineCount++;
+          partId = inlineCount === 1 ? "inline" : `inline-${inlineCount}`;
+        }
         const candidateId = hash(JSON.stringify([mailbox, hit.id, partId, caseId]));
         const ref = root().collection("inbox").doc(candidateId);
         if ((await ref.get()).exists) continue;
@@ -527,10 +533,12 @@ export async function syncAsoFlowMail(user: AuthContext, id?: string) {
           ))
             throw error;
         }
-        await adminDb.runTransaction(async (tx) => {
-          if (!(await tx.get(ref)).exists) tx.create(ref, candidate);
+        const created = await adminDb.runTransaction(async (tx) => {
+          if ((await tx.get(ref)).exists) return false;
+          tx.create(ref, candidate);
+          return true;
         });
-        saved++;
+        if (created) saved++;
       }
     }
     const nextPage = result.data.nextPageToken || null;

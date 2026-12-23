@@ -97,6 +97,55 @@ describe("SOC scope and credentials", () => {
   });
 });
 describe("SOC contracts and errors", () => {
+  it("não consulta o SOC sem empresa ou sem código do relatório", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(socRead("employees", {}, fetcher)).rejects.toMatchObject({
+      code: "COMPANY_NOT_ALLOWED",
+    });
+    vi.stubEnv("SOC_EMPLOYEES_CODE", undefined);
+    await expect(socRead("employees", { companyId: "101" }, fetcher)).rejects.toMatchObject({
+      code: "CONFIGURATION_REQUIRED",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("distingue um CSV sem coluna obrigatória de uma consulta vazia", () => {
+    expect(() => parseSocResponse("companies", "CODIGO;ATIVO\n101;1")).toThrow("layout");
+  });
+  it("lê empresas em Windows-1252 mesmo sem código de integração", async () => {
+    const csv = Buffer.from("CODIGO;RAZAOSOCIAL;ATIVO\r\n101;Clínica;1", "latin1");
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(csv, { headers: { "content-type": "text/csv; charset=windows-1252" } })
+      );
+    expect(await socRead("companies", {}, fetcher)).toEqual([
+      { id: "101", name: "Clínica", active: "1", integrationCode: "" },
+    ]);
+  });
+  it("aceita campos opcionais ausentes sem inventar o nome do colaborador", async () => {
+    const body = Buffer.from(JSON.stringify([employee({ NOME: null })]));
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(body));
+    const result = await socRead("employees", { companyId: "101" }, fetcher);
+    expect(result[0]).toMatchObject({ name: "", review: "" });
+  });
+  it("não registra corpo ausente ou leitura interrompida como lista vazia", async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.error(new Error("interrupção"));
+      },
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(stream));
+    await expect(socRead("companies", {}, fetcher)).rejects.toMatchObject({
+      code: "EMPTY_RESPONSE",
+    });
+    await expect(socRead("companies", {}, fetcher)).rejects.toMatchObject({
+      code: "TRANSPORT_FAILURE",
+    });
+    expect(stream.locked).toBe(false);
+  });
   it("uses fixed endpoint, documented parameters, no cache and no redirect", async () => {
     const fetcher = response([employee()]);
     await socRead("employees", { companyId: "101" }, fetcher);
@@ -252,6 +301,24 @@ describe("SOC ASO query", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).not.toHaveProperty("RESASOSOC");
     expect(JSON.stringify(rows)).not.toContain("private");
+  });
+  it.each([null, "", "   "])(
+    "recusa contagem com ficha sem identificação (%j)",
+    async (IDFICHA) => {
+      const fetcher = response([
+        aso,
+        { ...aso, IDFICHA },
+        { ...aso, IDFICHA, DTASO: "16/10/2026" },
+      ]);
+      await expect(socRead("asos", query, fetcher)).rejects.toMatchObject({
+        code: "RESPONSE_CONTRACT",
+        status: 502,
+      });
+    }
+  );
+  it("preserva fichas distintas do mesmo trabalhador na mesma data", async () => {
+    const rows = await socRead("asos", query, response([aso, aso, { ...aso, IDFICHA: 23 }]));
+    expect(rows.map((row) => row.id)).toEqual(["22", "23"]);
   });
   it("rejects ASOs belonging to an unrequested employee", async () => {
     await expect(

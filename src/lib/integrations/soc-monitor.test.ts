@@ -29,6 +29,42 @@ it("persists only counts and diagnostics, not personal data from a successful re
   expect(JSON.stringify(recorded)).not.toContain("Private");
   expect(JSON.stringify(recorded)).not.toContain("private-registration");
 });
+it.each([
+  { rows: [], status: "partial" },
+  { rows: [{ id: "101", active: "?" }], status: "partial" },
+  { rows: [{ id: "101" }], status: "partial" },
+  { rows: [{ id: "101", active: "0" }], status: "success" },
+  { rows: [{ id: "101", active: "1" }], status: "success" },
+])("registra a cobertura agendada das empresas para $rows", async ({ rows, status }) => {
+  mocks.read.mockResolvedValue(rows);
+  const result = await monitoredSocRead("companies", {}, "schedule");
+  expect(result.data).toEqual(rows);
+  expect(result.recorded).toBe(true);
+  expect(mocks.set.mock.calls[0][0]).toMatchObject({
+    status,
+    code: status === "partial" ? "COMPANY_COVERAGE_GAP" : "OK",
+    records: rows.length,
+  });
+});
+it("mantém a consulta manual separada da cobertura agendada", async () => {
+  mocks.read.mockResolvedValue([]);
+  const result = await monitoredSocRead("companies", {}, "manual");
+  expect(result.summary).toMatchObject({ status: "success", code: "OK" });
+});
+it("não confunde falha do provedor com resposta incompleta de empresas", async () => {
+  const failure = new SocError(504, "TRANSPORT_FAILURE", "mensagem privada");
+  mocks.read.mockRejectedValue(failure);
+  await expect(monitoredSocRead("companies", {}, "schedule")).rejects.toBe(failure);
+  expect(mocks.set.mock.calls[0][0]).toMatchObject({ status: "error", code: "TRANSPORT_FAILURE" });
+});
+it("omite detalhes internos de um erro inesperado no agendador", async () => {
+  const failure = new Error("mensagem interna de teste");
+  mocks.read.mockRejectedValue(failure);
+  await expect(monitoredSocRead("companies", {}, "schedule")).rejects.toBe(failure);
+  const summary = mocks.set.mock.calls[0][0];
+  expect(summary).toMatchObject({ status: "error", code: "INTERNAL_ERROR", records: null });
+  expect(JSON.stringify(summary)).not.toContain(failure.message);
+});
 it("records the requested ASO period and safe reason when a provider query fails", async () => {
   mocks.read.mockRejectedValue(new SocError(504, "TRANSPORT_FAILURE", "private-provider-message"));
   await expect(
