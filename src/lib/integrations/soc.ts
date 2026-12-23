@@ -299,6 +299,12 @@ export async function socRead(
       "SCOPE_MISMATCH",
       "O SOC retornou um colaborador fora do filtro solicitado."
     );
+  if (rows.some((r) => !r.IDFICHA))
+    throw new SocError(
+      502,
+      "RESPONSE_CONTRACT",
+      "O SOC retornou um ASO sem identificação da ficha. Confira o relatório antes de repetir a consulta."
+    );
   // Exclude clinical findings, CPF and exam results. Several exam rows may refer to the same ASO.
   const unique = new Map<string, SocRow>();
   rows.forEach((r) =>

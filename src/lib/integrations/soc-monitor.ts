@@ -25,15 +25,30 @@ export async function monitoredSocRead(
   } catch (error) {
     failure = error;
   }
+  const allowed = socCompanyIds();
+  let coverageGap = false;
+  if (source === "schedule" && resource === "companies" && result) {
+    const returned = new Set(result.map((row) => row.id));
+    coverageGap =
+      allowed.some((id) => !returned.has(id)) ||
+      result.some((row) => row.active !== "0" && row.active !== "1");
+  }
   const summary = {
     id: runId,
     startedAt,
     finishedAt: new Date().toISOString(),
     source,
     resource,
-    companyId: socCompanyIds().includes(input.companyId || "") ? input.companyId : "",
-    status: failure ? "error" : "success",
-    code: failure instanceof SocError ? failure.code : failure ? "INTERNAL_ERROR" : "OK",
+    companyId: allowed.includes(input.companyId || "") ? input.companyId : "",
+    status: failure ? "error" : coverageGap ? "partial" : "success",
+    code:
+      failure instanceof SocError
+        ? failure.code
+        : failure
+          ? "INTERNAL_ERROR"
+          : coverageGap
+            ? "COMPANY_COVERAGE_GAP"
+            : "OK",
     // Preserve valid requested dates for failed ASO reads; never echo malformed input.
     periodStart: resource === "asos" && validPeriodDate(input.start) ? input.start : null,
     periodEnd: resource === "asos" && validPeriodDate(input.end) ? input.end : null,
