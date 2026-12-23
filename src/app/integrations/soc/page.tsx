@@ -17,7 +17,12 @@ type Resource = "companies" | "employees" | "asos" | "runs";
 type Row = Record<string, string | number | null>;
 type Configuration = {
   companyIds: string[];
-  resources: Record<string, { configured: boolean; format: string }>;
+  principalConfigured?: boolean;
+  monitorSecretConfigured?: boolean;
+  resources: Record<
+    string,
+    { configured: boolean; format: string; codeConfigured?: boolean; keyConfigured?: boolean }
+  >;
   webAccess?: SocWebAccess;
 };
 const labels: Record<Resource, string> = {
@@ -98,10 +103,7 @@ function consultation(
         "A conexão não tem empresas autorizadas. Peça ao administrador para conferir o escopo no servidor.",
     };
   if (config.resources[resource]?.configured !== true)
-    return {
-      issue:
-        "Configuração pendente. Peça ao administrador para conferir o código e a chave deste relatório no Exporta Dados.",
-    };
+    return { issue: "Configuração pendente. Confira os requisitos em Conexão e escopo." };
   if (resource === "companies") return { params };
   if (!companyId || !config.companyIds.includes(companyId))
     return { issue: "Selecione uma empresa SOC autorizada." };
@@ -120,6 +122,101 @@ function consultation(
   params.set("end", end);
   params.set("employeeIds", unique.join(","));
   return { params, duplicates: codes.length - unique.length };
+}
+
+function ConnectionChecks({ config }: { config: Configuration }) {
+  const count = config.companyIds.length;
+  const pending = (["companies", "employees", "asos"] as const).flatMap((key) => {
+    const item = config.resources[key];
+    const missing = [
+      item?.codeConfigured === false && "o código",
+      item?.keyConfigured === false && "a chave",
+    ].filter(Boolean);
+    return missing.length ? [labels[key] + " · conferir " + missing.join(" e ")] : [];
+  });
+  return (
+    <>
+      <p>
+        {count === 0
+          ? "Nenhuma empresa autorizada"
+          : count === 1
+            ? "1 empresa autorizada"
+            : count + " empresas autorizadas"}{" "}
+        no servidor. A carteira do levantamento manual não amplia esse escopo automaticamente.
+      </p>
+      {config.principalConfigured === false && (
+        <p>Confira a empresa principal da conexão no servidor.</p>
+      )}
+      {pending.length > 0 && (
+        <div className="rounded-lg border border-amber-400/60 bg-amber-400/10 p-3">
+          <h3 className="font-semibold">Pendências do Exporta Dados</h3>
+          <ul className="ml-5 list-disc">
+            {pending.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p className="mt-2">
+            A administração deve conferir os relatórios no SOC e atualizar a configuração protegida
+            do servidor.
+          </p>
+        </div>
+      )}
+      {config.monitorSecretConfigured === false && (
+        <p>
+          Falta configurar a credencial do monitor no servidor. A equipe técnica deve conferir
+          também o agendador das 7h de Brasília.
+        </p>
+      )}
+      {config.monitorSecretConfigured === true && (
+        <p>
+          O servidor tem uma credencial para o monitor. A ativação do agendamento precisa ser
+          confirmada no GitHub Actions.
+        </p>
+      )}
+    </>
+  );
+}
+
+function MonitorSummary({ rows }: { rows: Row[] }) {
+  if (!rows.length)
+    return (
+      <p>
+        Nenhuma consulta registrada no NAI. Confira a configuração do servidor e o histórico do
+        agendador das 7h de Brasília.
+      </p>
+    );
+  const scheduled = rows.filter((row) => row.source === "schedule");
+  if (!scheduled.length)
+    return (
+      <p>
+        Nenhuma consulta agendada entre os registros exibidos. O histórico mostra até 50 consultas
+        de todas as origens.
+      </p>
+    );
+  const success = scheduled.filter((row) => row.status === "success").length;
+  const partial = scheduled.filter((row) => row.status === "partial").length;
+  const failed = scheduled.filter((row) => row.status === "error").length;
+  const unknown = scheduled.length - success - partial - failed;
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <h3 className="font-medium">
+        {scheduled.length === 1
+          ? "1 registro do agendador"
+          : scheduled.length + " registros do agendador"}{" "}
+        neste histórico
+      </h3>
+      <ul className="flex flex-wrap gap-3 text-sm">
+        <li>Sucesso {success}</li>
+        <li>Parcial {partial}</li>
+        <li>Erro {failed}</li>
+        {unknown > 0 && <li>Sem classificação {unknown}</li>}
+      </ul>
+      <p className="text-sm">
+        Uma execução pode gerar vários registros. Confira empresa, período e diagnóstico para
+        avaliar a cobertura dos lotes.
+      </p>
+    </div>
+  );
 }
 
 export default function SocPage() {
@@ -332,7 +429,7 @@ function Session() {
                     {verified[key]
                       ? `Resposta recebida neste acesso em ${new Date(verified[key]).toLocaleString("pt-BR")}`
                       : value.configured
-                        ? "Credenciais configuradas; consulta real pendente"
+                        ? "Credenciais configuradas · consulta real pendente"
                         : "Configuração pendente"}
                   </strong>
                 </p>
@@ -340,12 +437,7 @@ function Session() {
             ) : (
               <p>{configLoading ? "Verificando configuração…" : "Configuração não confirmada."}</p>
             )}
-            {config && (
-              <p>
-                Escopo da conexão: {config.companyIds.length} empresas autorizadas no servidor. A
-                carteira do levantamento manual não amplia esse escopo automaticamente.
-              </p>
-            )}
+            {config && <ConnectionChecks config={config} />}
             <p>A credencial de login no SOC é diferente da chave de cada Exporta Dados.</p>
             <Button
               variant="outline"
@@ -497,7 +589,8 @@ function Session() {
             {notice}
           </p>
         )}
-        {config && rows !== null && (
+        {config && resource === "runs" && rows !== null && <MonitorSummary rows={rows} />}
+        {config && rows !== null && (resource !== "runs" || rows.length > 0) && (
           <section className="space-y-3">
             <p className="text-sm">
               {visibleRows.length} registros exibidos de {rows.length} consultados.

@@ -259,3 +259,36 @@ describe("SOC ASO query", () => {
     ).rejects.toMatchObject({ code: "SCOPE_MISMATCH" });
   });
 });
+
+describe("Diagnóstico da conexão SOC", () => {
+  it("separa o escopo, a empresa principal, os códigos e as chaves sem expor os valores", () => {
+    vi.stubEnv("SOC_MONITOR_SECRET", "x".repeat(31));
+    vi.stubEnv("SOC_COMPANIES_CODE", "inválido");
+    vi.stubEnv("SOC_EMPLOYEES_KEY", "  ");
+    const status = socConfiguration();
+    expect(status.principalConfigured).toBe(true);
+    expect(status.monitorSecretConfigured).toBe(false);
+    expect(status.resources.companies).toMatchObject({
+      configured: false,
+      codeConfigured: false,
+      keyConfigured: true,
+    });
+    expect(status.resources.employees).toMatchObject({
+      configured: false,
+      codeConfigured: true,
+      keyConfigured: false,
+    });
+    expect(status.resources.asos.configured).toBe(true);
+    vi.stubEnv("SOC_MONITOR_SECRET", "k".repeat(32));
+    vi.stubEnv("SOC_PRINCIPAL_COMPANY_ID", "");
+    const missingPrincipal = socConfiguration();
+    expect(missingPrincipal.principalConfigured).toBe(false);
+    expect(missingPrincipal.resources.asos.configured).toBe(false);
+    expect(missingPrincipal.monitorSecretConfigured).toBe(true);
+    expect(missingPrincipal.connected).toBeNull();
+    expect(JSON.stringify(missingPrincipal)).not.toMatch(/test-secret-only|kkkk|inválido/);
+    vi.stubEnv("SOC_PRINCIPAL_COMPANY_ID", "1");
+    vi.stubEnv("SOC_ALLOWED_COMPANY_IDS", "");
+    expect(socConfiguration().resources.asos.configured).toBe(false);
+  });
+});
