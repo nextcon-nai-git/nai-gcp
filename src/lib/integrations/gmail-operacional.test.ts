@@ -25,7 +25,7 @@ const scope = "https://www.googleapis.com/auth/gmail.readonly";
 const grant = { access_token: "access-test", scope, refresh_token: "refresh-test" };
 const profile = { emailAddress: mailbox };
 function simulate(...results: unknown[]) {
-  const mock = vi.fn(async (_url: string, _init: RequestInit) => {
+  const mock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => {
     const data = results.shift();
     return data === undefined
       ? new Response("provider private error", { status: 403 })
@@ -40,15 +40,16 @@ afterEach(() => {
 });
 describe("Gmail Operacional", () => {
   it("fails closed on missing or invalid configuration", () => {
-    expect(() => settings({} as NodeJS.ProcessEnv)).toThrow("configuration");
-    const env = {
+    expect(() => settings({ NODE_ENV: "test" })).toThrow("configuration");
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: "test",
       NAI_OP_GMAIL_MAILBOX: mailbox,
       NAI_OP_GMAIL_ORIGIN: cfg.origin,
       NAI_OP_GMAIL_PROJECT: cfg.project,
       NAI_OP_GMAIL_OWNER_UID: cfg.owner,
       NAI_OP_GMAIL_CLIENT_ID: cfg.clientId,
       NAI_OP_GMAIL_CLIENT_SECRET: cfg.secret,
-    } as NodeJS.ProcessEnv;
+    };
     expect(settings(env)).toEqual(cfg);
     expect(() => settings({ ...env, NAI_OP_GMAIL_MAILBOX: "outra@example.org" })).toThrow();
     expect(() => settings({ ...env, NAI_OP_GMAIL_ORIGIN: "http://bad.example" })).toThrow();
