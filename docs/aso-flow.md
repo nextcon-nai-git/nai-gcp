@@ -16,7 +16,14 @@ O filtro **Pendentes de anexo** inclui cadastros antigos. **Anexar PDF** na linh
 
 ## Entrada por planilha
 
-CSV e XLSX com uma aba preenchida, até 5.000 linhas e 10 MB. O navegador faz prévia em lotes de 200 e o servidor refaz a identificação no momento da gravação. A confirmação importa somente as linhas liberadas. Após uma interrupção, reimportar preserva os cards já criados.
+Na Esteira, abra **Passo a passo para exames em lote** para acompanhar a planilha, o contato no RD, o agendamento, o kit, o resgate e a entrega. As marcações ficam apenas na tela atual. Ao mudar de cliente ou cidade, a conferência começa em branco. Registre a execução e os comprovantes nos cards.
+
+Use CSV ou XLSX com uma aba preenchida, até 5.000 linhas e 10 MB. O NAI divide o arquivo em lotes de até 200 solicitações, reduzindo o tamanho de cada lote quando necessário para respeitar o limite de bytes da requisição.
+
+1. Confira o total de linhas de dados. A prévia separa as prontas, existentes, repetidas e pendentes. Cada repetição indica a primeira ocorrência no arquivo.
+2. Em **Ver só pendências**, filtre por motivo. A numeração aponta para a planilha original. Corrija o cadastro ou a célula indicada. Para conferir e criar os cards prontos, volte a **Mostrar todas as linhas**.
+3. O servidor refaz a identificação antes da gravação. Se o vínculo já não corresponder à prévia, a gravação desse lote é recusada. Os lotes confirmados anteriormente permanecem gravados.
+4. Para interromper, use **Pausar após este lote**, aguarde a confirmação e mantenha a tela aberta. A retomada considera os cards restantes. Se a tela for fechada ou a conexão cair, reimporte o arquivo para verificar o que foi gravado.
 
 | Coluna          | Regra                                                                       |
 | --------------- | --------------------------------------------------------------------------- |

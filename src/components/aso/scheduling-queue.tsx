@@ -1,6 +1,7 @@
 import React, { useId, useState } from "react";
 import { AlertCircle, ChevronDown, FileText, MapPin, Search } from "lucide-react";
 import { PIPELINE_STEPS_CONFIG } from "@/lib/aso-scheduler-data";
+import { alertPriority } from "./scheduling-alerts";
 import type {
   AsoAgentAlert,
   AsoPipelineStep,
@@ -28,7 +29,6 @@ const nextAction: Record<AsoPipelineStep, string> = {
   exame_realizado: "Conferir o recebimento e o arquivamento do ASO",
   aso_concluido: "Atendimento concluído",
 };
-const priority = { CRITICAL: 3, WARNING: 2, INFO: 1 };
 const control =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 text-sm text-slate-200 hover:border-slate-500 focus-visible:outline-2 focus-visible:outline-cyan-300";
 const stageLabel = (stage: AsoPipelineStep) =>
@@ -44,13 +44,14 @@ function humanAlert(request: AsoRequest) {
     (top, item) =>
       item.status === "PENDING" &&
       item.requiresHumanIntervention &&
-      (!top || priority[item.severity] > priority[top.severity])
+      (!top || alertPriority[item.severity] > alertPriority[top.severity])
         ? item
         : top,
     undefined
   );
 }
 function clinicOf(request: AsoRequest) {
+  if (request.attendanceMode === "in_company") return undefined;
   const name = request.clinicName?.trim();
   return name && fold(name) !== "a confirmar" ? name : undefined;
 }
@@ -94,7 +95,13 @@ function RequestCard({
           {request.employeeName}
         </h4>
         <p className="mt-1 break-words text-sm text-slate-300">
-          {[request.companyName, request.requestedCity].filter(Boolean).join(" · ")}
+          {[
+            request.companyName,
+            request.requestedCity,
+            request.attendanceMode === "in_company" && "In company",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       </div>
       {when && <p className="text-xs text-slate-300">Agendamento · {when}</p>}
@@ -161,8 +168,17 @@ function RequestCard({
                   <dd>{request.roleTitle}</dd>
                 </>
               )}
-              <dt>Clínica</dt>
-              <dd>{clinicOf(request) || "A confirmar"}</dd>
+              {request.attendanceMode === "in_company" ? (
+                <>
+                  <dt>Local</dt>
+                  <dd>{request.onSiteAddress || "A confirmar"}</dd>
+                </>
+              ) : (
+                <>
+                  <dt>Clínica</dt>
+                  <dd>{clinicOf(request) || "A confirmar"}</dd>
+                </>
+              )}
               <dt>Exames</dt>
               <dd>
                 {request.exams
@@ -218,10 +234,21 @@ function CityGroup({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const clinics = [...new Set(requests.map(clinicOf).filter(Boolean))];
-  const withoutClinic = requests.filter((request) => !clinicOf(request)).length;
-  const linkedKits = requests.filter((request) => request.digitalKit).length;
-  const sentKits = requests.filter((request) => request.digitalKit?.kitSentAt).length;
+  const clinics = new Set<string>();
+  let onsite = 0;
+  let withoutClinic = 0;
+  let linkedKits = 0;
+  let sentKits = 0;
+  let exams = 0;
+  for (const request of requests) {
+    const clinic = clinicOf(request);
+    if (request.attendanceMode === "in_company") onsite++;
+    else if (clinic) clinics.add(clinic);
+    else withoutClinic++;
+    if (request.digitalKit) linkedKits++;
+    if (request.digitalKit?.kitSentAt) sentKits++;
+    exams += request.exams?.length ?? 0;
+  }
   return (
     <div className="rounded-xl border border-slate-700 bg-slate-900">
       <button
@@ -239,10 +266,11 @@ function CityGroup({
           />
         </span>
         <span className="block text-sm text-slate-300">
-          {requests.length} {requests.length === 1 ? "pedido" : "pedidos"} ·{" "}
-          {requests.reduce((sum, req) => sum + (req.exams?.length ?? 0), 0)} exames
+          {requests.length} {requests.length === 1 ? "pedido" : "pedidos"} · {exams}{" "}
+          {exams === 1 ? "exame" : "exames"}
         </span>
         <span className="flex flex-wrap gap-x-2 text-xs text-slate-300">
+          {onsite > 0 && <span>In company: {onsite}</span>}
           {withoutClinic > 0 && <span>Sem clínica: {withoutClinic}</span>}
           {linkedKits < requests.length && (
             <span>Sem kit vinculado: {requests.length - linkedKits}</span>
@@ -250,8 +278,8 @@ function CityGroup({
           {linkedKits > 0 && <span>Com kit vinculado: {linkedKits}</span>}
           {sentKits > 0 && <span>Envio registrado: {sentKits}</span>}
         </span>
-        {clinics.length > 0 && (
-          <span className="block text-xs text-cyan-200">{clinics.join(", ")}</span>
+        {clinics.size > 0 && (
+          <span className="block text-xs text-cyan-200">{[...clinics].join(", ")}</span>
         )}
       </button>
       {expanded && (
@@ -265,6 +293,7 @@ function CityGroup({
 
 type QueueFilters = {
   query: string;
+  focusedId?: string;
   stage: AsoPipelineStep | "";
   needsAction: boolean;
   groupCities: boolean;
@@ -298,7 +327,7 @@ export function SchedulingQueue({
   setFilters,
   ...controls
 }: QueueProps) {
-  const { query, stage, needsAction, groupCities } = filters;
+  const { query, focusedId, stage, needsAction, groupCities } = filters;
   const update = (change: Partial<QueueFilters>) =>
     setFilters((current) => ({ ...current, ...change }));
   const terms = fold(query).split(/\s+/).filter(Boolean);
@@ -306,6 +335,7 @@ export function SchedulingQueue({
   const actionCount = requests.filter((request) => humanAlert(request)).length;
   const filtered = requests.filter((request) => {
     if ((stage && request.status !== stage) || (needsAction && !humanAlert(request))) return false;
+    if (focusedId) return request.id === focusedId;
     if (!terms.length) return true;
     const searchable = fold(
       [
@@ -313,7 +343,7 @@ export function SchedulingQueue({
         request.employeeName,
         request.companyName,
         request.requestedCity,
-        clinicOf(request),
+        request.attendanceMode === "in_company" ? "In company" : clinicOf(request),
         examNames[request.examType],
       ]
         .filter(Boolean)
@@ -321,7 +351,7 @@ export function SchedulingQueue({
     );
     return terms.every((term) => searchable.includes(term));
   });
-  const clear = () => update({ query: "", stage: "", needsAction: false });
+  const clear = () => update({ query: "", focusedId: undefined, stage: "", needsAction: false });
   return (
     <section aria-label="Fila de atendimentos" className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -332,7 +362,7 @@ export function SchedulingQueue({
             type="search"
             placeholder="Nome, pedido, cidade, empresa ou clínica"
             value={query}
-            onChange={(e) => update({ query: e.target.value })}
+            onChange={(e) => update({ query: e.target.value, focusedId: undefined })}
             className="min-w-0 w-full bg-transparent py-2 text-base text-white outline-none placeholder:text-slate-400"
           />
         </label>

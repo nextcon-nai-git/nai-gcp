@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { useUser, useFirestore, useDoc, useMemoFirebase } from "@/firebase";
 import { doc } from "firebase/firestore";
 import { SST_CATALOG } from "@/lib/services-data";
+import { serviceQuantity, summarizeScope } from "@/lib/commercial/quote-review";
 import {
   Accordion,
   AccordionContent,
@@ -110,7 +111,7 @@ function ComercialSession() {
     else if (url.searchParams.get("aba") === "funil") url.searchParams.delete("aba");
     if (url.href !== window.location.href) window.history.replaceState(null, "", url);
   }
-  const [selectedServices, setSelectedServices] = React.useState<Record<string, number>>({});
+  const [selectedServices, setSelectedServices] = React.useState<Record<string, string>>({});
 
   const [licitacoes, setLicitacoes] = React.useState<Oportunidade[]>([]);
   const [loadingRadar, setLoadingRadar] = React.useState(false);
@@ -152,29 +153,24 @@ function ComercialSession() {
       ? "Nenhuma carteira comercial vinculada ao seu perfil."
       : "");
 
-  const quoteScope = React.useMemo(() => {
-    const items = SST_CATALOG.flatMap((category) => category.services)
-      .filter((service) => selectedServices[service.id] > 0)
-      .map((service) => `${service.name} — ${selectedServices[service.id]} (${service.unit})`);
-    return items.join("\n");
-  }, [selectedServices]);
+  const quoteScope = React.useMemo(
+    () =>
+      summarizeScope(
+        SST_CATALOG.flatMap((category) => category.services),
+        selectedServices
+      ),
+    [selectedServices]
+  );
 
   const handleUpdateQty = (serviceId: string, delta: number) => {
     setSelectedServices((prev) => {
-      const current = prev[serviceId] || 0;
+      const current = serviceQuantity(prev[serviceId]);
+      if (current === null) return prev;
       const next = Math.max(0, current + delta);
-      if (next === 0) {
-        const rest = { ...prev };
-        delete rest[serviceId];
-        return rest;
-      }
-      return { ...prev, [serviceId]: next };
+      if (!Number.isSafeInteger(next)) return prev;
+      return { ...prev, [serviceId]: String(next) };
     });
   };
-
-  const totalItemsCount = React.useMemo(() => {
-    return Object.values(selectedServices).reduce((acc, curr) => acc + curr, 0);
-  }, [selectedServices]);
 
   const buscarLicitacoes = async () => {
     setLoadingRadar(true);
@@ -369,11 +365,14 @@ function ComercialSession() {
                   <CardTitle className="text-lg font-black text-primary uppercase">
                     Definição de Escopo Técnico
                   </CardTitle>
-                  <CardDescription className="text-[10px] font-bold uppercase tracking-widest">
-                    Selecione os itens para compor sua proposta estratégica.
+                  <CardDescription
+                    id="quantity-format"
+                    className="text-[10px] font-bold uppercase tracking-widest"
+                  >
+                    Digite números inteiros sem separadores ou use os botões de ajuste.
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="p-8">
+                <CardContent className="p-4 sm:p-8">
                   <Accordion type="multiple" className="w-full">
                     {SST_CATALOG.map((category) => (
                       <AccordionItem
@@ -398,40 +397,61 @@ function ComercialSession() {
                         </AccordionTrigger>
                         <AccordionContent className="pb-6">
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 px-2">
-                            {category.services.map((svc) => (
-                              <div
-                                key={svc.id}
-                                className="flex items-center justify-between p-5 bg-slate-50 rounded-3xl border border-slate-100 group hover:border-primary/20 transition-all shadow-xs"
-                              >
-                                <div className="flex-1 min-w-0 mr-4">
-                                  <p className="font-black text-xs text-primary uppercase leading-tight">
-                                    {svc.name}
-                                  </p>
-                                  <p className="text-[9px] font-black text-slate-400 mt-1 uppercase tracking-tighter">
-                                    Unidade: {svc.unit}
-                                  </p>
+                            {category.services.map((svc) => {
+                              const quantity = serviceQuantity(selectedServices[svc.id]);
+                              return (
+                                <div
+                                  key={svc.id}
+                                  className="flex flex-wrap gap-y-3 items-center justify-between p-5 bg-slate-50 rounded-3xl border border-slate-100 group hover:border-primary/20 transition-all shadow-xs"
+                                >
+                                  <div className="flex-1 min-w-28 mr-4">
+                                    <p className="font-black text-xs text-primary uppercase leading-tight">
+                                      {svc.name}
+                                    </p>
+                                    <p className="text-[9px] font-black text-slate-400 mt-1 uppercase tracking-tighter">
+                                      Unidade: {svc.unit}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 bg-white p-1 rounded-2xl shadow-inner border">
+                                    <button
+                                      aria-label={`Diminuir quantidade de ${svc.name}`}
+                                      disabled={!quantity}
+                                      onClick={() => handleUpdateQty(svc.id, -1)}
+                                      className="size-9 rounded-xl hover:bg-slate-50 flex items-center justify-center text-slate-500 disabled:opacity-40"
+                                    >
+                                      <Minus className="size-4" />
+                                    </button>
+                                    <input
+                                      aria-label={`Quantidade de ${svc.name}`}
+                                      aria-invalid={quantity === null}
+                                      aria-describedby="quantity-format"
+                                      inputMode="numeric"
+                                      placeholder="0"
+                                      className="h-9 w-20 rounded-lg border text-center font-bold text-primary focus-visible:ring-2 focus-visible:ring-primary aria-invalid:border-red-600"
+                                      value={selectedServices[svc.id] ?? ""}
+                                      onFocus={(event) => event.currentTarget.select()}
+                                      onChange={(event) => {
+                                        const value = event.currentTarget.value;
+                                        setSelectedServices((prev) => ({
+                                          ...prev,
+                                          [svc.id]: value,
+                                        }));
+                                      }}
+                                    />
+                                    <button
+                                      aria-label={`Aumentar quantidade de ${svc.name}`}
+                                      disabled={
+                                        quantity === null || quantity === Number.MAX_SAFE_INTEGER
+                                      }
+                                      onClick={() => handleUpdateQty(svc.id, 1)}
+                                      className="size-9 rounded-xl bg-primary text-white flex items-center justify-center transition-transform active:scale-95 shadow-lg disabled:opacity-40"
+                                    >
+                                      <Plus className="size-4" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-3 bg-white p-1 rounded-2xl shadow-inner border">
-                                  <button
-                                    aria-label={`Diminuir quantidade de ${svc.name}`}
-                                    onClick={() => handleUpdateQty(svc.id, -1)}
-                                    className="size-9 rounded-xl hover:bg-slate-50 flex items-center justify-center text-slate-400"
-                                  >
-                                    <Minus className="size-4" />
-                                  </button>
-                                  <span className="text-sm font-black w-8 text-center text-primary">
-                                    {selectedServices[svc.id] || 0}
-                                  </span>
-                                  <button
-                                    aria-label={`Aumentar quantidade de ${svc.name}`}
-                                    onClick={() => handleUpdateQty(svc.id, 1)}
-                                    className="size-9 rounded-xl bg-primary text-white flex items-center justify-center transition-transform active:scale-95 shadow-lg"
-                                  >
-                                    <Plus className="size-4" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </AccordionContent>
                       </AccordionItem>
@@ -457,9 +477,14 @@ function ComercialSession() {
                         Itens Selecionados:
                       </p>
                       <h2 className="text-4xl font-black text-accent font-headline tabular-nums">
-                        {totalItemsCount}
+                        {quoteScope.count ?? "—"}
                       </h2>
                     </div>
+                    {quoteScope.error && (
+                      <p role="alert" className="text-sm font-medium text-amber-200">
+                        {quoteScope.error}
+                      </p>
+                    )}
                     <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
                       <p className="text-[10px] leading-relaxed text-slate-300 font-medium italic">
                         O NAI usa os serviços selecionados e o perfil da unidade para calcular a
@@ -468,7 +493,7 @@ function ComercialSession() {
                     </div>
                   </div>
                   <Button
-                    disabled={totalItemsCount === 0}
+                    disabled={!quoteScope.count}
                     onClick={() => setActiveTab("ai")}
                     className="w-full h-16 bg-accent text-primary font-black uppercase text-[10px] tracking-widest rounded-2xl shadow-2xl gap-3"
                   >
@@ -483,7 +508,7 @@ function ComercialSession() {
 
         <TabsContent value="ai" forceMount className="mt-8 data-[state=inactive]:hidden">
           <NaiQuoteComponent
-            selectedScope={quoteScope}
+            selectedScope={quoteScope.scope}
             onAdjustScope={() => setActiveTab("manual")}
           />
         </TabsContent>

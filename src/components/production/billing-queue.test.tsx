@@ -72,6 +72,21 @@ async function click(label: string) {
   expect(button).toBeTruthy();
   await act(async () => button!.click());
 }
+async function filterBy(label: string, value: string) {
+  const field = Array.from(host.querySelectorAll("label"))
+    .find((element) => element.textContent?.includes(label))
+    ?.querySelector<HTMLInputElement | HTMLSelectElement>("input, select");
+  expect(field).toBeDefined();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field!), "value")!.set!.call(
+      field,
+      value
+    );
+    field!.dispatchEvent(
+      new Event(field instanceof HTMLInputElement ? "input" : "change", { bubbles: true })
+    );
+  });
+}
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   load.mockReset().mockResolvedValue(snapshot());
@@ -174,6 +189,111 @@ describe("billing handoff view", () => {
     });
     expect(host.textContent).toContain("Nenhum ciclo corresponde a este filtro.");
   });
+  it("filtra pela competência conferida do ciclo, inclusive quando difere da data de execução", async () => {
+    load.mockResolvedValue(
+      snapshot(1, [
+        item({ period: "2026-09-30", competence: "2026-10" }),
+        item({
+          key: "r2:c2",
+          company: "Outra competência",
+          period: "2026-10-01",
+          competence: "2026-09",
+        }),
+        item({ key: "r3:c3", company: "Sem mês definido", period: "2026-10-02", competence: null }),
+      ])
+    );
+    await render();
+    await filterBy("Competência do ciclo", "2026-10");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(host.querySelector("tbody")!.textContent).toContain("Saúde Exemplo");
+    await filterBy("Competência do ciclo", "");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(host.querySelector("tbody")!.textContent).toContain("Sem mês definido");
+    await filterBy("Competência do ciclo", "all");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it("combina cliente e ID exato do título vinculado ou candidato sem misturar ciclos", async () => {
+    load.mockResolvedValue(
+      snapshot(1, [
+        item({ financeTitleId: "t10" }),
+        item({
+          key: "r2:c2",
+          recordId: "r2",
+          cycleId: "c2",
+          company: "Outra empresa",
+          candidateCount: 6,
+          candidates: [
+            {
+              id: "t1",
+              status: "approved",
+              competence: "2026-10",
+              amountCents: 100,
+              source: "manual",
+            },
+          ],
+        }),
+      ])
+    );
+    await render();
+    await filterBy("ID do título", " t1 ");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(host.textContent).toContain("candidatos exibidos");
+    await click("Conferir ciclo");
+    expect(open).toHaveBeenCalledWith("r2", "c2");
+    await filterBy("Buscar para faturamento", "saude");
+    expect(host.textContent).toContain("Nenhum ciclo corresponde a este filtro.");
+    await filterBy("ID do título", "t10");
+    expect(host.querySelector("tbody")!.textContent).toContain("Saúde Exemplo");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it("localiza o título do próprio contrato em um rateio com competência divergente", async () => {
+    load.mockResolvedValue(
+      snapshot(1, [
+        item({ status: "review", allocationTitleIds: ["t-outro-mes"] }),
+        item({ key: "r2:c2", company: "Outro cliente" }),
+      ])
+    );
+    await render();
+    await filterBy("ID do título", "t-outro-mes");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(host.textContent).toContain("Títulos do rateio em revisão: t-outro-mes");
+    expect(host.querySelector("tbody")!.textContent).not.toContain("Outro cliente");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it("mantém o filtro escolhido ao atualizar mesmo se o mês sair da fila", async () => {
+    load
+      .mockResolvedValueOnce(snapshot())
+      .mockResolvedValueOnce(snapshot(1, [item({ competence: "2026-11" })]));
+    await render();
+    await filterBy("Competência do ciclo", "2026-10");
+    await click("Atualizar fila");
+    expect(host.textContent).toContain("Nenhum ciclo corresponde a este filtro.");
+    expect(host.querySelector('option[value="2026-10"]')?.textContent).toBe("10/2026");
+    await filterBy("Competência do ciclo", "2026-11");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+  });
+  it("localiza o último de 4.000 ciclos sem depender das páginas exibidas ou repetir a consulta", async () => {
+    const items = Array.from({ length: 4000 }, (_, index) =>
+      item({
+        key: `r1:c${index}`,
+        cycleId: `c${index}`,
+        financeTitleId: `t${index}`,
+        competence: index % 2 ? "2026-10" : "2026-11",
+      })
+    );
+    load.mockResolvedValue(snapshot(1, items));
+    await render();
+    await click("Mostrar mais 20");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(40);
+    await filterBy("Competência do ciclo", "2026-10");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(20);
+    await filterBy("ID do título", "t3999");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    await click("Conferir ciclo");
+    expect(open).toHaveBeenCalledExactlyOnceWith("r1", "c3999");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
   it("renders twenty rows at a time and resets the visible limit when the filter changes", async () => {
     load.mockResolvedValue(
       snapshot(
@@ -207,6 +327,14 @@ describe("billing handoff view", () => {
     expect(host.textContent).not.toContain("Nenhum ciclo pendente");
     expect(host.textContent).not.toContain("Saldo medido para conferência");
   });
+  it("informa a falha da consulta mesmo quando o erro vem sem mensagem", async () => {
+    load.mockRejectedValueOnce(new Error(""));
+    await render();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Não foi possível consultar a fila"
+    );
+    expect(host.textContent).not.toContain("Consultando a Central e o ERP");
+  });
   it("clears a previously successful query on refresh failure and supports retry", async () => {
     load
       .mockResolvedValueOnce(snapshot())
@@ -231,6 +359,21 @@ describe("billing handoff view", () => {
     expect(host.textContent).not.toContain("Saldo medido para conferência");
     expect(host.textContent).toContain("Consultando a Central e o ERP");
     expect(load).toHaveBeenLastCalledWith(expect.any(AbortSignal), 2);
+  });
+  it("oculta a fila anterior no primeiro quadro ao trocar a consulta da mesma versão", async () => {
+    const frames: string[] = [];
+    const view = (source: React.ComponentProps<typeof BillingQueue>["loadSnapshot"]) => (
+      <React.Profiler id="fila" onRender={() => frames.push(host.textContent || "")}>
+        <BillingQueue centralVersion={1} loadSnapshot={source} onOpen={open} />
+      </React.Profiler>
+    );
+    await act(async () => root.render(view(load)));
+    expect(host.textContent).toContain("Saúde Exemplo");
+    frames.length = 0;
+    await act(async () => root.render(view(() => new Promise(() => {}))));
+    expect(frames[0]).toContain("Consultando a Central e o ERP");
+    expect(frames.join(" ")).not.toContain("Saúde Exemplo");
+    expect(load.mock.calls[0][0].aborted).toBe(true);
   });
   it("ignores an older response that arrives after the current version has loaded", async () => {
     let oldReply!: (value: BillingQueueSnapshot) => void,

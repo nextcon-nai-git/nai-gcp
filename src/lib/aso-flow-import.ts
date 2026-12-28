@@ -1,6 +1,11 @@
 import Papa from "papaparse";
 import {
+  ASO_FLOW_BATCH_SIZE,
+  ASO_FLOW_REQUEST_BYTES,
+  AsoFlowIdSchema,
+  AsoFlowRowSchema,
   asoFlowText,
+  type AsoFlowCard,
   type AsoFlowPreview,
   type AsoFlowPreviewRow,
   type AsoFlowRow,
@@ -8,8 +13,29 @@ import {
 import { assertSafeAsoXlsx } from "@/lib/aso-flow-xlsx";
 
 export const ASO_FLOW_IMPORT_LIMIT = 5000;
-export const ASO_FLOW_BATCH_SIZE = 200;
+export { ASO_FLOW_BATCH_SIZE } from "@/lib/aso-flow";
 export const ASO_FLOW_FILE_LIMIT = 10 * 1024 * 1024;
+
+/** Budget UTF-8 JSON for both requests, including a quoted 64-character ID
+ * and separators per row. Reserve 4 KiB for the escaped filename and company. */
+export function* asoFlowBatches<T extends AsoFlowRow | AsoFlowPreviewRow>(rows: T[]) {
+  const encoder = new TextEncoder();
+  const budget = ASO_FLOW_REQUEST_BYTES - 4096;
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const item of rows) {
+    const row = "row" in item ? item.row : item;
+    const cost = encoder.encode(JSON.stringify(row)).length + 68;
+    if (batch.length === ASO_FLOW_BATCH_SIZE || (batch.length && bytes + cost > budget)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += cost;
+  }
+  if (batch.length) yield batch;
+}
 
 /** Reconcile all server previews before any write. Never promote a blocked row. */
 export function combineAsoFlowPreview(entries: AsoFlowPreviewRow[]): AsoFlowPreview {
@@ -27,7 +53,7 @@ export function combineAsoFlowPreview(entries: AsoFlowPreviewRow[]): AsoFlowPrev
     locations.set(slot, units);
     return slot;
   });
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const rows = entries.map((entry, index): AsoFlowPreviewRow => {
     const slot = slots[index];
     if (entry.state === "blocked" || !entry.id) return entry;
@@ -46,13 +72,30 @@ export function combineAsoFlowPreview(entries: AsoFlowPreviewRow[]): AsoFlowPrev
         ],
       };
     }
-    if (entry.state === "ready" && seen.has(entry.id))
+    const first = seen.get(entry.id);
+    // The server may have marked this as a repeat of a row that was blocked
+    // after comparing locations across batches. No saved card was confirmed.
+    if (entry.duplicateOf !== undefined && first === undefined && newIds.has(entry.id))
+      return {
+        ...entry,
+        duplicateOf: undefined,
+        state: "blocked",
+        errors: [
+          ...entry.errors,
+          `Confira a linha ${entry.duplicateOf} e mantenha uma única linha por atendimento.`,
+        ],
+      };
+    if (first !== undefined)
       return {
         ...entry,
         state: "exists",
-        errors: [...entry.errors, "Repetido neste arquivo. Será mantido um único card."],
+        duplicateOf: first,
+        errors: [
+          ...entry.errors,
+          `Repetido neste arquivo. Confira a linha ${first}. Será mantido um único card.`,
+        ],
       };
-    seen.add(entry.id);
+    seen.set(entry.id, entry.index);
     return entry;
   });
   return {
@@ -83,7 +126,7 @@ const aliases: Record<keyof Omit<AsoFlowRow, "sourceRow">, string[]> = {
   roleTitle: ["cargo", "funcao"],
   department: ["setor", "departamento"],
 };
-const fieldNames: Partial<Record<keyof AsoFlowRow, string>> = {
+const requiredColumns = {
   companyCnpj: "CNPJ empregador",
   employeeCpf: "CPF",
   employeeName: "Colaborador",
@@ -93,6 +136,91 @@ const fieldNames: Partial<Record<keyof AsoFlowRow, string>> = {
   examType: "Tipo de exame",
   cycle: "Competência",
 };
+const columnLabels: Record<keyof AsoFlowRow, string> = {
+  ...requiredColumns,
+  roleTitle: "Cargo",
+  department: "Setor",
+  distinctReason: "Justificativa de atendimento distinto",
+  sourceRow: "Linha",
+};
+
+/** Isolate schema errors without relaxing the server's write contract. */
+export async function previewAsoFlowBatch(
+  rows: AsoFlowRow[],
+  request: (valid: AsoFlowRow[]) => Promise<AsoFlowPreviewRow[]>
+): Promise<AsoFlowPreviewRow[]> {
+  const valid: AsoFlowRow[] = [];
+  const pending = rows.map((row): AsoFlowPreviewRow | undefined => {
+    if (!row.sourceRow) throw new Error("Linha de origem ausente na planilha.");
+    const parsed = AsoFlowRowSchema.safeParse(row);
+    if (parsed.success) {
+      valid.push(parsed.data);
+      return;
+    }
+    const errors = parsed.error.issues.map((issue) => {
+      const column = columnLabels[issue.path[0] as keyof AsoFlowRow] || "Campo";
+      if (issue.code === "too_big") return `${column} permite até ${issue.maximum} caracteres.`;
+      if (issue.code === "too_small")
+        return `${column} exige ao menos ${issue.minimum} caracteres.`;
+      return `Confira o formato de ${column}.`;
+    });
+    return { row, index: row.sourceRow, state: "blocked", errors };
+  });
+  const preview = valid.length ? await request(valid) : [];
+  if (
+    !Array.isArray(preview) ||
+    preview.length !== valid.length ||
+    valid.some((row, index) => {
+      const entry = preview[index];
+      return (
+        !entry ||
+        entry.index !== row.sourceRow ||
+        !entry.row ||
+        Object.keys(AsoFlowRowSchema.shape).some(
+          (key) => entry.row[key as keyof AsoFlowRow] !== row[key as keyof AsoFlowRow]
+        ) ||
+        !Array.isArray(entry.errors) ||
+        !entry.errors.every((reason) => typeof reason === "string") ||
+        (entry.state !== "blocked" &&
+          (!["ready", "exists"].includes(entry.state) ||
+            (entry.state === "ready" && entry.errors.length > 0) ||
+            !AsoFlowIdSchema.safeParse(entry.id).success ||
+            !entry.companyId ||
+            !entry.employeeId))
+      );
+    })
+  )
+    throw new Error(
+      "A prévia não corresponde às linhas enviadas. Confira a conexão e tente novamente."
+    );
+  let next = 0;
+  return pending.map((blocked) => blocked ?? preview[next++]);
+}
+
+/** An HTTP success alone does not confirm that all reviewed cards were saved. */
+export function assertAsoFlowReceipt(
+  batch: AsoFlowPreviewRow[],
+  result: { created: number; unchanged: number; cards: AsoFlowCard[] }
+) {
+  const expected = new Map(batch.map((entry) => [entry.id, entry]));
+  if (
+    !result ||
+    !Number.isInteger(result.created) ||
+    result.created < 0 ||
+    !Number.isInteger(result.unchanged) ||
+    result.unchanged < 0 ||
+    result.created + result.unchanged !== batch.length ||
+    !Array.isArray(result.cards) ||
+    result.cards.length !== batch.length
+  )
+    throw new Error("O servidor não confirmou todos os cards da prévia.");
+  for (const card of result.cards) {
+    const entry = expected.get(card?.id);
+    if (!entry || entry.companyId !== card.companyId || entry.employeeId !== card.employeeId)
+      throw new Error("Os cards confirmados não correspondem à prévia.");
+    expected.delete(card.id);
+  }
+}
 const types: Record<string, string> = {
   admissional: "admissional",
   periodico: "periodico",
@@ -136,11 +264,11 @@ export function parseAsoFlowTable(table: unknown[][]): AsoFlowRow[] {
     const matches = headers.flatMap((header, index) => (names.includes(header) ? [index] : []));
     if (matches.length > 1)
       throw new Error(
-        `Há mais de uma coluna para ${fieldNames[key as keyof AsoFlowRow] || key}. Mantenha uma coluna por informação.`
+        `Há mais de uma coluna para ${columnLabels[key as keyof AsoFlowRow] || key}. Mantenha uma coluna por informação.`
       );
     indexes[key as keyof typeof indexes] = matches[0] ?? -1;
   }
-  const missing = Object.entries(fieldNames)
+  const missing = Object.entries(requiredColumns)
     .filter(([key]) => indexes[key as keyof typeof indexes] === -1)
     .map(([, label]) => label);
   if (missing.length)

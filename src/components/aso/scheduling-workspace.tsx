@@ -1,6 +1,7 @@
 "use client";
 
 import { SchedulingQueue, initialQueueFilters } from "./scheduling-queue";
+import { groupSchedulingAlerts, SchedulingAlerts } from "./scheduling-alerts";
 import { ClinicPortalInvite } from "@/components/aso/clinic-portal-invite";
 import { ClinicPixRequest } from "@/components/financial/clinic-pix-request";
 import { KitPdfGenerator } from "@/components/aso/kit-pdf-generator";
@@ -14,11 +15,10 @@ import {
   runAsoOrchestratorAnalysisAction,
 } from "@/actions/aso-scheduler-actions";
 import { PIPELINE_STEPS_CONFIG } from "@/lib/aso-scheduler-data";
-import { AsoRequest, AsoPipelineStep, ExamType, DigitalKit } from "@/types/aso-scheduler-types";
+import type { AsoRequest, AsoPipelineStep, ExamType } from "@/types/aso-scheduler-types";
 import { AsoSystemOrchestratorOutput } from "@/ai/flows/aso-scheduler-system-flow";
 import {
   Building2,
-  AlertTriangle,
   Send,
   Loader2,
   Sparkles,
@@ -26,11 +26,15 @@ import {
   Check,
   FileText,
   Plus,
-  MapPin,
-  Star,
-  AlertCircle,
   Brain,
 } from "lucide-react";
+
+function returnDeadline(days: number | null) {
+  if (days === null || !Number.isInteger(days) || days < 0) return "a confirmar";
+  // Older batch kits also stored zero when the deadline was unknown.
+  if (days === 0) return "de 0 dias úteis (confirmar se a devolução é no mesmo dia)";
+  return `em ${days} ${days === 1 ? "dia útil" : "dias úteis"}`;
+}
 
 export default function SchedulingWorkspace() {
   const { user } = useUser();
@@ -93,9 +97,21 @@ function SchedulingSession() {
   const [requests, setRequests] = useState<AsoRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [selectedRequest, setSelectedRequest] = useState<AsoRequest | null>(null);
+  // undefined = first read. An explicit or removed selection must stay empty on refresh.
+  const [selectedRequest, setSelectedRequest] = useState<AsoRequest | null>();
   const [expandedCityGroups, setExpandedCityGroups] = useState<Set<string>>(new Set());
-  const [copiedKit, setCopiedKit] = useState(false);
+  const [copy, setCopy] = useState<{ key: string; status: "pending" | "done" | "error" }>();
+  const kit = selectedRequest?.digitalKit;
+  const mismatchedKit = Boolean(kit?.requestId && kit.requestId !== selectedRequest?.id);
+  const kitKey = [
+    selectedRequest?.id,
+    selectedRequest?.updatedAt,
+    kit?.kitId,
+    kit?.generatedAt,
+    kit?.guiaNumber,
+  ].join(":");
+  const copiedKit = copy?.key === kitKey && copy.status === "done";
+  const copyingOtherKit = copy?.status === "pending" && copy.key !== kitKey;
 
   // Form State
   const [formData, setFormData] = useState({
@@ -141,9 +157,10 @@ function SchedulingSession() {
           setListReady(true);
           setRequests(res.data);
           setLoadError("");
-          setSelectedRequest((current) =>
-            current ? res.data.find((item) => item.id === current.id) || null : res.data[0] || null
-          );
+          setSelectedRequest((current) => {
+            if (current === undefined) return res.data.length === 1 ? res.data[0] : null;
+            return current ? (res.data.find((item) => item.id === current.id) ?? null) : null;
+          });
         }
       } catch {
         if (!disposed)
@@ -207,6 +224,8 @@ function SchedulingSession() {
 
   const handleCreateRequest = (e: React.FormEvent) => {
     e.preventDefault();
+    const submittedForm = e.currentTarget;
+    const version = triageVersion.current;
     setLoading(true);
     return perform("create", async (token) => {
       const res = await createAsoRequestAction(
@@ -227,8 +246,14 @@ function SchedulingSession() {
         throw new Error(res.error || "Erro ao criar solicitação de ASO.");
       if (!mounted.current) return;
       boardRevision.current++;
-      setRequests((prev) => [res.data!, ...prev.filter((r) => r.id !== res.data!.id)]);
-      setSelectedRequest(res.data);
+      const saved = res.data;
+      setRequests((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      if (version !== triageVersion.current) {
+        setNotice(
+          `Solicitação de ASO ${saved.id} registrada. As alterações posteriores continuam no formulário e ainda não foram enviadas.`
+        );
+        return;
+      }
       updateFormData({
         companyName: "",
         cnpj: "",
@@ -242,10 +267,17 @@ function SchedulingSession() {
         manualReview: false,
         manualExamNames: "",
       });
-      setAiAnalysisResult(null);
-      setActiveTab("kanban");
+      // The operator may already be reviewing a different kit in another tab.
+      if (submittedForm.isConnected) {
+        setSelectedRequest(saved);
+        setQueueFilters((current) => ({
+          ...initialQueueFilters,
+          groupCities: current.groupCities,
+        }));
+        setActiveTab("kanban");
+      }
       setNotice(
-        `Solicitação de ASO ${res.data.id} registrada. Confira os dados e as sugestões antes de prosseguir.`
+        `Solicitação de ASO ${saved.id} registrada. Confira os dados e as sugestões antes de prosseguir.`
       );
     });
   };
@@ -327,37 +359,38 @@ function SchedulingSession() {
         req.updatedAt === lastMove.receipt.updatedAt
     );
 
-  const copyKitText = async (kit: DigitalKit) => {
+  const copyKitText = async () => {
+    if (!kit || mismatchedKit || copy?.status === "pending") return;
+    const onsite = selectedRequest?.attendanceMode === "in_company";
     const text = `=== GUIA DE ENCAMINHAMENTO OCUPACIONAL NAI (${kit.guiaNumber}) ===
 Empresa: ${kit.companyDetails.name} (CNPJ: ${kit.companyDetails.cnpj})
 Trabalhador: ${kit.employeeDetails.name} (CPF: ${kit.employeeDetails.cpf})
 Cargo: ${kit.employeeDetails.roleTitle} | Setor: ${kit.employeeDetails.department}
 Tipo de ASO: ${kit.examType.toUpperCase()}
 Agendamento: ${kit.appointmentDateTime}
-Clínica Parceira: ${kit.clinicDetails.name} (${kit.clinicDetails.address})
+${onsite ? "In company" : "Clínica Parceira"}: ${kit.clinicDetails.name} (${kit.clinicDetails.address})
 
 --- EXAMES COMPLEMENTARES SOLICITADOS ---
 ${kit.examList.map((e) => `- [${e.code}] ${e.name} (${e.mandatory})\n  Preparo: ${e.patientPreparo}`).join("\n\n")}
 
---- INSTRUÇÕES PARA A CLÍNICA CREDENCIADA ---
+--- INSTRUÇÕES PARA A ${onsite ? "EQUIPE" : "CLÍNICA CREDENCIADA"} ---
 ${kit.clinicInstructions.map((i) => `• ${i}`).join("\n")}
-Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
+Prazo de devolução do ASO/XML eSocial ${returnDeadline(kit.returnDeadlineDays)}.`;
 
+    clearTimeout(copyTimer.current);
+    setCopy({ key: kitKey, status: "pending" });
     try {
       await navigator.clipboard.writeText(text);
       if (!mounted.current) return;
-      setOperationError("");
-      setCopiedKit(true);
-      clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopiedKit(false), 3000);
+      setCopy({ key: kitKey, status: "done" });
+      copyTimer.current = setTimeout(() => setCopy(undefined), 3000);
     } catch {
-      if (mounted.current) setOperationError("Não foi possível copiar o kit. Tente novamente.");
+      if (mounted.current) setCopy({ key: kitKey, status: "error" });
     }
   };
 
-  const pendingAlertsCount = requests
-    .flatMap((r) => r.alerts ?? [])
-    .filter((a) => a.status === "PENDING").length;
+  const alerts = React.useMemo(() => groupSchedulingAlerts(requests), [requests]);
+  const alertCount = listReady && !loadError ? ` (${alerts.pending.length})` : "";
 
   const stageDropProps = (step: AsoPipelineStep): React.HTMLAttributes<HTMLDivElement> => ({
     onDragOver(event) {
@@ -403,7 +436,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
               ["nova_solicitacao", "Nova Solicitação de ASO"],
               ["kit_digital", "Kit Digital"],
               ["clinicas", "Clínicas"],
-              ["supervisor", `Alertas & Exceções (${pendingAlertsCount})`],
+              ["supervisor", `Alertas & Exceções${alertCount}`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -754,7 +787,7 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 <div className="text-xs text-slate-500 italic py-16 text-center border border-dashed border-slate-800 rounded-xl space-y-2">
                   <Sparkles className="w-8 h-8 mx-auto text-slate-700" />
                   <p>
-                    Preencha os dados ao lado e clique em <strong>"Simular Triagem IA"</strong> para
+                    Preencha os dados ao lado e clique em <strong>Simular Triagem IA</strong> para
                     visualizar a atuação dos 7 agentes de IA antes de enviar.
                   </p>
                 </div>
@@ -780,19 +813,23 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                 <option value="">Selecione uma solicitação</option>
                 {requests.map((request) => (
                   <option key={request.id} value={request.id}>
-                    {request.employeeName} — {request.companyName}
+                    {request.employeeName} — {request.companyName} · Pedido {request.id}
                   </option>
                 ))}
               </select>
             </label>
-            {selectedRequest && (
+            {selectedRequest && !mismatchedKit && (
               <ClinicPortalInvite
                 key={`${user?.uid}:${selectedRequest.id}`}
                 requestId={selectedRequest.id}
                 existingId={selectedRequest.clinicPortalId}
               />
             )}
-            {selectedRequest?.digitalKit ? (
+            {mismatchedKit ? (
+              <p role="alert" className="text-sm text-amber-200">
+                O kit pertence a outro pedido. Confira o vínculo antes de continuar.
+              </p>
+            ) : selectedRequest?.digitalKit ? (
               <div className="bg-slate-900/90 border border-cyan-500/40 p-6 rounded-2xl shadow-2xl space-y-6">
                 <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-800 pb-4 gap-4">
                   <div className="flex items-center gap-3">
@@ -815,7 +852,10 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
 
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => copyKitText(selectedRequest.digitalKit!)}
+                      type="button"
+                      disabled={copy?.status === "pending"}
+                      aria-live="polite"
+                      onClick={copyKitText}
                       className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold px-3.5 py-2 rounded-xl transition-all flex items-center gap-1.5"
                     >
                       {copiedKit ? (
@@ -823,15 +863,21 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
                       ) : (
                         <Copy className="w-4 h-4" />
                       )}
-                      {copiedKit ? "Kit Copiado!" : "Copiar Kit para Envio"}
+                      {copyingOtherKit
+                        ? "Aguarde a cópia anterior…"
+                        : copy?.status === "pending"
+                          ? "Copiando…"
+                          : copiedKit
+                            ? "Kit Copiado!"
+                            : "Copiar Kit para Envio"}
                     </button>
+                    {copy?.key === kitKey && copy.status === "error" && (
+                      <p role="alert">Não foi possível copiar o kit. Tente novamente.</p>
+                    )}
                   </div>
                 </div>
 
-                <KitPdfGenerator
-                  key={`${selectedRequest.id}:${selectedRequest.updatedAt}`}
-                  kit={selectedRequest.digitalKit}
-                />
+                <KitPdfGenerator key={kitKey} kit={selectedRequest.digitalKit} />
 
                 {/* Printable Order Sheet */}
                 <div className="bg-slate-950 p-6 rounded-2xl border border-slate-800 space-y-6 text-xs text-slate-300">
@@ -962,63 +1008,16 @@ Prazo devolução ASO/XML eSocial: ${kit.returnDeadlineDays} dias úteis.`;
 
         {/* TAB 5: CENTRAL DO SUPERVISOR (ALERTAS & EXCEÇÕES) */}
         {activeTab === "supervisor" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-amber-400" />
-                Central do Agente Supervisor (Alertas & Intervenção Humana)
-              </h2>
-              <span className="text-xs text-slate-400">
-                Situações críticas que exigem aprovação de gestor.
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              {requests.flatMap((r) => r.alerts ?? []).length > 0 ? (
-                requests
-                  .flatMap((r) => r.alerts ?? [])
-                  .map((alt) => (
-                    <div
-                      key={alt.id}
-                      className="bg-slate-900/90 border border-amber-500/30 p-4 rounded-2xl flex items-start justify-between gap-4"
-                    >
-                      <div className="flex items-start gap-3">
-                        <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl mt-0.5 border border-amber-500/20">
-                          <AlertCircle className="w-5 h-5" />
-                        </span>
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white text-xs">{alt.agentType}</span>
-                            <span className="text-[9px] uppercase font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                              {alt.severity}
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-400">
-                              {alt.requestId}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-200">{alt.message}</p>
-                          <p className="text-xs text-cyan-300 font-medium">
-                            Ação Sugerida: {alt.suggestedAction}
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        disabled
-                        title="Resolução de alertas ainda não conectada à gravação."
-                        className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-all"
-                      >
-                        Resolução pendente
-                      </button>
-                    </div>
-                  ))
-              ) : (
-                <div className="text-xs text-slate-500 italic py-16 text-center border border-dashed border-slate-800 rounded-xl">
-                  Nenhum alerta crítico no momento. Todas as solicitações estão regulares.
-                </div>
-              )}
-            </div>
-          </div>
+          <SchedulingAlerts
+            alerts={alerts}
+            ready={listReady}
+            loadError={loadError}
+            onFind={(request) => {
+              setQueueFilters({ ...initialQueueFilters, query: request.id, focusedId: request.id });
+              setSelectedRequest(request);
+              setActiveTab("kanban");
+            }}
+          />
         )}
       </div>
     </div>

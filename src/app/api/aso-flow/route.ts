@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/require-auth";
 import { badRequest } from "@/lib/auth/errors";
 import { limitedJson, privateFailure, privateHeaders } from "@/lib/http/private-api";
+import { ASO_FLOW_REQUEST_BYTES } from "@/lib/aso-flow";
 import {
   importAsoFlowRows,
   listAsoFlowCards,
@@ -40,7 +41,7 @@ export async function POST(request: NextRequest) {
   try {
     const user = await requireAuth(request);
     requireAsoFlowAccess(user);
-    const body = await limitedJson(request, 750000);
+    const body = await limitedJson(request, ASO_FLOW_REQUEST_BYTES);
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.action !== "string")
       throw badRequest("Selecione uma ação válida.");
     const { action, ...input } = body;

@@ -116,18 +116,21 @@ function save(tx: Transaction, card: AsoFlowCard) {
 }
 type Reader = {
   query(query: Query): Promise<QuerySnapshot>;
-  doc(ref: DocumentReference): Promise<DocumentSnapshot>;
+  documents(refs: DocumentReference[]): Promise<DocumentSnapshot[]>;
 };
-const read: Reader = { query: (query) => query.get(), doc: (ref) => ref.get() };
+const read: Reader = {
+  query: (query) => query.get(),
+  documents: (refs) => adminDb.getAll(...refs),
+};
 const transactionReader = (tx: Transaction): Reader => ({
   query: (query) => tx.get(query),
-  doc: (ref) => tx.get(ref),
+  documents: (refs) => tx.getAll(...refs),
 });
 const formattedCnpj = (v: string) =>
   v.replace(/^([A-Z0-9]{2})([A-Z0-9]{3})([A-Z0-9]{3})([A-Z0-9]{4})(\d{2})$/, "$1.$2.$3/$4-$5");
 const formattedCpf = (v: string) => v.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
-const uniqueDocs = (snapshots: QuerySnapshot[]) => {
-  if (snapshots.some((snapshot) => snapshot.size >= 4))
+const uniqueDocs = (snapshots: Pick<QuerySnapshot, "docs">[]) => {
+  if (snapshots.some((snapshot) => snapshot.docs.length >= 4))
     throw conflict(
       "Há múltiplos cadastros para o mesmo documento. Corrija as duplicidades antes de importar."
     );
@@ -162,7 +165,7 @@ async function resolveRows(
 ): Promise<Resolved[]> {
   const companyCache = new Map<string, DocumentSnapshot[]>();
   const employeeCache = new Map<string, DocumentSnapshot[]>();
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const resolved: Resolved[] = rows.map((row, index) => ({
     preview: {
       row,
@@ -231,26 +234,41 @@ async function resolveRows(
         .map((r) => [`${r.company!.id}:${asoFlowDigits(r.preview.row.employeeCpf)}`, r])
     ).values(),
   ];
-  await inBatches(employeeRows, async (item) => {
-    const company = item.company!,
-      row = item.preview.row,
-      cpf = asoFlowDigits(row.employeeCpf);
-    employeeCache.set(
-      `${company.id}:${cpf}`,
-      uniqueDocs(
-        await Promise.all([
-          reader.query(
-            company.ref
-              .collection("employees")
-              .where("cpf", "in", [...new Set([cpf, formattedCpf(cpf), row.employeeCpf])])
-              .limit(4)
-          ),
-          reader.query(
-            company.ref.collection("employees").where("cpfNormalized", "==", cpf).limit(4)
-          ),
+  // Separate employers first. Each CPF has up to three spellings in the legacy field.
+  const byCompany = Map.groupBy(employeeRows, (item) => item.company!.id);
+  const lookups = [...byCompany.values()].flatMap((items) => chunks(items, 10));
+  await inBatches(lookups, async (items) => {
+    const company = items[0].company!;
+    const employees = company.ref.collection("employees");
+    const aliases = items.map(({ preview: { row } }) => {
+      const cpf = asoFlowDigits(row.employeeCpf);
+      return { cpf, values: [cpf, formattedCpf(cpf), row.employeeCpf] };
+    });
+    // Four matches for any one CPF must still stop the batch, even when all
+    // other keys have three. A smaller shared limit could hide a duplicate.
+    const limit = 3 * aliases.length + 1;
+    const spellings = [...new Set(aliases.flatMap(({ values }) => values))];
+    const [legacy, normalized] = await Promise.all([
+      reader.query(employees.where("cpf", "in", spellings).limit(limit)),
+      reader.query(
+        employees
+          .where(
+            "cpfNormalized",
+            "in",
+            aliases.map(({ cpf }) => cpf)
+          )
+          .limit(limit)
+      ),
+    ]);
+    for (const { cpf, values } of aliases) {
+      employeeCache.set(
+        `${company.id}:${cpf}`,
+        uniqueDocs([
+          { docs: legacy.docs.filter((doc) => values.includes(doc.data().cpf)) },
+          { docs: normalized.docs.filter((doc) => doc.data().cpfNormalized === cpf) },
         ])
-      )
-    );
+      );
+    }
   });
   for (const item of resolved) {
     const { preview, company } = item,
@@ -307,7 +325,7 @@ async function resolveRows(
     item.employee = employee;
   }
   const distinct = new Map<string, Set<string>>();
-  const previous = new Map<string, AsoFlowCard[]>();
+  const employeeIds = new Set<string>();
   for (const item of resolved) {
     const preview = item.preview;
     if (!preview.id || !preview.companyId || !preview.employeeId) continue;
@@ -320,14 +338,27 @@ async function resolveRows(
     const ids = distinct.get(slot) || new Set();
     ids.add(preview.id);
     distinct.set(slot, ids);
-    if (!previous.has(preview.employeeId)) {
-      const snapshot = await reader.query(cases().where("employeeId", "==", preview.employeeId));
-      previous.set(
-        preview.employeeId,
-        snapshot.docs.map((d) => d.data() as AsoFlowCard)
-      );
-    }
+    employeeIds.add(preview.employeeId);
   }
+  // Only the identity fields are needed to detect a change of location.
+  // Local employee IDs can be reused by different companies.
+  const previous = new Map<string, Set<string>>();
+  const employees = [...employeeIds];
+  await inBatches(chunks(employees, 20), async (group) => {
+    const snapshot = await reader.query(
+      cases()
+        .where("employeeId", "in", group)
+        .select("companyId", "employeeId", "examType", "cycle", "id")
+    );
+    for (const doc of snapshot.docs) {
+      const card = doc.data();
+      const slot = JSON.stringify([card.companyId, card.employeeId, card.examType, card.cycle]);
+      if (!distinct.has(slot)) continue;
+      const ids = previous.get(slot) ?? new Set<string>();
+      ids.add(card.id);
+      previous.set(slot, ids);
+    }
+  });
   for (const { preview } of resolved) {
     if (!preview.id || !preview.employeeId) continue;
     const slot = JSON.stringify([
@@ -336,17 +367,8 @@ async function resolveRows(
       preview.row.examType,
       preview.row.cycle,
     ]);
-    const matches = previous.get(preview.employeeId) || [];
-    if (
-      !matches.some((c) => c.id === preview.id) &&
-      (distinct.get(slot)!.size > 1 ||
-        matches.some(
-          (c) =>
-            c.companyId === preview.companyId &&
-            c.cycle === preview.row.cycle &&
-            c.examType === preview.row.examType
-        ))
-    ) {
+    const matches = previous.get(slot);
+    if (!matches?.has(preview.id) && (distinct.get(slot)!.size > 1 || matches?.size)) {
       if (!preview.row.distinctReason) {
         preview.errors.push(
           "Possível retificação de unidade do mesmo vínculo, exame e competência. Concilie a unidade original ou informe a justificativa de atendimento distinto."
@@ -356,15 +378,11 @@ async function resolveRows(
     }
   }
   const existing = new Map<string, AsoFlowCard | undefined>();
-  await inBatches(
-    [...new Set(resolved.map((r) => r.preview.id).filter((v): v is string => !!v))],
-    async (caseId) => {
-      existing.set(
-        caseId,
-        (await reader.doc(cases().doc(caseId))).data() as AsoFlowCard | undefined
-      );
-    }
-  );
+  const caseIds = new Set(resolved.map((r) => r.preview.id).filter((v): v is string => !!v));
+  if (caseIds.size) {
+    const snapshots = await reader.documents([...caseIds].map((caseId) => cases().doc(caseId)));
+    for (const doc of snapshots) existing.set(doc.id, doc.data() as AsoFlowCard | undefined);
+  }
   for (const item of resolved) {
     if (!item.preview.id) continue;
     item.existing = existing.get(item.preview.id);
@@ -394,10 +412,18 @@ async function resolveRows(
         continue;
       }
     }
-    item.preview.state = item.existing || seen.has(item.preview.id) ? "exists" : "ready";
-    seen.add(item.preview.id);
+    const first = seen.get(item.preview.id);
+    item.preview.state = item.existing || first !== undefined ? "exists" : "ready";
+    if (first !== undefined) item.preview.duplicateOf = first;
+    else seen.set(item.preview.id, item.preview.index);
   }
   return resolved;
+}
+function chunks<T>(items: T[], size: number) {
+  const groups: T[][] = [];
+  for (let start = 0; start < items.length; start += size)
+    groups.push(items.slice(start, start + size));
+  return groups;
 }
 async function inBatches<T>(items: T[], run: (item: T) => Promise<void>) {
   // Bound fanout while avoiding hundreds of serial network round trips inside a transaction.
@@ -440,6 +466,15 @@ export async function importAsoFlowRows(user: AuthContext, input: unknown) {
     if (preview.blocked)
       throw conflict(
         "Há linhas com identificação pendente. Revise a prévia e importe somente as linhas liberadas."
+      );
+    const { expectedIds } = data;
+    if (
+      expectedIds &&
+      (expectedIds.length !== resolved.length ||
+        resolved.some(({ preview }, index) => preview.id !== expectedIds[index]))
+    )
+      throw conflict(
+        "O vínculo mudou desde a prévia. Confira o cadastro e importe o arquivo novamente."
       );
     const at = new Date().toISOString(),
       createdCards = new Map<string, AsoFlowCard>();

@@ -3,6 +3,7 @@ import { isValidCnpj } from "@/lib/cnpj";
 import { isValidCpf } from "@/lib/cpf";
 
 export const ASO_FLOW_BATCH_SIZE = 200;
+export const ASO_FLOW_REQUEST_BYTES = 750000;
 export const ASO_FLOW_MAX_PDF_BYTES = 5 * 1024 * 1024;
 export const ASO_FLOW_STATUSES = {
   pending: "A preparar",
@@ -76,6 +77,7 @@ export const AsoFlowImportSchema = z
   .object({
     companyId: documentId.optional(),
     rows: z.array(AsoFlowRowSchema).min(1).max(ASO_FLOW_BATCH_SIZE),
+    expectedIds: z.array(AsoFlowIdSchema).min(1).max(ASO_FLOW_BATCH_SIZE).optional(),
     sourceName: text(240).min(1),
   })
   .strict();
@@ -199,6 +201,7 @@ export interface AsoFlowPreviewRow {
   index: number;
   state: "ready" | "exists" | "blocked";
   errors: string[];
+  duplicateOf?: number;
   id?: string;
   companyId?: string;
   companyName?: string;

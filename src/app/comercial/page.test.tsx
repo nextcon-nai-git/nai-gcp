@@ -122,6 +122,50 @@ it("limpa o último serviço removido ao voltar pela aba e impede exportar a pro
   expect(state.write.mock.calls[1][1].companyName).toBe("Empresa A");
 });
 
+it("recebe 4000 ASOs por digitação, mantém os ajustes e remove apenas o serviço apagado", async () => {
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await tab("Gerador de Escopo");
+  await view.click("Saúde e Medicina Ocupacional");
+  const selector = 'input[aria-label="Quantidade de Emissão de ASO"]';
+  await view.input(selector, "150");
+  const quantity = view.container.querySelector<HTMLInputElement>(selector)!;
+  await act(async () => quantity.focus());
+  expect([quantity.selectionStart, quantity.selectionEnd]).toEqual([0, 3]);
+  await view.input(selector, "4000");
+  await view.click("Aumentar quantidade de Emissão de ASO");
+  await view.click("Diminuir quantidade de Emissão de ASO");
+  await view.input('input[aria-label="Quantidade de Audiometria"]', "15");
+  await view.input('input[aria-label="Quantidade de Audiometria"]', "");
+  await view.click("Configurar Proposta Final");
+  await view.submit();
+  const scope = "Emissão de ASO — 4000 (vida)";
+  expect(state.quote.mock.calls[0][0].servicosDesejados).toBe(scope);
+  expect(state.write.mock.calls[0][1].description).toContain(scope);
+});
+
+it("impede proposta parcial com quantidade inválida mesmo trocando de aba", async () => {
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await openManagementPrograms();
+  await view.click("Aumentar quantidade de PCMSO (NR-07)");
+  const input = 'input[aria-label="Quantidade de PGR (NR-01)"]';
+  await view.input(input, "1,5");
+  expect(view.container.querySelector(input)?.getAttribute("aria-invalid")).toBe("true");
+  expect(view.button("Configurar Proposta Final").disabled).toBe(true);
+  await tab("Consultoria NAI");
+  expect(view.button("Gerar Proposta de Elite").disabled).toBe(true);
+  await view.submit();
+  expect(state.quote).not.toHaveBeenCalled();
+  await openManagementPrograms();
+  await view.input(input, "2");
+  await view.click("Configurar Proposta Final");
+  await view.submit();
+  expect(state.quote.mock.calls[0][0].servicosDesejados).toBe(
+    "PGR (NR-01) — 2 (unidade)\nPCMSO (NR-07) — 1 (unidade)"
+  );
+});
+
 it("descarta a geração em andamento ao mudar quantidades e usa o escopo atual no card", async () => {
   const pending = deferred<unknown>();
   state.quote.mockReturnValueOnce(pending.promise);
@@ -458,7 +502,52 @@ it("grava a referência existente se a proposta só tiver uma opção e mostra m
     description: expect.stringContaining("15 vidas"),
   });
   expect(state.write.mock.calls[0][1].description).toContain("pacote Básico");
+  expect(state.write.mock.calls[0][1].description).toMatch(
+    /Mensalidade de referência de R\$\s0,00/
+  );
   expect(view.container.textContent).toContain("0,00 / mês");
+});
+
+it("mantém o preço da implementação e a mensalidade separados no funil, na tela e no PDF", async () => {
+  const base = { nome: "Base", servicosInclusos: [], valorImplementacao: 15 };
+  state.quote.mockResolvedValueOnce({
+    ...result,
+    orcamento: {
+      ...result.orcamento,
+      pacotes: [base, { ...base, nome: "Plus", valorImplementacao: 100.005, valorMensal: 19.995 }],
+    },
+  });
+  state.pdf.mockResolvedValueOnce({ save: vi.fn() });
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await view.submit();
+  const card = state.write.mock.calls[0][1];
+  expect(card.totalValue).toBe(100.01);
+  expect(card.description).toMatch(/pacote Plus por R\$\s100,01/);
+  expect(card.description).toMatch(/Mensalidade de referência de R\$\s20,00/);
+  expect(view.container.textContent).toContain("100,01");
+  expect(view.container.textContent).toContain("20,00 / mês");
+  await view.click("Exportar Dossiê PDF");
+  expect(state.pdf.mock.calls[0][2].pacotes).toEqual([
+    base,
+    { ...base, nome: "Plus", valorImplementacao: 100.01, valorMensal: 20 },
+  ]);
+});
+
+it("impede gravação e exportação quando uma opção fora da referência tem preço inválido", async () => {
+  const base = { nome: "Base", servicosInclusos: [], valorImplementacao: 20 };
+  state.quote.mockResolvedValueOnce({
+    ...result,
+    orcamento: { ...result.orcamento, pacotes: [{ ...base, valorMensal: -1 }, base] },
+  });
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await view.submit();
+  expect(state.write).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("preço inválido");
+  expect(view.container.textContent).not.toContain("Exportar Dossiê PDF");
+  await view.submit();
+  expect(state.write).toHaveBeenCalledOnce();
 });
 
 async function importCsv(rows = 1) {
@@ -556,6 +645,29 @@ it("descarta o PDF feito sob outra revisão da ficha", async () => {
   await view.click("Exportar Dossiê PDF");
   expect(state.pdf).toHaveBeenCalledOnce();
   await view.input('select[aria-label="Grau de Risco"]', "2");
+  await act(async () => pending.resolve({ save }));
+  expect(save).not.toHaveBeenCalled();
+});
+it("descarta o PDF anterior ao gerar novos preços com a mesma ficha", async () => {
+  const pending = deferred<unknown>();
+  const save = vi.fn();
+  state.pdf.mockReturnValueOnce(pending.promise);
+  for (const value of [100, 120]) {
+    state.quote.mockResolvedValueOnce({
+      ...result,
+      orcamento: {
+        ...result.orcamento,
+        pacotes: [{ nome: "Base", servicosInclusos: [], valorImplementacao: value }],
+      },
+    });
+  }
+  await view.render(<Page />);
+  await fillQuoteForm();
+  await view.submit();
+  await view.click("Exportar Dossiê PDF");
+  expect(state.pdf).toHaveBeenCalledOnce();
+  await view.submit();
+  expect(view.container.textContent).toContain("120,00");
   await act(async () => pending.resolve({ save }));
   expect(save).not.toHaveBeenCalled();
 });

@@ -40,6 +40,7 @@ export type BillingQueueItem = {
   balanceCents: number | null;
   measurementApproved: boolean;
   financeTitleId: string;
+  allocationTitleIds?: string[];
   linkedTitle: BillingTitle | null;
   candidateCount: number;
   candidates: BillingTitle[];
@@ -90,6 +91,7 @@ const commercialDone = (record: ProductionRecord) =>
     )
   );
 const titleKey = (contractId: string, competence: string) => `${contractId}:${competence}`;
+const cycleKey = (recordId: string, cycleId: string) => `${recordId}:${cycleId}`;
 const titleSummary = ({
   id,
   status,
@@ -105,21 +107,24 @@ const titleSummary = ({
 });
 
 // A complete allocation is evidence only when both books still agree on its source and amounts.
-function fullyAllocatedTitles(
+function billingAllocationIndex(
   central: ProductionBook,
   finance: FinanceBook,
   titles: Map<string, FinanceTitle>
 ) {
   const allocated = new Set<string>();
   const rows = (finance.serviceBillingAllocations || []).filter((row) => !row.voided);
-  if (!rows.length) return allocated;
+  const byCycle = Map.groupBy(rows, (row) => cycleKey(row.recordId, row.cycleId));
+  // A direct title link or a change of competence can hide the title from the candidate list.
+  // Keep the cycle under review until the active allocation is independently verified.
+  const pendingCycles = new Set(byCycle.keys());
+  if (!rows.length) return { allocated, pendingCycles, byCycle };
   try {
     validateServiceAllocations(finance);
   } catch {
-    return allocated;
+    return { allocated, pendingCycles, byCycle };
   }
-  const byCycle = Map.groupBy(rows, (row) => JSON.stringify([row.recordId, row.cycleId]));
-  for (const group of byCycle.values()) {
+  for (const [key, group] of byCycle) {
     const { recordId, cycleId } = group[0];
     const cycle = central.records
       .find((record) => record.id === recordId)
@@ -145,10 +150,12 @@ function fullyAllocatedTitles(
         ([id, portions]) =>
           titles.get(id)?.amountCents === portions.reduce((sum, row) => sum + row.amountCents, 0)
       )
-    )
+    ) {
       for (const id of byTitle.keys()) allocated.add(id);
+      pendingCycles.delete(key);
+    }
   }
-  return allocated;
+  return { allocated, pendingCycles, byCycle };
 }
 
 /** Derived handoff only. It never creates titles, recognizes revenue, or equates
@@ -162,7 +169,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
     finance.periods.filter((period) => period.closed).map((period) => period.month)
   );
   const titles = new Map(finance.titles.map((title) => [title.id, title]));
-  const allocated = fullyAllocatedTitles(central, finance, titles);
+  const { allocated, pendingCycles, byCycle } = billingAllocationIndex(central, finance, titles);
   const byCompetence = new Map<string, FinanceTitle[]>();
   for (const title of finance.titles) {
     if (!title.contractId || title.kind !== "receivable" || title.status === "cancelled") continue;
@@ -193,7 +200,15 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
       const invoice = cards.get("invoice");
       const hasDelivery = cards.get("deliver")?.status === "done";
       const advance = evidence(cycle.advanceEvidence);
-      if (!hasDelivery && !advance && cycle.measuredCents === 0 && cycle.invoicedCents === 0)
+      const key = cycleKey(record.id, cycle.id);
+      const pendingAllocation = pendingCycles.has(key);
+      if (
+        !hasDelivery &&
+        !advance &&
+        !pendingAllocation &&
+        cycle.measuredCents === 0 &&
+        cycle.invoicedCents === 0
+      )
         continue;
       const competence = cycleBillingCompetence(cycle);
       const title = titles.get(cycle.financeTitleId);
@@ -236,6 +251,19 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
         isValidCnpj(record.cnpj) &&
         normalizeCnpj(flow.customerDocument) === normalizeCnpj(record.cnpj)
       );
+      // A mismatched month can hide a title from the ordinary candidate list.
+      // Never expose another contract's title through a stale allocation.
+      const allocationTitleIds =
+        contractMatches && pendingAllocation
+          ? [...new Set(byCycle.get(key)!.map((row) => row.titleId))].filter((id) => {
+              const linked = titles.get(id);
+              return (
+                id !== cycle.financeTitleId &&
+                linked?.contractId === record.financeContractId &&
+                linked.kind === "receivable"
+              );
+            })
+          : [];
       const recurring = Boolean(terms?.recurring || (contract?.monthlyCents || 0) > 0);
       const matchingTitles =
         contractMatches && competence
@@ -244,6 +272,10 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
             )
           : [];
       const issues: string[] = [...titleIssues];
+      if (pendingAllocation)
+        issues.push(
+          "Não foi possível validar o rateio por serviço. Confira vínculos e valores em Serviços e recebimentos."
+        );
       if (!commercialDone(record))
         issues.push("Conclua a formalização e confira a autorização de início.");
       if (!terms) issues.push("A versão contratual deste ciclo não foi encontrada.");
@@ -348,7 +380,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
               : "Conferir a medição e registrar NF e cobrança pelo fluxo existente.";
       const responsible = measurementApproved ? invoice : measure;
       result.push({
-        key: `${record.id}:${cycle.id}`,
+        key,
         recordId: record.id,
         cycleId: cycle.id,
         company: record.companyName,
@@ -379,6 +411,7 @@ export function billingQueue(central: ProductionBook, finance: FinanceBook): Bil
             : null,
         measurementApproved,
         financeTitleId: cycle.financeTitleId,
+        ...(allocationTitleIds.length ? { allocationTitleIds } : {}),
         linkedTitle:
           contractMatches &&
           title?.contractId === record.financeContractId &&

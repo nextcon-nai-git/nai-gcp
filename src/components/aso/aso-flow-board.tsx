@@ -62,13 +62,16 @@ import {
   type AsoFlowStatus,
 } from "@/lib/aso-flow";
 import {
-  ASO_FLOW_BATCH_SIZE,
   ASO_FLOW_TEMPLATE,
+  asoFlowBatches,
+  assertAsoFlowReceipt,
   combineAsoFlowPreview,
+  previewAsoFlowBatch,
   readAsoFlowFile,
 } from "@/lib/aso-flow-import";
 import { cn } from "@/lib/utils";
 import { AsoEsocialLink } from "@/components/esocial/aso-esocial-link";
+import { AsoBatchGuide } from "./aso-batch-guide";
 import { AsoEvidencePilot } from "./aso-evidence-pilot";
 import { useBrasiliaDate } from "@/hooks/use-brasilia-date";
 
@@ -243,11 +246,26 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
   const [columnLimits, setColumnLimits] = useState<Record<string, number>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [operation, setOperation] = useState<Operation>("schedule");
-  const [preview, setPreview] = useState<AsoFlowPreview | null>(null);
+  const [preview, setPreview] = useState<(AsoFlowPreview & { created?: number }) | null>(null);
   const [sourceName, setSourceName] = useState("");
   const [previewPage, setPreviewPage] = useState(0);
   const [onlyBlocked, setOnlyBlocked] = useState(false);
+  const [blockedReason, setBlockedReason] = useState("");
+  const pauseRequested = useRef(false);
+  const [canPause, setCanPause] = useState(false);
   const [batchProgress, setBatchProgress] = useState("");
+  const { reasons, duplicates } = useMemo(() => {
+    const reasons = new Map<string, number>();
+    let duplicates = 0;
+    for (const item of preview?.rows ?? []) {
+      if (item.state === "exists" && item.duplicateOf !== undefined) duplicates++;
+      if (item.state === "blocked") {
+        for (const reason of new Set(item.errors))
+          reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+      }
+    }
+    return { reasons: [...reasons].sort((a, b) => b[1] - a[1]), duplicates };
+  }, [preview]);
   const selected = cards.find((card) => card.id === selectedId) || null;
   useEffect(() => {
     active.current = true;
@@ -398,26 +416,28 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
       setSourceName(file.name);
       setPreviewPage(0);
       setOnlyBlocked(false);
+      setBlockedReason("");
       const rows = await readAsoFlowFile(file);
       const entries: AsoFlowPreviewRow[] = [];
-      for (let offset = 0; offset < rows.length; offset += ASO_FLOW_BATCH_SIZE) {
+      for (const batch of asoFlowBatches(rows)) {
         if (!active.current) return;
-        setBatchProgress(
-          `Conferindo ${Math.min(offset + ASO_FLOW_BATCH_SIZE, rows.length)} de ${rows.length} linhas…`
-        );
-        const data: { preview: AsoFlowPreview } = await (
-          await api("", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "preview",
-              companyId: company || undefined,
-              rows: rows.slice(offset, offset + ASO_FLOW_BATCH_SIZE),
-              sourceName: file.name,
-            }),
-          })
-        ).json();
-        entries.push(...data.preview.rows);
+        setBatchProgress(`Conferindo ${entries.length + batch.length} de ${rows.length} linhas…`);
+        const checked = await previewAsoFlowBatch(batch, async (valid) => {
+          const data: { preview: AsoFlowPreview } = await (
+            await api("", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "preview",
+                companyId: company || undefined,
+                rows: valid,
+                sourceName: file.name,
+              }),
+            })
+          ).json();
+          return data.preview.rows;
+        });
+        entries.push(...checked);
       }
       if (active.current) setPreview(combineAsoFlowPreview(entries));
     });
@@ -426,16 +446,19 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
   async function importPreview() {
     if (!preview) return;
     const ready = preview.rows.filter((row) => row.state === "ready");
+    if (!ready.length) return;
     await perform(async () => {
+      pauseRequested.current = false;
       let created = 0,
         unchanged = 0;
       const completed = new Set<number>();
       try {
-        for (let offset = 0; offset < ready.length; offset += ASO_FLOW_BATCH_SIZE) {
+        for (const batch of asoFlowBatches(ready)) {
           if (!active.current) return;
-          const batch = ready.slice(offset, offset + ASO_FLOW_BATCH_SIZE);
+          const hasNext = completed.size + batch.length < ready.length;
+          setCanPause(hasNext);
           setBatchProgress(
-            `Criando cards: ${Math.min(offset + ASO_FLOW_BATCH_SIZE, ready.length)} de ${ready.length}…`
+            `Criando cards de ${completed.size + 1} a ${completed.size + batch.length} de ${ready.length}…`
           );
           const data: { created: number; unchanged: number; cards: AsoFlowCard[] } = await (
             await api("", {
@@ -445,11 +468,13 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                 action: "import",
                 companyId: company || undefined,
                 rows: batch.map((row) => row.row),
+                expectedIds: batch.map((entry) => entry.id),
                 sourceName,
               }),
             })
           ).json();
           if (!active.current) return;
+          assertAsoFlowReceipt(batch, data);
           created += data.created;
           unchanged += data.unchanged;
           batch.forEach((entry) => completed.add(entry.index));
@@ -460,17 +485,24 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
               .forEach((card) => merged.set(card.id, card));
             return [...merged.values()];
           });
+          if (hasNext && pauseRequested.current) {
+            setMessage(
+              `Importação pausada. ${completed.size} linhas confirmadas nesta etapa. Restam ${ready.length - completed.size} cards prontos.`
+            );
+            return;
+          }
         }
         if (active.current)
           setMessage(
-            `${created} cards criados; ${unchanged + preview.existing} já existentes. ${preview.blocked} linhas continuam em conferência.`
+            `${created + (preview.created ?? 0)} cards criados. ${unchanged + preview.existing - duplicates - (preview.created ?? 0)} já existentes. ${duplicates} linhas repetidas e ${preview.blocked} pendentes.`
           );
       } catch (e) {
         throw new Error(
-          `${created} cards criados antes da interrupção. Reimporte o arquivo para continuar sem duplicar. ${e instanceof Error ? e.message : "Falha no lote."}`
+          `${completed.size} linhas confirmadas antes da interrupção. Reimporte o arquivo para conferir o último lote sem duplicar. ${e instanceof Error ? e.message : "Falha no lote."}`
         );
       } finally {
-        if (active.current)
+        if (active.current) {
+          setCanPause(false);
           setPreview((old) =>
             old
               ? {
@@ -479,10 +511,12 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                     completed.has(entry.index) ? { ...entry, state: "exists" } : entry
                   ),
                   ready: old.ready - completed.size,
+                  created: (old.created ?? 0) + created,
                   existing: old.existing + completed.size,
                 }
               : old
           );
+        }
       }
     });
   }
@@ -578,27 +612,38 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
     });
   }
   const search = asoFlowText(query);
-  const visible = cards.filter(
-    (card) =>
-      (!company || card.companyId === company) &&
-      (!city || periodicCityKey(card.city, card.state) === city) &&
-      (progress === "all" || asoFlowMapStatus(card) === progress) &&
-      (!search ||
-        asoFlowText(
-          `${card.employeeName} ${card.companyName} ${card.unit} ${card.city} ${card.clinic?.name || ""} ${examLabels[card.examType]} ${card.cycle}`
-        ).includes(search))
+  const visible = useMemo(
+    () =>
+      cards.filter(
+        (card) =>
+          (!company || card.companyId === company) &&
+          (!city || periodicCityKey(card.city, card.state) === city) &&
+          (progress === "all" || asoFlowMapStatus(card) === progress) &&
+          (!search ||
+            asoFlowText(
+              `${card.employeeName} ${card.companyName} ${card.unit} ${card.city} ${card.clinic?.name || ""} ${examLabels[card.examType]} ${card.cycle}`
+            ).includes(search))
+      ),
+    [cards, company, city, progress, search]
   );
   const companies = directory.map(
     (item) => [item.id, `${item.name}${item.active ? "" : " (inativo)"}`] as const
   );
-  const cities = [
-    ...new Map(
-      cards
-        .filter((card) => !company || card.companyId === company)
-        .map((card) => [periodicCityKey(card.city, card.state), `${card.city}/${card.state}`])
-    ).entries(),
-  ].sort((a, b) => a[1].localeCompare(b[1]));
-  const mapPeople = useMemo(() => asoFlowMapPeople(visible), [visible]);
+  const cities = useMemo(
+    () =>
+      [
+        ...new Map(
+          cards
+            .filter((card) => !company || card.companyId === company)
+            .map((card) => [periodicCityKey(card.city, card.state), `${card.city}/${card.state}`])
+        ).entries(),
+      ].sort((a, b) => a[1].localeCompare(b[1])),
+    [cards, company]
+  );
+  const mapPeople = useMemo(
+    () => (view === "map" ? asoFlowMapPeople(visible) : []),
+    [view, visible]
+  );
   const openCard = (card: AsoFlowCard) => {
     if (busyRef.current) return;
     setSelectedId(card.id);
@@ -607,7 +652,9 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
     setMessage("");
   };
   const filteredPreview = onlyBlocked
-    ? preview?.rows.filter((row) => row.state === "blocked")
+    ? preview?.rows.filter(
+        (row) => row.state === "blocked" && (!blockedReason || row.errors.includes(blockedReason))
+      )
     : preview?.rows;
   const previewRows = filteredPreview?.slice(previewPage * 50, (previewPage + 1) * 50) || [];
 
@@ -661,6 +708,7 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
           </Button>
         </div>
       </div>
+      <AsoBatchGuide key={JSON.stringify([company, city])} />
       <div className="flex flex-wrap gap-2 text-xs" aria-label="Conexões da esteira">
         <span className="rounded-full border px-3 py-1.5">
           SOC · {capabilities.socGeneration ? "geração conectada" : "emissão no portal"}
@@ -915,10 +963,10 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
           if (!open && !busy) setPreview(null);
         }}
       >
-        <DialogContent className="max-h-[90vh] max-w-5xl overflow-auto">
+        <DialogContent className="max-h-[90dvh] max-w-5xl grid-cols-[minmax(0,1fr)] overflow-auto">
           <DialogHeader>
             <DialogTitle>Conferir importação</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words">
               {sourceName} · {preview?.rows.length || 0} linhas conferidas
               {company &&
                 ` · Cliente: ${directory.find((item) => item.id === company)?.name || company}`}
@@ -929,8 +977,16 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
               {preview?.ready || 0} prontos
             </span>
             <span className="rounded-lg bg-blue-500/10 px-3 py-2">
-              {preview?.existing || 0} existentes
+              {(preview?.existing || 0) - duplicates - (preview?.created ?? 0)} existentes
             </span>
+            {!!preview?.created && (
+              <span className="rounded-lg bg-green-500/10 px-3 py-2">
+                {preview.created} criados
+              </span>
+            )}
+            {duplicates > 0 && (
+              <span className="rounded-lg bg-muted px-3 py-2">{duplicates} repetidas</span>
+            )}
             <span className="rounded-lg bg-yellow-500/10 px-3 py-2">
               {preview?.blocked || 0} pendentes
             </span>
@@ -941,13 +997,48 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                 disabled={busy}
                 onClick={() => {
                   setOnlyBlocked((value) => !value);
+                  setBlockedReason("");
                   setPreviewPage(0);
                 }}
               >
                 {onlyBlocked ? "Mostrar todas as linhas" : "Ver só pendências"}
               </Button>
             )}
+            {canPause && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  pauseRequested.current = true;
+                  setCanPause(false);
+                  setBatchProgress("Concluindo o lote em andamento antes de pausar…");
+                }}
+              >
+                Pausar após este lote
+              </Button>
+            )}
           </div>
+          {onlyBlocked && reasons.length > 0 && (
+            <label className="grid min-w-0 gap-1 text-sm">
+              Motivo da pendência
+              <select
+                className="w-full min-w-0 rounded-md border bg-background p-2"
+                value={blockedReason}
+                disabled={busy}
+                onChange={(e) => {
+                  setBlockedReason(e.target.value);
+                  setPreviewPage(0);
+                }}
+              >
+                <option value="">Todos os motivos ({preview?.blocked})</option>
+                {reasons.map(([reason, count]) => (
+                  <option key={reason} value={reason}>
+                    ({count}) {reason}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
@@ -958,9 +1049,9 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
               {batchProgress || message}
             </p>
           )}
-          <div className="overflow-x-auto">
+          <div className="max-h-[48dvh] overflow-auto">
             <table className="w-full text-left text-sm">
-              <thead>
+              <thead className="sticky top-0 bg-background">
                 <tr className="border-b">
                   <th className="p-2">Linha</th>
                   <th className="p-2">Colaborador</th>
@@ -970,12 +1061,15 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
               </thead>
               <tbody>
                 {previewRows.map((item: AsoFlowPreviewRow) => (
-                  <tr key={item.index} className="border-b align-top">
+                  <tr key={item.index} className="border-b align-top [overflow-wrap:anywhere]">
                     <td className="p-2">{item.index}</td>
                     <td className="p-2">
                       {item.row.employeeName || "Nome ausente"}
                       <div className="text-xs text-muted-foreground">
-                        {examLabels[item.row.examType] || item.row.examType} · {item.row.cycle}
+                        {Object.hasOwn(examLabels, item.row.examType)
+                          ? examLabels[item.row.examType]
+                          : item.row.examType}{" "}
+                        · {item.row.cycle}
                       </div>
                     </td>
                     <td className="p-2">
@@ -988,9 +1082,11 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                       <span className={item.state === "blocked" ? "text-amber-600" : ""}>
                         {item.state === "ready"
                           ? "Pronto"
-                          : item.state === "exists"
-                            ? "Já existente"
-                            : "Conferir"}
+                          : item.state === "exists" && item.duplicateOf !== undefined
+                            ? "Linha repetida"
+                            : item.state === "exists"
+                              ? "Já existente"
+                              : "Conferir"}
                       </span>
                       {item.errors.map((reason, index) => (
                         <p key={index} className="mt-1 max-w-md text-xs text-muted-foreground">
@@ -1027,15 +1123,19 @@ function BoardSession({ initialCompany }: { initialCompany: string }) {
                 <ChevronRight className="size-4" />
               </Button>
             </div>
-            <Button disabled={busy || !preview?.ready} onClick={() => void importPreview()}>
+            <Button
+              disabled={busy || !preview?.ready || onlyBlocked}
+              onClick={() => void importPreview()}
+            >
               <Upload className="mr-2 size-4" />
-              Criar {preview?.ready || 0} cards prontos
+              Criar{" "}
+              {preview?.ready === 1 ? "1 card pronto" : `${preview?.ready || 0} cards prontos`}
             </Button>
           </div>
           {!!preview?.blocked && (
             <p className="text-xs text-muted-foreground">
-              As linhas pendentes ficam fora da importação. Corrija os dados ou os cadastros e
-              reimporte; os cards existentes serão preservados.
+              As linhas pendentes ficam fora da importação. Corrija a planilha ou o cadastro e
+              reimporte o arquivo. O NAI preserva os cards existentes.
             </p>
           )}
         </DialogContent>

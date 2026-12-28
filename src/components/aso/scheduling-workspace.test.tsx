@@ -272,6 +272,8 @@ describe("scheduling persistence and session boundaries", () => {
   });
   it("creates with reviewed input, splits risks and waits for save", async () => {
     await v.render(<Page />);
+    await v.click("Alertas & Exceções");
+    await v.click("Buscar pedido");
     await v.click("Nova Solicitação de ASO");
     const inputs = [...v.container.querySelectorAll("input")];
     const values = [
@@ -305,6 +307,7 @@ describe("scheduling persistence and session boundaries", () => {
     expect(v.container.textContent).not.toContain("registrada.");
     await act(async () => p.resolve({ success: true, data: { ...request, id: "created" } }));
     expect(v.container.textContent).toContain("created registrada");
+    expect(v.container.textContent).toContain("2 de 2");
     await v.click("Nova Solicitação de ASO");
     expect((v.container.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(
       false
@@ -329,6 +332,37 @@ describe("scheduling persistence and session boundaries", () => {
       expect(v.container.querySelector("input")?.value).toBe("Empresa digitada");
     }
   );
+  it("preserves the next draft when a previous submission completes", async () => {
+    const saved = deferred<unknown>();
+    m.create.mockReturnValueOnce(saved.promise);
+    await v.render(<Page />);
+    await v.click("Nova Solicitação de ASO");
+    await v.input("input", "Primeira empresa");
+    await v.submit();
+    await v.input("input", "Segunda empresa");
+    await act(async () => saved.resolve({ success: true, data: { ...request, id: "first" } }));
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(m.create.mock.calls[0][0].companyName).toBe("Primeira empresa");
+    expect(v.container.textContent).toContain("first registrada");
+    expect(v.container.textContent).toContain("alterações posteriores");
+    expect(v.container.querySelector("input")?.value).toBe("Segunda empresa");
+    await v.click("Atendimentos");
+    expect(v.container.textContent).toContain("2 de 2");
+  });
+  it("keeps the open kit when another submission completes in the background", async () => {
+    const saved = deferred<unknown>();
+    m.create.mockReturnValueOnce(saved.promise);
+    await v.render(<Page />);
+    await v.click("Nova Solicitação de ASO");
+    await v.input("input", "Empresa enviada");
+    await v.submit();
+    await v.click("Kit Digital");
+    await act(async () => saved.resolve({ success: true, data: { ...request, id: "new" } }));
+    expect(v.container.querySelector("select")?.value).toBe("synthetic");
+    expect(v.container.textContent).toContain("new registrada");
+    await v.click("Nova Solicitação de ASO");
+    expect(v.container.querySelector("input")?.value).toBe("");
+  });
   it("shows triage only after successful analysis and recovers failure", async () => {
     await v.render(<Page />);
     await v.click("Nova Solicitação de ASO");
@@ -458,7 +492,250 @@ describe("scheduling persistence and session boundaries", () => {
     expect(v.container.textContent).toContain("Conferir dados");
     expect(v.button("Resolução pendente").disabled).toBe(true);
   });
+  it("does not report a clear supervisor queue before a successful read", async () => {
+    vi.useFakeTimers();
+    const load = deferred<unknown>();
+    m.list.mockReturnValueOnce(load.promise).mockResolvedValue({ success: true, data: [] });
+    await v.render(<Page />);
+    await v.click("Alertas & Exceções");
+    expect(v.container.textContent).toContain("Carregando alertas");
+    expect(v.container.textContent).not.toContain("Nenhum alerta");
+    await act(async () => load.reject(new Error("offline")));
+    expect(v.container.textContent).toContain("Não foi possível atualizar");
+    expect(v.container.textContent).not.toContain("Nenhum alerta");
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(v.container.textContent).toContain("Nenhum alerta pendente");
+    expect(v.container.textContent).not.toContain("solicitações estão regulares");
+  });
+  it("flags stale alerts after a failed refresh and recovers without hiding pending work", async () => {
+    vi.useFakeTimers();
+    await v.render(<Page />);
+    await v.click("Alertas & Exceções");
+    await v.click("Resolvidos (0)");
+    expect(v.container.textContent).toContain("Nenhum alerta resolvido");
+    m.list.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(v.container.textContent).toContain("A lista de alertas pode estar incompleta");
+    expect(v.container.textContent).not.toContain("Nenhum alerta resolvido");
+    expect(v.container.textContent).not.toContain("Resolvidos (0)");
+    await v.click("Pendentes");
+    expect(v.container.textContent).toContain("Conferir dados");
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(v.container.textContent).toContain("Pendentes (1)");
+    expect(v.container.textContent).not.toContain("incompleta");
+  });
+  it("separates resolved alerts and finds the related request without moving it", async () => {
+    const closed = {
+      ...request.alerts[0],
+      id: "closed",
+      status: "RESOLVED",
+      message: "Pendência antiga",
+    };
+    m.list.mockResolvedValue({
+      success: true,
+      data: [
+        { ...request, alerts: [...request.alerts, closed] },
+        { ...request, id: "synthetic-other", employeeName: "Pessoa B", alerts: [] },
+      ],
+    });
+    await v.render(<Page />);
+    await v.input('input[type="search"]', "Pessoa B");
+    await v.click("Alertas & Exceções (1)");
+    expect(v.container.textContent).toContain("Conferir dados");
+    expect(v.container.textContent).not.toContain("Pendência antiga");
+    await v.click("Resolvidos (1)");
+    expect(v.container.textContent).toContain("Pendência antiga");
+    expect(v.container.textContent).not.toContain("Resolução pendente");
+    await v.click("Pendentes (1)");
+    await v.click("Buscar pedido");
+    expect(v.container.textContent).toContain("1 de 2");
+    expect(v.container.textContent).toContain("Pessoa sintética");
+    expect(v.container.textContent).not.toContain("Pessoa B");
+    await v.input('input[type="search"]', "Pessoa B");
+    expect(v.container.textContent).toContain("Pessoa B");
+    await v.click("Limpar filtros");
+    expect(v.container.textContent).toContain("2 de 2");
+    expect(m.advance).not.toHaveBeenCalled();
+  });
+  it("prioritizes a critical alert at the end of 4000 requests before paging", async () => {
+    const data = Array.from({ length: 4000 }, (_, i) => ({
+      ...request,
+      id: "req-" + i,
+      alerts: [
+        {
+          ...request.alerts[0],
+          requestId: "req-" + i,
+          severity: i === 3999 ? "CRITICAL" : "WARNING",
+          message: "Revisar pedido " + i,
+        },
+      ],
+    }));
+    m.list.mockResolvedValue({ success: true, data });
+    await v.render(<Page />);
+    await v.click("Alertas & Exceções (4000)");
+    expect(v.container.querySelectorAll("article")).toHaveLength(20);
+    expect(v.container.querySelector("article")?.textContent).toContain("Revisar pedido 3999");
+    expect(v.container.textContent).not.toContain("Revisar pedido 29");
+    await v.click("Mostrar mais alertas");
+    expect(v.container.textContent).toContain("Revisar pedido 29");
+    await v.click("Atendimentos");
+    await v.click("Alertas & Exceções");
+    expect(v.container.textContent).not.toContain("Revisar pedido 29");
+  });
+  it("keeps in-company visits separate from missing clinics and requests deadline review", async () => {
+    const onsite = {
+      ...request,
+      attendanceMode: "in_company",
+      onSiteAddress: "Local de teste",
+      examType: "periodico",
+      requestedCity: "Cidade/BA",
+      status: "kit_montado",
+      digitalKit: {
+        ...kit,
+        returnDeadlineDays: null,
+        clinicDetails: { name: "Sede da empresa", address: "Local de teste" },
+      },
+    };
+    m.list.mockResolvedValue({ success: true, data: [onsite] });
+    await v.render(<Page />);
+    await v.click("Agrupar por cidade");
+    expect(v.container.textContent).toContain("In company: 1");
+    expect(v.container.textContent).not.toContain("Sem clínica");
+    await v.click("Periódicos · CIDADE/BA");
+    await v.click("Detalhes de Pessoa sintética");
+    expect(v.container.textContent).toContain("Local de teste");
+    await v.click("Abrir kit deste pedido");
+    await v.click("Copiar Kit");
+    const text = m.copy.mock.lastCall![0];
+    expect(text).toContain("In company");
+    expect(text).toContain("Local de teste");
+    expect(text).not.toContain("Clínica Parceira");
+    expect(text).not.toContain("0 dias úteis");
+    expect(text).toContain("Prazo de devolução do ASO/XML eSocial a confirmar");
+  });
+  it("counts a mixed city once per request and searches the on-site mode", async () => {
+    const periodic = { ...request, examType: "periodico", requestedCity: "Cidade/PR" };
+    m.list.mockResolvedValue({
+      success: true,
+      data: [
+        { ...periodic, id: "site", attendanceMode: "in_company" },
+        { ...periodic, id: "none", clinicName: "A confirmar", digitalKit: undefined },
+        {
+          ...periodic,
+          id: "known",
+          clinicName: "Clínica Exemplo",
+          exams: [{ name: "Clínico" }],
+          digitalKit: { ...kit, kitSentAt: "recorded" },
+        },
+      ],
+    });
+    await v.render(<Page />);
+    await v.click("Agrupar por cidade");
+    const summary = v.button("Periódicos · CIDADE/PR");
+    for (const item of [
+      "3 pedidos · 1 exame",
+      "In company: 1",
+      "Sem clínica: 1",
+      "Com kit vinculado: 2",
+      "Sem kit vinculado: 1",
+      "Envio registrado: 1",
+      "Clínica Exemplo",
+    ])
+      expect(summary.textContent).toContain(item);
+    await v.input('input[type="search"]', "in company");
+    expect(v.container.textContent).toContain("1 de 3");
+  });
+  it.each([
+    [0, "0 dias úteis"],
+    [1, "1 dia útil"],
+    [2, "2 dias úteis"],
+  ] as const)("preserves a recorded return deadline of %s", async (days, label) => {
+    m.list.mockResolvedValue({
+      success: true,
+      data: [{ ...request, digitalKit: { ...kit, returnDeadlineDays: days } }],
+    });
+    await v.render(<Page />);
+    await v.click("Kit Digital");
+    await v.click("Copiar Kit");
+    const copied = m.copy.mock.lastCall![0];
+    expect(copied).toContain(label);
+    if (days === 0) expect(copied).toContain("confirmar se a devolução é no mesmo dia");
+  });
+  it("does not show another request's kit for copying, PDF generation or invitation", async () => {
+    m.list.mockResolvedValue({
+      success: true,
+      data: [{ ...request, digitalKit: { ...kit, requestId: "different" } }],
+    });
+    await v.render(<Page />);
+    await v.click("Kit Digital");
+    expect(v.container.textContent).toContain("O kit pertence a outro pedido");
+    expect(v.container.textContent).not.toContain("Copiar Kit");
+    expect(v.container.textContent).not.toContain("Baixar kit");
+    expect(v.container.textContent).not.toContain("Portal restrito");
+    expect(v.container.textContent).not.toContain(kit.guiaNumber);
+  });
+  it("keeps an explicitly cleared or removed kit unselected across polling", async () => {
+    vi.useFakeTimers();
+    const other = { ...request, id: "other", digitalKit: { ...kit, guiaNumber: "GUIA-2" } };
+    m.list.mockResolvedValue({ success: true, data: [request, other] });
+    await v.render(<Page />);
+    await v.click("Kit Digital");
+    expect(v.container.querySelector("select")?.value).toBe("");
+    expect(v.container.textContent).not.toContain("Portal restrito");
+    await v.input("select", "other");
+    expect(v.container.textContent).toContain("GUIA-2");
+    await v.input("select", "");
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(v.container.querySelector("select")?.value).toBe("");
+    await v.input("select", "other");
+    m.list.mockResolvedValue({ success: true, data: [request] });
+    await act(async () => vi.advanceTimersByTime(30000));
+    expect(v.container.querySelector("select")?.value).toBe("");
+    expect(v.container.textContent).not.toContain("Portal restrito");
+    expect(m.copy).not.toHaveBeenCalled();
+  });
+  it.each(["success", "failure"])("isolates delayed clipboard %s by request", async (result) => {
+    const other = { ...request, id: "other", digitalKit: { ...kit, guiaNumber: "GUIA-2" } };
+    m.list.mockResolvedValue({ success: true, data: [request, other] });
+    const write = deferred<void>();
+    m.copy.mockReturnValueOnce(write.promise);
+    await v.render(<Page />);
+    await v.click("Kit Digital");
+    await v.input("select", "synthetic");
+    await v.click("Copiar Kit");
+    await v.input("select", "other");
+    expect(v.container.textContent).toContain("GUIA-2");
+    expect(v.button("Aguarde a cópia anterior").disabled).toBe(true);
+    await act(async () => {
+      if (result === "success") write.resolve();
+      else write.reject(new Error("clipboard unavailable"));
+    });
+    expect(v.container.textContent).not.toContain("Kit Copiado!");
+    expect(v.container.textContent).not.toContain("Não foi possível copiar");
+    await v.click("Copiar Kit");
+    expect(m.copy.mock.lastCall![0]).toContain("GUIA-2");
+    expect(v.container.textContent).toContain("Kit Copiado!");
+    await v.input("select", "synthetic");
+    expect(v.container.textContent).not.toContain("Kit Copiado!");
+  });
+  it("ignores clipboard success from an older revision of the same kit", async () => {
+    vi.useFakeTimers();
+    const write = deferred<void>();
+    m.copy.mockReturnValueOnce(write.promise);
+    await v.render(<Page />);
+    await v.click("Kit Digital");
+    await v.click("Copiar Kit");
+    m.list.mockResolvedValue({
+      success: true,
+      data: [{ ...request, updatedAt: "changed", digitalKit: { ...kit, guiaNumber: "GUIA-3" } }],
+    });
+    await act(async () => vi.advanceTimersByTime(15000));
+    await act(async () => write.resolve());
+    expect(v.container.textContent).toContain("GUIA-3");
+    expect(v.container.textContent).not.toContain("Kit Copiado!");
+  });
   it("copies a kit only on clipboard confirmation and reports errors", async () => {
+    vi.useFakeTimers();
     await v.render(<Page />);
     await v.click("Kit Digital");
     m.copy.mockRejectedValueOnce(new Error("clipboard unavailable"));
@@ -469,6 +746,9 @@ describe("scheduling persistence and session boundaries", () => {
     expect(v.container.textContent).toContain("Kit Copiado!");
     expect(v.container.textContent).not.toContain("Não foi possível copiar");
     expect(m.copy.mock.lastCall![0]).toContain("Exame para revisão");
+    expect(m.copy.mock.lastCall![0]).toContain("2 dias úteis");
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(v.container.textContent).not.toContain("Kit Copiado!");
   });
   it("hides old requests and ignores stale create completion on logout", async () => {
     await v.render(<Page />);

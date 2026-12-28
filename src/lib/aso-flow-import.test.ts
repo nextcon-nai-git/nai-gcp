@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   ASO_FLOW_TEMPLATE,
+  asoFlowBatches,
   combineAsoFlowPreview,
+  previewAsoFlowBatch,
   parseAsoFlowCsv,
   parseAsoFlowTable,
 } from "./aso-flow-import";
-import type { AsoFlowPreviewRow } from "./aso-flow";
+import { ASO_FLOW_REQUEST_BYTES, type AsoFlowPreviewRow } from "./aso-flow";
 
 const headers = [
   "CNPJ empregador",
@@ -115,6 +117,105 @@ describe("conferência de ASOs entre lotes", () => {
     row: parseAsoFlowTable([headers, row])[0],
   };
   const other = { ...record, index: 202, id: "case-b", row: { ...record.row, city: "Londrina" } };
+  it("reserva espaço para os identificadores ao dividir textos longos em UTF-8", () => {
+    const value = "中".repeat(240);
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      ...record.row,
+      sourceRow: i + 2,
+      employeeName: value,
+      roleTitle: value,
+      department: value,
+      unit: value,
+      distinctReason: value.repeat(2),
+    }));
+    const groups = [...asoFlowBatches(rows)];
+    expect(groups.length).toBeGreaterThan(1);
+    expect(groups.flat()).toEqual(rows);
+    const ready = rows.map((row) => ({ ...record, row, id: "a".repeat(64) }));
+    for (const batch of asoFlowBatches(ready)) {
+      const body = JSON.stringify({
+        action: "import",
+        companyId: "x".repeat(128),
+        sourceName: "ç".repeat(240),
+        rows: batch.map((item) => item.row),
+        expectedIds: batch.map((item) => item.id),
+      });
+      expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(ASO_FLOW_REQUEST_BYTES);
+    }
+  });
+  it("mantém 4.000 solicitações em ordem com erros de formato, duplicidades e pendências em lotes diferentes", async () => {
+    const rows = Array.from({ length: 4000 }, (_, i) => ({
+      ...record.row,
+      sourceRow: i + 2,
+      state: i === 199 ? "Paraná" : "PR",
+      employeeName: i === 3999 ? "Teste 0" : `Teste ${i}`,
+    }));
+    const sent: number[] = [];
+    const entries: AsoFlowPreviewRow[] = [];
+    for (const batch of asoFlowBatches(rows)) {
+      entries.push(
+        ...(await previewAsoFlowBatch(batch, async (valid) => {
+          sent.push(valid.length);
+          return valid.map((row) =>
+            row.sourceRow === 202
+              ? { row, index: 202, state: "blocked" as const, errors: ["Vínculo a conferir"] }
+              : {
+                  ...record,
+                  row,
+                  index: row.sourceRow!,
+                  employeeId: row.employeeName,
+                  id: Number(row.employeeName.split(" ")[1]).toString(16).padStart(64, "0"),
+                }
+          );
+        }))
+      );
+    }
+    expect(sent).toEqual([199, ...Array(19).fill(200)]);
+    const result = combineAsoFlowPreview(entries);
+    expect(result).toMatchObject({ ready: 3997, existing: 1, blocked: 2 });
+    expect(result.rows.map((item) => item.index)).toEqual(rows.map((item) => item.sourceRow));
+    expect(result.rows[199].errors[0]).toContain("UF");
+    expect(result.rows[200].errors).toEqual(["Vínculo a conferir"]);
+    expect(result.rows.at(-1)).toMatchObject({ duplicateOf: 2, state: "exists" });
+  });
+  it("recusa a prévia incompleta ou com identidade, conteúdo ou índice trocado", async () => {
+    const ok = { ...record, id: "1".repeat(64) };
+    for (const result of [
+      [],
+      [{ ...ok, index: 3 }],
+      [{ ...ok, row: other.row }],
+      [{ ...ok, id: "" }],
+      [{ ...ok, employeeId: undefined }],
+      [{ ...ok, errors: ["pendência"] }],
+    ]) {
+      await expect(previewAsoFlowBatch([record.row], async () => result)).rejects.toThrow("prévia");
+    }
+    await expect(
+      previewAsoFlowBatch([{ ...record.row, sourceRow: undefined }], async () => [])
+    ).rejects.toThrow("origem");
+    const invalidSource = await previewAsoFlowBatch(
+      [{ ...record.row, sourceRow: 1.5 }],
+      async () => []
+    );
+    expect(invalidSource[0].errors).toContain("Confira o formato de Linha.");
+    const invalid = { ...record.row, distinctReason: "curta", unit: "X".repeat(241) };
+    const entries = await previewAsoFlowBatch([invalid], async () => {
+      throw new Error("não enviar");
+    });
+    expect(entries[0].errors.join(" ")).toMatch(/Unidade.*240.*Justificativa.*10/);
+  });
+  it("não conta uma repetição local como card salvo quando a linha original ficou bloqueada", () => {
+    const copy = {
+      ...record,
+      index: 201,
+      state: "exists" as const,
+      duplicateOf: 2,
+      row: { ...record.row, distinctReason: "Atendimento diferente" },
+    };
+    const result = combineAsoFlowPreview([record, copy, other]);
+    expect(result).toMatchObject({ ready: 0, existing: 0, blocked: 3 });
+    expect(result.rows[1].errors.join(" ")).toContain("linha 2");
+  });
   it("preserva o registro já salvo e exige justificativa somente no atendimento adicional", () => {
     const original = { ...record, state: "exists" as const };
     expect(combineAsoFlowPreview([original, other])).toMatchObject({
