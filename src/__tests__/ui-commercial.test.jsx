@@ -45,9 +45,8 @@ it("reopens scope editing and removes a zero quantity from the quote", async () 
   if (trigger.getAttribute("aria-expanded") !== "true") await click(trigger);
   await click("Aumentar quantidade de PGR (NR-01)");
   await click("Diminuir quantidade de PGR (NR-01)");
-  expect(find("button", "Diminuir quantidade de PGR (NR-01)").nextElementSibling.textContent).toBe(
-    "0"
-  );
+  expect(document.querySelector('input[aria-label="Quantidade de PGR (NR-01)"]').value).toBe("0");
+  expect(find("button", "Configurar Proposta Final").disabled).toBe(true);
 });
 it("distinguishes malformed opportunities from empty data and omits broken links", async () => {
   vi.stubGlobal(

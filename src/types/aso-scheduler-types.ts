@@ -70,7 +70,8 @@ export interface DigitalKit {
   examList: ComplementaryExam[];
   patientInstructions: string[];
   clinicInstructions: string[];
-  returnDeadlineDays: number;
+  /** null when no return deadline was supplied. Existing kits may contain zero. */
+  returnDeadlineDays: number | null;
   asoTemplate: {
     declaredRisks: string[];
     fitnessChecklist: string;

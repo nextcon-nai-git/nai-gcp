@@ -36,47 +36,69 @@ export function BillingQueue({
   loadSnapshot: (signal: AbortSignal, expectedVersion: number) => Promise<BillingQueueSnapshot>;
   onOpen: (recordId: string, cycleId: string) => void;
 }) {
-  const [snapshot, setSnapshot] = React.useState<BillingQueueSnapshot | null>(null);
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(true);
   const [refresh, setRefresh] = React.useState(0);
+  const request = React.useMemo(
+    () => ({ centralVersion, loadSnapshot, refresh }),
+    [centralVersion, loadSnapshot, refresh]
+  );
+  const [response, setResponse] = React.useState<{
+    request: typeof request;
+    snapshot: BillingQueueSnapshot | null;
+    error: string;
+  } | null>(null);
   const [status, setStatus] = React.useState<BillingQueueStatus | "all">("all");
   const [search, setSearch] = React.useState("");
+  const [competence, setCompetence] = React.useState("all");
+  const [titleId, setTitleId] = React.useState("");
   const [limit, setLimit] = React.useState(20);
 
   React.useEffect(() => {
     const controller = new AbortController();
-    setSnapshot(null);
-    setError("");
-    setBusy(true);
-    setLimit(20);
     void (async () => {
       try {
-        const result = await loadSnapshot(controller.signal, centralVersion);
+        const result = await request.loadSnapshot(controller.signal, request.centralVersion);
         if (controller.signal.aborted) return;
-        if (result.centralVersion !== centralVersion)
+        if (result.centralVersion !== request.centralVersion)
           throw new Error("A Central mudou. Atualize a Central e consulte a fila novamente.");
-        setSnapshot(result);
+        setLimit(20);
+        setResponse({ request, snapshot: result, error: "" });
       } catch (cause) {
         if (controller.signal.aborted) return;
-        setSnapshot(null);
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Não foi possível consultar a fila. Atualize para tentar novamente."
-        );
-      } finally {
-        if (!controller.signal.aborted) setBusy(false);
+        setResponse({
+          request,
+          snapshot: null,
+          error:
+            cause instanceof Error && cause.message
+              ? cause.message
+              : "Não foi possível consultar a fila. Atualize para tentar novamente.",
+        });
       }
     })();
     return () => controller.abort();
-  }, [centralVersion, loadSnapshot, refresh]);
+  }, [request]);
 
-  // A new book version hides the previous snapshot during render, before the
-  // effect starts its replacement request. Aborted responses never restore it.
-  const current = snapshot?.centralVersion === centralVersion ? snapshot : null;
+  // Hide old data and errors during render, even when the source changes at the same version.
+  const active = response?.request === request ? response : null;
+  const current = active?.snapshot;
+  const error = active?.error;
+  const busy = !active;
+  const months = React.useMemo(() => {
+    const values = new Set<string>();
+    for (const item of current?.items || []) if (item.competence) values.add(item.competence);
+    // Keep the selected month visible even if a refresh leaves it with no matches.
+    if (competence && competence !== "all") values.add(competence);
+    return [...values].sort().reverse();
+  }, [current, competence]);
+  const title = titleId.trim();
   const filtered = (current?.items || []).filter(
-    (item) => (status === "all" || item.status === status) && searchBillingItem(item, search)
+    (item) =>
+      (status === "all" || item.status === status) &&
+      (competence === "all" || (item.competence ?? "") === competence) &&
+      (!title ||
+        item.financeTitleId === title ||
+        item.allocationTitleIds?.includes(title) ||
+        item.candidates.some(({ id }) => id === title)) &&
+      searchBillingItem(item, search)
   );
 
   return (
@@ -93,10 +115,7 @@ export function BillingQueue({
           type="button"
           variant="outline"
           disabled={busy}
-          onClick={() => {
-            setSnapshot(null);
-            setRefresh((value) => value + 1);
-          }}
+          onClick={() => setRefresh((value) => value + 1)}
         >
           {busy ? "Consultando fila…" : "Atualizar fila"}
         </Button>
@@ -179,7 +198,44 @@ export function BillingQueue({
                 ))}
               </select>
             </label>
+            <label className="grid gap-1 text-sm">
+              Competência do ciclo
+              <select
+                className={field}
+                value={competence}
+                onChange={(event) => {
+                  setCompetence(event.target.value);
+                  setLimit(20);
+                }}
+              >
+                <option value="all">Todas as competências</option>
+                <option value="">Sem competência definida</option>
+                {months.map((month) => (
+                  <option key={month} value={month}>
+                    {month.split("-").reverse().join("/")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">
+              ID do título
+              <input
+                className={field}
+                value={titleId}
+                placeholder="ID exato do vínculo, rateio em revisão ou candidato exibido"
+                onChange={(event) => {
+                  setTitleId(event.target.value);
+                  setLimit(20);
+                }}
+              />
+            </label>
           </div>
+          {title && current.items.some((item) => item.candidateCount > item.candidates.length) && (
+            <p className="text-xs text-muted-foreground">
+              A busca por ID inclui os títulos vinculados, os rateios em revisão do contrato e os
+              candidatos exibidos. Consulte a lista completa no ERP.
+            </p>
+          )}
           <p role="status" className="text-sm">
             {filtered.length} ciclo(s) no filtro · exibindo {Math.min(limit, filtered.length)}
           </p>
@@ -300,6 +356,11 @@ export function BillingQueue({
                                 {money(item.linkedTitle.amountCents)}
                               </>
                             )}
+                          </p>
+                        )}
+                        {!!item.allocationTitleIds?.length && (
+                          <p className="text-xs break-words">
+                            Títulos do rateio em revisão: {item.allocationTitleIds.join(", ")}
                           </p>
                         )}
                         {item.candidateCount > 0 && (

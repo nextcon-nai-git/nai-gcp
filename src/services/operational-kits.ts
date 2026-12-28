@@ -335,7 +335,7 @@ function buildKit(
     clinicInstructions: [
       "Conferir exames com o PCMSO e preencher os documentos pelo profissional habilitado.",
     ],
-    returnDeadlineDays: 0,
+    returnDeadlineDays: null,
     asoTemplate: {
       declaredRisks: input.risks,
       fitnessChecklist: "",

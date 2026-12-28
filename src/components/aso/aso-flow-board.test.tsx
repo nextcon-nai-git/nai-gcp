@@ -126,6 +126,51 @@ let host: HTMLDivElement, root: Root;
 const render = async () => {
   await act(async () => root.render(<AsoFlowBoard />));
 };
+function previewData(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    companyCnpj: "00000000000000",
+    employeeCpf: "00000000000",
+    employeeName: `Pessoa ${index}`,
+    city: "Curitiba",
+    state: "PR",
+    unit: "Unidade",
+    examType: "periodico",
+    cycle: "2027-01",
+    sourceRow: index + 2,
+  }));
+}
+async function inspect(rows: AsoFlowRow[], save: (cards: AsoFlowCard[]) => Promise<Response>) {
+  fileRows.rows = rows;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (isDirectory(url)) return directory();
+    if (init?.method !== "POST") return json(list([]));
+    const body = JSON.parse(String(init.body));
+    if (body.action === "preview")
+      return json({
+        preview: {
+          rows: body.rows.map((row: AsoFlowRow) => {
+            const card = makeCard(row.sourceRow);
+            return {
+              row,
+              index: row.sourceRow,
+              state: "ready",
+              errors: [],
+              id: card.id,
+              employeeId: card.employeeId,
+              companyId: card.companyId,
+            };
+          }),
+        },
+      });
+    return save(body.rows.map((row: AsoFlowRow) => makeCard(row.sourceRow)));
+  });
+  await render();
+  const input = host.querySelector<HTMLInputElement>(
+    '[aria-label="Planilha de solicitações ASO"]'
+  )!;
+  Object.defineProperty(input, "files", { value: [new File([""], "teste.csv")] });
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+}
 const button = (text: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
     (item) => item.textContent === text
@@ -183,6 +228,24 @@ afterEach(async () => {
 });
 
 describe("esteira compartilhada de ASOs", () => {
+  it("permite acompanhar o roteiro sem gravação e reinicia as marcações ao mudar de cidade", async () => {
+    await render();
+    const check = () => host.querySelector<HTMLInputElement>("ol input[type=checkbox]")!;
+    expect(host.textContent).toContain("Passo a passo para exames em lote");
+    await act(async () => check().click());
+    expect(host.textContent).toContain("1 de 24 itens marcados");
+    await act(async () => check().click());
+    expect(check().checked).toBe(false);
+    await act(async () => check().click());
+    const city = host.querySelector<HTMLSelectElement>('[aria-label="Cidade da esteira"]')!;
+    await act(async () => {
+      city.selectedIndex = 1;
+      city.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(check().checked).toBe(false);
+    expect(host.textContent).toContain("0 de 24 itens marcados");
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
   it("encontra o card por cidade, tipo de exame e competência sem depender de acentos", async () => {
     vi.mocked(fetch).mockImplementation(async (url) =>
       isDirectory(url) ? directory() : json(list([{ ...makeCard(), city: "São Luís" }]))
@@ -676,6 +739,64 @@ describe("esteira compartilhada de ASOs", () => {
     ).toEqual({ action: "reconcile", id: card.id });
     expect(document.body.textContent).toContain("Envio ainda em conferência");
   });
+  it("pausa ao terminar o lote e retoma apenas as linhas restantes, com total acumulado", async () => {
+    const first = deferred<Response>();
+    const sent: AsoFlowCard[][] = [];
+    await inspect(previewData(201), async (cards) => {
+      sent.push(cards);
+      return sent.length === 1 ? first.promise : json({ created: 1, unchanged: 0, cards });
+    });
+    await click("Criar 201 cards prontos");
+    await click("Pausar após este lote");
+    expect(document.body.textContent).toContain("Concluindo o lote");
+    await act(async () => first.resolve(json({ created: 200, unchanged: 0, cards: sent[0] })));
+    expect(sent).toHaveLength(1);
+    expect(document.body.textContent).toContain("Importação pausada");
+    expect(document.body.textContent).toContain("200 criados");
+    await click("Criar 1 card pronto");
+    expect(sent[1].map((card) => card.id)).toEqual([makeCard(202).id]);
+    expect(document.body.textContent).toContain("201 cards criados. 0 já existentes");
+  });
+  it("filtra pendências pelo motivo e não importa linhas ocultas durante a conferência", async () => {
+    const rows = previewData(4);
+    rows[0].state = "Paraná";
+    rows[0].examType = "constructor";
+    rows[2].unit = "x".repeat(241);
+    rows[3].state = "Paraná";
+    const save = vi.fn(async (cards: AsoFlowCard[]) => json({ cards, created: 1, unchanged: 0 }));
+    await inspect(rows, save);
+    await click("Ver só pendências");
+    expect(document.querySelector('[role="dialog"] tbody')?.textContent).toContain("constructor");
+    const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+    expect(select.options[1].textContent).toContain("(2) UF");
+    await act(async () => {
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(
+      [...document.querySelectorAll("tbody tr")].map((tr) => tr.firstElementChild?.textContent)
+    ).toEqual(["2", "5"]);
+    expect(button("Criar 1 card pronto").disabled).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    await click("Mostrar todas as linhas");
+    await click("Criar 1 card pronto");
+    expect(save.mock.calls[0][0].map((card) => card.id)).toEqual([makeCard(3).id]);
+  });
+  it.each(["faltante", "repetido", "vínculo", "total"])(
+    "não confirma lote com retorno %s",
+    async (mode) => {
+      await inspect(previewData(2), async (cards) => {
+        if (mode === "faltante") cards.pop();
+        if (mode === "repetido") cards[1] = cards[0];
+        if (mode === "vínculo") cards[0].companyId = "outro";
+        return json({ cards, created: mode === "total" ? 1 : 2, unchanged: 0 });
+      });
+      await click("Criar 2 cards prontos");
+      expect(document.body.textContent).toContain("0 linhas confirmadas");
+      expect(button("Criar 2 cards prontos").disabled).toBe(false);
+      expect(host.textContent).toContain("0 solicitações");
+    }
+  );
   it("confere e importa mais de 200 linhas sem corte, em lotes sequenciais após confirmação", async () => {
     fileRows.rows = Array.from({ length: 201 }, (_, index) => ({
       companyCnpj: "00000000000000",
@@ -701,6 +822,8 @@ describe("esteira compartilhada de ASOs", () => {
               state: "ready",
               errors: [],
               id: makeCard(row.sourceRow).id,
+              employeeId: makeCard(row.sourceRow).employeeId,
+              companyId: "company-test",
               companyName: "Empresa de teste",
             })),
             ready: body.rows.length,
@@ -740,6 +863,11 @@ describe("esteira compartilhada de ASOs", () => {
       ["import", 1],
     ]);
     expect(payloads().map((payload) => payload.companyId)).toEqual(Array(4).fill("company-test"));
+    expect(
+      payloads()
+        .slice(2)
+        .flatMap((payload) => payload.expectedIds)
+    ).toEqual(fileRows.rows.map((row) => makeCard(row.sourceRow).id));
     expect(document.body.textContent).toContain("201 cards criados");
   });
   it("separa pendências de unidades divergentes entre lotes antes de criar qualquer card", async () => {
@@ -774,7 +902,14 @@ describe("esteira compartilhada de ASOs", () => {
           },
         });
       imported.push(...body.rows);
-      return json({ created: body.rows.length, unchanged: 0, cards: [] });
+      return json({
+        created: body.rows.length,
+        unchanged: 0,
+        cards: body.rows.map((row: AsoFlowRow) => ({
+          ...makeCard(row.sourceRow),
+          employeeId: row.employeeName,
+        })),
+      });
     });
     await render();
     const input = host.querySelector<HTMLInputElement>(

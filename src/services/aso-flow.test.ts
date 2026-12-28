@@ -5,7 +5,11 @@ import type { AsoFlowCard, AsoFlowRow } from "@/lib/aso-flow";
 
 const m = vi.hoisted(() => ({ collection: vi.fn(), transaction: vi.fn(), file: vi.fn() }));
 vi.mock("@/lib/firebase-admin", () => ({
-  adminDb: { collection: m.collection, runTransaction: m.transaction },
+  adminDb: {
+    collection: m.collection,
+    runTransaction: m.transaction,
+    getAll: (...refs: { path: string }[]) => refs.map((r) => snap(r.path)),
+  },
 }));
 vi.mock("firebase-admin/storage", () => ({
   getStorage: () => ({ bucket: () => ({ file: m.file }) }),
@@ -76,6 +80,19 @@ function query(
     where: (field: string, op: string, val: unknown) =>
       query(path, [...filters, [field, op, val]], take, cursor),
     limit: (n: number) => query(path, filters, n, cursor),
+    select: (...fields: string[]) => ({
+      _query: true,
+      get: async () => {
+        const result = await query(path, filters, take, cursor).get();
+        return {
+          size: result.size,
+          docs: result.docs.map((doc: { id: string; data: () => Data }) => ({
+            id: doc.id,
+            data: () => Object.fromEntries(fields.map((key) => [key, doc.data()[key]])),
+          })),
+        };
+      },
+    }),
     orderBy: () => query(path, filters, take, cursor),
     startAfter: (id: string) => query(path, filters, take, id),
     add: async (data: Data) => db.set(`${path}/audit-${db.size}`, structuredClone(data)),
@@ -135,6 +152,10 @@ beforeEach(() => {
         writes.push(() => db.set(path, structuredClone(data)));
       };
       const result = await fn({
+        getAll: async (...refs: { path: string }[]) => {
+          if (writing) throw Error("Read after write");
+          return refs.map((r) => snap(r.path));
+        },
         get: async (target: any) => {
           if (writing) throw Error("Read after write");
           return target._query ? target.get() : snap(target.path);
@@ -364,6 +385,148 @@ describe("revogação durante operações da esteira", () => {
   });
 });
 describe("resolução e importação canônica", () => {
+  it("mantém a primeira linha de cada atendimento repetido sem confundi-la com um card salvo", async () => {
+    const rows = [row, { ...row, sourceRow: 19 }, { ...row, sourceRow: 23 }];
+    const preview = await previewAsoFlowImport(user, input(rows));
+    expect(preview.rows.map(({ state, duplicateOf }) => [state, duplicateOf])).toEqual([
+      ["ready", undefined],
+      ["exists", 7],
+      ["exists", 7],
+    ]);
+    await create();
+    const saved = await previewAsoFlowImport(user, input(rows));
+    expect(saved.rows[0].state).toBe("exists");
+    expect(saved.rows[0].duplicateOf).toBeUndefined();
+    expect(saved.rows[1].duplicateOf).toBe(7);
+  });
+  it.each(["cpf", "cpfNormalized"])(
+    "não oculta a quarta ocorrência de %s em consulta agrupada",
+    async (field) => {
+      const other = {
+        ...row,
+        employeeCpf: "11144477735",
+        employeeName: "Segunda pessoa",
+        sourceRow: 8,
+      };
+      const first = db.get("companies/ONE/employees/E1")!;
+      first.cpfNormalized = "52998224725";
+      db.set("companies/ONE/employees/E2", {
+        ...first,
+        name: other.employeeName,
+        cpf: other.employeeCpf,
+        cpfNormalized: other.employeeCpf,
+      });
+      for (let i = 0; i < 3; i++) {
+        db.set(`companies/ONE/employees/X${i}`, { [field]: first[field], status: "inactive" });
+      }
+      const batch = input([row, other]);
+      const before = structuredClone(db);
+      await expect(previewAsoFlowImport(user, batch)).rejects.toThrow("múltiplos cadastros");
+      await expect(importAsoFlowRows(user, batch)).rejects.toThrow("múltiplos cadastros");
+      expect(db).toEqual(before);
+    }
+  );
+  it("distingue CPF formatado, campo normalizado e vínculo conflitante na mesma consulta", async () => {
+    const other = {
+      ...row,
+      employeeCpf: "11144477735",
+      employeeName: "Outra pessoa",
+      sourceRow: 21,
+    };
+    const first = db.get("companies/ONE/employees/E1")!;
+    first.cpfNormalized = "52998224725";
+    db.set("companies/ONE/employees/E2", {
+      ...first,
+      name: other.employeeName,
+      cpf: "111 444 777 35",
+      cpfNormalized: other.employeeCpf,
+    });
+    const preview = await previewAsoFlowImport(user, input([row, other]));
+    expect(preview.rows.map((entry) => entry.employeeId)).toEqual(["E1", "E2"]);
+    first.cpfNormalized = other.employeeCpf;
+    const conflict = await previewAsoFlowImport(user, input([row, other]));
+    expect(conflict.rows.map((entry) => entry.state)).toEqual(["ready", "blocked"]);
+    expect(conflict.rows[1].employeeId).toBeUndefined();
+  });
+  it("lê o histórico de 200 vínculos em dez consultas e mantém os conflitos entre grupos", async () => {
+    const rows = Array.from({ length: 200 }, (_, index) => {
+      let cpf = String(100000000 + index);
+      for (let size = 9; size <= 10; size++) {
+        const sum = [...cpf].reduce((n, d, i) => n + Number(d) * (size + 1 - i), 0);
+        cpf += String(((sum * 10) % 11) % 10);
+      }
+      const name = `Pessoa de teste ${index}`;
+      db.set(`companies/ONE/employees/test-${index}`, {
+        cpf,
+        name,
+        status: "active",
+        companyId: "ONE",
+      });
+      return { ...row, employeeName: name, employeeCpf: cpf, sourceRow: index + 2 };
+    });
+    const original = await importAsoFlowRows(user, input([rows[0], rows[20], rows[199]]));
+    rows[20] = { ...rows[20], unit: "Outro local" };
+    rows[199] = { ...rows[199], cycle: "2026-11" };
+    let queries = 0;
+    let employeeQueries = 0;
+    afterQueryRead = (path) => {
+      if (path === "companies/ONE/employees") employeeQueries++;
+      if (path === "clinic_portal_private/aso-flow/cases") queries++;
+    };
+    const preview = await previewAsoFlowImport(user, input(rows));
+    expect(preview).toMatchObject({ ready: 198, existing: 1, blocked: 1 });
+    expect(preview.rows[0]).toMatchObject({ state: "exists", id: original.cards[0].id });
+    expect(preview.rows[20].state).toBe("blocked");
+    expect(preview.rows[199].state).toBe("ready");
+    expect(queries).toBe(10);
+    expect(employeeQueries).toBe(40);
+    const accepted = preview.rows.filter((item) => item.state === "ready");
+    const batch = {
+      ...input(accepted.map((item) => item.row)),
+      expectedIds: accepted.map((item) => item.id),
+    };
+    expect(await importAsoFlowRows(user, batch)).toMatchObject({ created: 198, unchanged: 0 });
+    expect(queries).toBe(20);
+    expect(await importAsoFlowRows(user, batch)).toMatchObject({ created: 0, unchanged: 198 });
+    expect(queries).toBe(30);
+  });
+  it("separa históricos de empresas com o mesmo identificador local de colaborador", async () => {
+    const next = { ...row, companyCnpj: "12.ABC.345/01DE-35", unit: "Unidade B", sourceRow: 8 };
+    db.set("companies/TWO", { active: true, cnpj: next.companyCnpj, name: "Outra empresa" });
+    db.set("companies/TWO/employees/E1", {
+      ...db.get("companies/ONE/employees/E1"),
+      companyId: "TWO",
+    });
+    await create();
+    const preview = await previewAsoFlowImport(user, input([row, next]));
+    expect(preview).toMatchObject({ existing: 1, ready: 1, blocked: 0 });
+    expect(preview.rows[1]).toMatchObject({ companyId: "TWO", state: "ready" });
+  });
+  it("exige outra prévia se o cadastro for recriado após a conferência", async () => {
+    const batch = input([row, { ...row, cycle: "2026-11", sourceRow: 8 }]);
+    const preview = await previewAsoFlowImport(user, batch);
+    const expectedIds = preview.rows.map((entry) => entry.id);
+    const original = "companies/ONE/employees/E1";
+    db.set("companies/ONE/employees/E2", db.get(original)!);
+    db.delete(original);
+    const before = structuredClone(db);
+    await expect(importAsoFlowRows(user, { ...batch, expectedIds })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(db).toEqual(before);
+    const checked = await previewAsoFlowImport(user, batch);
+    const ids = checked.rows.map((entry) => entry.id);
+    await expect(
+      importAsoFlowRows(user, { ...batch, expectedIds: [ids[1], ids[0]] })
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      importAsoFlowRows(user, { ...batch, expectedIds: ids.slice(0, 1) })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db).toEqual(before);
+    expect(await importAsoFlowRows(user, { ...batch, expectedIds: ids })).toMatchObject({
+      created: 2,
+    });
+  });
   it("separa os clientes da planilha na prévia e revalida o cliente na gravação", async () => {
     const otherRow = { ...row, companyCnpj: "12.ABC.345/01DE-35", sourceRow: 8 };
     db.set("companies/TWO", { active: true, cnpj: otherRow.companyCnpj, name: "Outro cliente" });

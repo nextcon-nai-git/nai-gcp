@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AsoFlowCard } from "@/lib/aso-flow";
 import { contactPilotScore, reconcileAsoEvidence } from "@/lib/sst-evidence-pilot";
 
@@ -7,7 +7,10 @@ export function AsoEvidencePilot({ cards, today }: { cards: AsoFlowCard[]; today
   const [probability, setProbability] = useState("");
   const [duration, setDuration] = useState("");
   const [calibrated, setCalibrated] = useState(false);
-  const results = cards.map((card) => reconcileAsoEvidence(card, today));
+  const results = useMemo(
+    () => cards.map((card) => reconcileAsoEvidence(card, today)),
+    [cards, today]
+  );
   const score = contactPilotScore(
     Number(probability),
     Number(duration),

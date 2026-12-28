@@ -162,6 +162,20 @@ beforeEach(() => {
   });
 });
 describe("operational kit transactions", () => {
+  it.each(["clinic", "in-company"])(
+    "keeps an unspecified deadline unset for %s",
+    async (clinicId) => {
+      const preview = await prepareKitBatch(user, "ONE", {
+        ...input,
+        clinicId,
+        ...(clinicId === "in-company" ? { onSiteAddress: "Sede de teste" } : {}),
+      });
+      const [issuedKit] = await confirmKitBatch(user, "ONE", preview.proposalId);
+      const request = db.get(`users/admin/asoRequests/${issuedKit.id}`)?.value;
+      expect(request?.digitalKit.returnDeadlineDays).toBeNull();
+      expect(request?.digitalKit.requestId).toBe(issuedKit.id);
+    }
+  );
   it("requires both original PDFs before saving a preview or issuing a kit", async () => {
     m.original.mockResolvedValueOnce(Buffer.from("%PDF-")).mockRejectedValueOnce({ code: 404 });
     await expect(prepareKitBatch(user, "ONE", input)).rejects.toMatchObject({ status: 409 });

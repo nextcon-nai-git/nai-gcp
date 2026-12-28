@@ -145,6 +145,25 @@ function title(id: string, overrides: Partial<FinanceTitle> = {}): FinanceTitle 
   };
 }
 
+function allocatedFixture(amountCents = 90000) {
+  const data = fixture();
+  const { central, finance, record, cycle } = data;
+  const origin = { recordId: record.id, cycleId: cycle.id, taskId: cycle.tasks[0].obligation.id };
+  const linked = title("t1", { amountCents });
+  const allocation = {
+    ...origin,
+    id: "rateio",
+    titleId: linked.id,
+    amountCents,
+    evidence: "Rateio conferido",
+    sourceFingerprint: serviceOccurrenceFingerprint(central, origin)!,
+    voided: false,
+  };
+  finance.titles.push(linked);
+  finance.serviceBillingAllocations.push(allocation);
+  return { ...data, linked, allocation };
+}
+
 describe("operation to billing handoff", () => {
   it.each(["2000-01", "2026-10", "2100-12"])(
     "preserves explicit monthly competence %s",
@@ -348,6 +367,60 @@ describe("operation to billing handoff", () => {
     first.voided = false;
     first.sourceFingerprint = "0".repeat(64);
     expect(billingQueue(central, finance)[0]?.status).toBe("review");
+  });
+
+  it("retira o saldo parcial do indicador se o rateio do título vinculado estiver incompleto", () => {
+    const { central, finance, cycle, linked, allocation } = allocatedFixture(30000);
+    measure(cycle);
+    invoice(cycle, linked.amountCents);
+    cycle.cards.find((card) => card.id === "invoice")!.status = "doing";
+    cycle.financeTitleId = linked.id;
+    expect(billingQueueSummary(billingQueue(central, finance)).measuredBalanceCents).toBe(60000);
+    allocation.amountCents--;
+    const original = structuredClone({ central, finance });
+    const items = billingQueue(central, finance);
+    expect(items[0]).toMatchObject({ status: "review", balanceCents: 60000, candidateCount: 0 });
+    expect(items[0].issues.join(" ")).toContain("rateio por serviço");
+    expect(billingQueueSummary(items).measuredBalanceCents).toBe(0);
+    expect({ central, finance }).toEqual(original);
+  });
+
+  it("mantém o faturamento integral em revisão se a origem do rateio vinculado mudar", () => {
+    const { central, finance, cycle, linked, allocation } = allocatedFixture();
+    measure(cycle);
+    invoice(cycle);
+    cycle.financeTitleId = linked.id;
+    expect(billingQueue(central, finance)).toEqual([]);
+    allocation.sourceFingerprint = "0".repeat(64);
+    expect(billingQueue(central, finance)[0]).toMatchObject({ status: "review", balanceCents: 0 });
+    allocation.voided = true;
+    expect(billingQueue(central, finance)).toEqual([]);
+  });
+
+  it.each(["ausente", "outra competência", "outro contrato"])(
+    "sinaliza o rateio ativo mesmo sem título candidato do ciclo (%s)",
+    (problem) => {
+      const { central, finance, cycle, linked } = allocatedFixture();
+      measure(cycle);
+      invoice(cycle);
+      if (problem === "ausente") finance.titles = [];
+      if (problem === "outra competência") linked.competence = "2026-11";
+      if (problem === "outro contrato") linked.contractId = "f2";
+      const [item] = billingQueue(central, finance);
+      expect(item).toMatchObject({ status: "review", candidateCount: 0, linkedTitle: null });
+      expect(item.allocationTitleIds).toEqual(
+        problem === "outra competência" ? [linked.id] : undefined
+      );
+      expect(item.issues.join(" ")).toContain("rateio por serviço");
+    }
+  );
+
+  it("distingue um rateio ativo antes da entrega de um ciclo sem movimentação", () => {
+    const { central, finance, cycle, allocation } = allocatedFixture();
+    cycle.cards.find((card) => card.id === "deliver")!.status = "todo";
+    expect(billingQueue(central, finance)[0]).toMatchObject({ status: "review", delivered: false });
+    allocation.voided = true;
+    expect(billingQueue(central, finance)).toEqual([]);
   });
 
   it("limits candidate detail while preserving the full count and all affected cycle targets", () => {

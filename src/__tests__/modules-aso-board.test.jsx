@@ -376,6 +376,8 @@ it("detecta ciclo de paginação, sincroniza e baixa retornos sem vinculação a
 it("pagina a prévia e evita marcar o lote como criado após interrupção", async () => {
   const rows = Array.from({ length: 51 }, (_, i) => ({
     sourceRow: i + 2,
+    companyCnpj: "00000000000000",
+    employeeCpf: "00000000000",
     employeeName: "Teste " + i,
     examType: "periodico",
     cycle: "2026-12",
@@ -392,8 +394,10 @@ it("pagina a prévia e evita marcar o lote como criado após interrupção", asy
           preview: {
             rows: rows.map((row, index) => ({
               row,
-              index,
-              id: String(index),
+              index: row.sourceRow,
+              companyId: "c",
+              employeeId: "person-" + index,
+              id: index.toString(16).padStart(64, "0"),
               state: "ready",
               errors: [],
               companyName: "Empresa",

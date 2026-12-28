@@ -29,16 +29,18 @@ import { cn } from "@/lib/utils";
 import { parseClaims } from "@/lib/auth/claims";
 import { notifyTaskUpdated } from "@/lib/task-updates";
 import { createQuotePdf, quoteActivities } from "@/lib/commercial/quote-pdf";
+import { normalizePackagePrices } from "@/lib/commercial/quote-review";
 import type { OrcamentoOutput } from "@/ai/flows/nai-quote-flow";
 import { NaiSalesPitch } from "./nai-sales-pitch";
 
 type ReviewedQuote = OrcamentoOutput & { company: string; scope: string };
+const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
 export function NaiQuoteComponent({
   selectedScope,
   onAdjustScope,
 }: {
-  selectedScope: string;
+  selectedScope: string | null;
   onAdjustScope: () => void;
 }) {
   const { toast } = useToast();
@@ -96,12 +98,14 @@ export function NaiQuoteComponent({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || submitting.current) return;
+    if (!user || submitting.current || selectedScope === null) return;
     submitting.current = true;
     setLoading(true);
     setOrcamento(null);
     setChanged(false);
     setNotice("");
+    // A new generation can change prices even when the form and scope have not changed.
+    revision.current += 1;
     const submitted = revision.current;
     const outdated = () => submitted !== revision.current;
 
@@ -140,14 +144,21 @@ export function NaiQuoteComponent({
       if (mounted.current) setGenerating(false);
       if (outdated()) return;
       if (res.sucesso && res.orcamento) {
+        const pacotes = normalizePackagePrices(res.orcamento.pacotes);
+        if (!pacotes) {
+          setNotice(
+            "A proposta contém um preço inválido. Nenhum card foi criado. Gere outra proposta para conferir os valores."
+          );
+          return;
+        }
         setOrcamento({
           input: formData,
-          quote: { ...res.orcamento, company: formData.nomeEmpresa, scope: selectedScope },
+          quote: { ...res.orcamento, pacotes, company: formData.nomeEmpresa, scope: selectedScope },
         });
 
         if (db && profile) {
           const companyId = parseClaims(profile).tenantId || "leads";
-          const reference = res.orcamento.pacotes[1] ?? res.orcamento.pacotes[0];
+          const reference = pacotes[1] ?? pacotes[0];
           const taskData = {
             title: `Proposta de Elite: ${formData.nomeEmpresa}`,
             companyId,
@@ -163,19 +174,15 @@ export function NaiQuoteComponent({
               formData.quantidadeFuncionarios && formData.quantidadeFuncionarios + " vidas",
               "Grau de risco " + formData.grauDeRisco,
               selectedScope,
-              reference
-                ? "Implementação de referência do pacote " +
-                  reference.nome +
-                  ". Confirmar valores e escopo antes do envio."
-                : "Valores a conferir.",
+              reference &&
+                `Implementação de referência do pacote ${reference.nome} por ${currency.format(reference.valorImplementacao)}.`,
+              reference?.valorMensal != null &&
+                `Mensalidade de referência de ${currency.format(reference.valorMensal)}.`,
+              reference ? "Confirmar valores e escopo antes do envio." : "Valores a conferir.",
             ]
               .filter(Boolean)
               .join("\n"),
-            ...(reference &&
-            Number.isFinite(reference.valorImplementacao) &&
-            reference.valorImplementacao >= 0
-              ? { totalValue: reference.valorImplementacao }
-              : {}),
+            ...(reference ? { totalValue: reference.valorImplementacao } : {}),
           };
 
           const tasksRef = collection(db, "companies", companyId, "tasks");
@@ -336,9 +343,17 @@ export function NaiQuoteComponent({
                   </div>
                 </fieldset>
 
+                {selectedScope === null && (
+                  <div role="alert" className="space-y-2 text-sm text-red-800">
+                    <p>Corrija as quantidades no Gerador de Escopo para gerar a proposta.</p>
+                    <Button type="button" variant="outline" onClick={onAdjustScope}>
+                      Ajustar Escopo
+                    </Button>
+                  </div>
+                )}
                 <Button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || selectedScope === null}
                   className="w-full h-14 bg-primary text-white font-black uppercase text-xs tracking-widest rounded-2xl shadow-xl gap-3"
                 >
                   {loading ? (
@@ -428,10 +443,7 @@ export function NaiQuoteComponent({
                         Economia anual estimada
                       </p>
                       <h2 className="text-4xl font-black text-emerald-400 font-headline">
-                        {orcamento.roiEstimado.valorEconomiaAnual.toLocaleString("pt-BR", {
-                          style: "currency",
-                          currency: "BRL",
-                        })}
+                        {currency.format(orcamento.roiEstimado.valorEconomiaAnual)}
                       </h2>
                       <div className="flex items-center gap-2 mt-3">
                         <ShieldCheck className="size-3 text-emerald-400" />
@@ -491,19 +503,11 @@ export function NaiQuoteComponent({
                             Implementação
                           </p>
                           <h4 className="text-xl font-black text-primary">
-                            {pacote.valorImplementacao.toLocaleString("pt-BR", {
-                              style: "currency",
-                              currency: "BRL",
-                            })}
+                            {currency.format(pacote.valorImplementacao)}
                           </h4>
                           {pacote.valorMensal != null && (
                             <Badge className="bg-accent text-primary font-black text-[8px] mt-2">
-                              +{" "}
-                              {pacote.valorMensal.toLocaleString("pt-BR", {
-                                style: "currency",
-                                currency: "BRL",
-                              })}{" "}
-                              / mês
+                              + {currency.format(pacote.valorMensal)} / mês
                             </Badge>
                           )}
                         </div>
