@@ -1,5 +1,7 @@
 "use client";
 import Link from "next/link";
+import { parseClaims } from "@/lib/auth/claims";
+import { OperationsPanel } from "@/components/agents/operations-panel";
 
 import React, { useState, useEffect, useRef } from "react";
 import { useSgi } from "@/contexts/sgi-context";
@@ -27,12 +29,18 @@ import {
 
 export default function AgentesIaPage() {
   const { activeClientId } = useSgi();
-  const { user, role } = useUser();
+  const { user, role, companyId, tenantId } = useUser();
   if (!user) return <p>Entre no NAI para consultar os agentes do SESMT.</p>;
-  return <AgentsSession key={[user.uid, role, activeClientId].join("|")} />;
+  const scope = parseClaims({ role, companyId, tenantId });
+  return (
+    <AgentsSession
+      key={JSON.stringify([user.uid, role, companyId, tenantId, activeClientId])}
+      showOperations={role === "SUPER_ADMIN" || (role === "ADMIN" && !scope.tenantId)}
+    />
+  );
 }
 
-function AgentsSession() {
+function AgentsSession({ showOperations }: { showOperations: boolean }) {
   const { activeClientId } = useSgi();
   const { user, role } = useUser();
   const mounted = useRef(true);
@@ -206,6 +214,7 @@ function AgentsSession() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 md:p-10">
       <div className="max-w-7xl mx-auto space-y-8">
+        {showOperations && user && <OperationsPanel user={user} />}
         <Link
           href="/production"
           className="block rounded-lg border border-slate-700 p-4 text-cyan-300"
