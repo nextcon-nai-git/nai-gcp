@@ -79,7 +79,7 @@ export async function marketEvidence(): Promise<AgentEvidence> {
     tamanhoPagina: "500",
   });
   const response = await fetch("https://pncp.gov.br/api/consulta/v1/contratos?" + params, {
-    signal: AbortSignal.timeout(18000),
+    signal: AbortSignal.timeout(28000),
     redirect: "error",
     next: { revalidate: 3600 },
     headers: { Accept: "application/json" },
