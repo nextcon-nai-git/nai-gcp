@@ -6,7 +6,7 @@ import { aiFailureCode, aiFailureMessage } from "@/lib/ai-failure";
 import type { OperationsAgent } from "@/lib/operations-agents";
 import type { AgentEvidence } from "./agent-public";
 
-export const agentVersion = "gestao-1";
+export const agentVersion = "gestao-2";
 const procedures: Record<string, [string, string]> = {
   "auditor-financeiro": [
     "Faturamento",

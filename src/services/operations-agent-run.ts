@@ -5,7 +5,7 @@ import { z } from "zod/v3";
 import { AuthError, badRequest } from "@/lib/auth/errors";
 import type { AuthContext } from "@/lib/auth/auth-context";
 import { requireFinancialAccess } from "@/lib/auth/financial-access";
-import { type AgentReport, type OperationsAgent } from "@/lib/operations-agents";
+import { operationsAgents, type AgentReport, type OperationsAgent } from "@/lib/operations-agents";
 import { financeEvidence } from "./agent-finance";
 import { operationsEvidence } from "./agent-operations";
 import { inspectionEvidence } from "./agent-inspections";
@@ -144,6 +144,26 @@ export async function runOperationsAgent(
     gaps.push(
       "Cobertura parcial ou dados que precisam de atualização. Confira o recorte da fonte."
     );
+  if (
+    (input.daily || input.round) &&
+    ["auditor-qualidade", "diretor-executivo"].includes(agent.id)
+  ) {
+    const expected = operationsAgents
+      .slice(0, operationsAgents.indexOf(agent))
+      .filter((a) => a.auto).length;
+    if (reviews.length < expected) {
+      gaps.push(
+        `Rodada incompleta. Disponíveis ${reviews.length} de ${expected} relatórios anteriores de hoje. Confira as ausências e os horários.`
+      );
+      evidence.partial = true;
+    }
+    if (!evidence.facts.length && reviews.length) {
+      gaps.push(
+        "Sem indicadores diretos da fonte deste agente. A revisão usa apenas os relatórios disponíveis."
+      );
+      evidence.partial = true;
+    }
+  }
   if (reviews.length) {
     evidence.source += " + relatórios da rodada de hoje";
     evidence.facts.push(

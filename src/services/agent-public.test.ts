@@ -217,6 +217,7 @@ describe("developer evidence", () => {
           { ...run("Security", 5), status: "in_progress", conclusion: null },
           { ...run("Firebase validation", 4), status: "queued", conclusion: null },
           run("RD Conversas webhook tests", 3),
+          { ...run("Publicar serviço de auditoria SST", 8), conclusion: "failure" },
           run("privado", 2),
         ],
       })
@@ -234,7 +235,24 @@ describe("developer evidence", () => {
       "Security · versão abababab · execução 5 · em execução",
       "Firebase validation · versão abababab · execução 4 · na fila",
       "RD Conversas webhook tests · versão abababab · execução 3 · sucesso",
+      "Publicar serviço de auditoria SST · versão abababab · execução 8 · falha",
     ]);
+  });
+
+  it("marks coverage as partial when the SST release is absent", async () => {
+    request.mockResolvedValue(
+      Response.json({
+        workflow_runs: [
+          run("CI", 4),
+          run("Security", 3),
+          run("Firebase validation", 2),
+          run("RD Conversas webhook tests", 1),
+        ],
+      })
+    );
+    const result = await developerEvidence();
+    expect(result.partial).toBe(true);
+    expect(result.facts).toHaveLength(4);
   });
 
   it("rejects malformed runs and sanitizes unexpected statuses", async () => {

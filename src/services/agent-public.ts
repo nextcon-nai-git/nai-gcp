@@ -127,8 +127,15 @@ export async function marketEvidence(): Promise<AgentEvidence> {
   };
 }
 
+const monitoredWorkflows = [
+  "CI",
+  "Security",
+  "Firebase validation",
+  "RD Conversas webhook tests",
+  "Publicar serviço de auditoria SST",
+] as const;
 const workflow = z.object({
-  name: z.enum(["CI", "Security", "Firebase validation", "RD Conversas webhook tests"]),
+  name: z.enum(monitoredWorkflows),
   id: z.number().int().positive(),
   head_sha: z.string().regex(/^[0-9a-f]{40}$/),
   status: z.string(),
@@ -174,6 +181,6 @@ export async function developerEvidence(): Promise<AgentEvidence> {
     href: "/developer",
     source: "GitHub Actions · main · última execução encontrada por fluxo na amostra de 20",
     facts: Array.from(runs.values()),
-    partial: runs.size < 4,
+    partial: runs.size < monitoredWorkflows.length,
   };
 }
