@@ -239,3 +239,32 @@ it("evita duas execuções simultâneas do mesmo agente e libera a reserva ao fa
   expect((await first).status).toBe(503);
   expect((await invoke({ id, daily: true })).status).toBe(200);
 });
+
+it.each([
+  ["auditor-qualidade", 18],
+  ["diretor-executivo", 19],
+] as const)(
+  "sinaliza cobertura incompleta de %s mesmo com minuta válida",
+  async (reviewer, expected) => {
+    await invoke({ id, daily: true });
+    const { report } = await (await invoke({ id: reviewer, daily: true })).json();
+    expect(report.status).toBe("parcial");
+    expect(report.gaps.join(" ")).toContain(`1 de ${expected}`);
+    expect(JSON.parse(m.generate.mock.lastCall?.[0].prompt[0].text).recorteParcial).toBe(true);
+    expect((await (await invoke({ id: reviewer })).json()).report.status).toBe("analisado");
+  }
+);
+it("avisa quando há relatórios mas a esteira de ASOs não tem dados", async () => {
+  await invoke({ id, daily: true });
+  m.operations.mockResolvedValueOnce({ facts: [], source: "Esteira vazia", href: "/" });
+  const { report } = await (await invoke({ id: "auditor-qualidade", round: true })).json();
+  expect(report.status).toBe("parcial");
+  expect(report.gaps.join(" ")).toContain("Sem indicadores diretos");
+});
+it("mantém a pendência se não há fonte nem relatórios", async () => {
+  m.operations.mockResolvedValueOnce({ facts: [], source: "Sem dados", href: "/" });
+  const { report } = await (await invoke({ id: "diretor-executivo", daily: true })).json();
+  expect(report.status).toBe("pendente");
+  expect(report.gaps.join(" ")).toContain("0 de 19");
+  expect(m.generate).not.toHaveBeenCalled();
+});
